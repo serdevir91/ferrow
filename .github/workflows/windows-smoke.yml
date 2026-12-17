@@ -13,7 +13,7 @@ on:
         required: true
         default: https://www.theverge.com
 permissions:
-  contents: read
+  contents: write  # needed to see draft releases
 jobs:
   smoke:
     runs-on: windows-latest
@@ -22,7 +22,17 @@ jobs:
       - name: Download installer
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p "*-setup.exe" -D dl
+        shell: pwsh
+        # Drafts have no git tag yet, so find the release by tag_name through the API.
+        run: |
+          $rels = gh api "repos/${{ github.repository }}/releases?per_page=30" | ConvertFrom-Json
+          $rel = $rels | Where-Object { $_.tag_name -eq '${{ inputs.tag }}' } | Select-Object -First 1
+          if (-not $rel) { throw "release ${{ inputs.tag }} not found" }
+          $asset = $rel.assets | Where-Object { $_.name -like '*-setup.exe' } | Select-Object -First 1
+          if (-not $asset) { throw "no setup.exe in release" }
+          New-Item -ItemType Directory dl | Out-Null
+          Invoke-WebRequest -Uri $asset.url -OutFile "dl\$($asset.name)" -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/octet-stream' }
+          Get-ChildItem dl
       - name: Install silently
         shell: pwsh
         run: |
