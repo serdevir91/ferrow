@@ -28,7 +28,13 @@ if [[ $MODE == ferrow ]]; then
     --launch-args --ez --launch-args adblock --launch-args $ADBLOCK \
     --launch-args --el --launch-args dwellMs --launch-args $DWELL \
     --launch-args --ei --launch-args recycle --launch-args ${RECYCLE:-0} >/dev/null
-  until $ADB logcat -d -s Ferrow | grep -q FERROW_DONE; do sleep 5; done
+  PAT='com\.erdevirlabs\.ferrow|com\.google\.android\.webview:sandboxed'
+  SAMPLES=()
+  until $ADB logcat -d -s Ferrow | grep -q FERROW_DONE; do
+    SAMPLES+=($(pss "$PAT" | awk '/TOTAL_MB/ {printf "%d", $2}'))
+    sleep 5
+  done
+  print -l $SAMPLES | awk '{s+=$1; if ($1>m) m=$1} END {print "DURING_RUN samples=" NR " mean_MB=" int(s/NR) " peak_MB=" m}' 
   $ADB logcat -d -s Ferrow | grep -E "blocker|FERROW_DONE"
   pss 'com\.erdevirlabs\.ferrow|com\.google\.android\.webview:sandboxed'
 else
