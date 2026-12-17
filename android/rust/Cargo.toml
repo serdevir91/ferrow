@@ -1,0 +1,13 @@
+[package]
+name = "ferrow-android"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+
+[lib]
+name = "ferrow"
+crate-type = ["cdylib"]
+
+[dependencies]
+ferrow-core = { path = "../../core" }
+jni = { version = "0.21", default-features = false }

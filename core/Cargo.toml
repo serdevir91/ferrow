@@ -1,0 +1,9 @@
+[package]
+name = "ferrow-core"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+
+[dependencies]
+# Default features include `single-thread`, which makes Engine !Send. Off: shouldInterceptRequest runs on many threads.
+adblock = { version = "0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
