@@ -27,8 +27,9 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   right to change tabs.
 - Low memory use: at most 3 live tabs, sleeping tabs are restored on demand, and the shared
   WebView renderer is recycled so memory from closed pages is given back.
-  On a 30-site test Ferrow averaged 480 MB in total, against 1559 MB for Chrome
-  ([details](docs/PHASE0.md)).
+  In an emulator test over 30 sites Ferrow averaged 480 MB in total (peak 831 MB) with
+  blocking on; Chrome, without an ad blocker, used 1559 MB at the end of the same run
+  ([details and limits](docs/PHASE0.md)).
 - Works with **Google Password Manager** through Android autofill (fill and save).
 - Downloads, file upload, full-screen video, desktop-site mode, share, open links from other apps.
 
