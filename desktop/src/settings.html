@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Ferrow settings</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#ff7a1a;--line:#e3ded6}
+@media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px "Segoe UI",system-ui,sans-serif;padding:48px 16px}
+main{max-width:640px;margin:0 auto}
+h1{font-size:28px;margin:0 0 4px}h1 span{color:var(--accent)}
+p.v{color:var(--muted);margin:0 0 28px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-bottom:16px}
+h2{font-size:16px;margin:0 0 6px}
+section p{margin:0 0 12px;color:var(--muted)}
+button{font:inherit;border:0;border-radius:10px;padding:9px 16px;background:var(--accent);color:#111;font-weight:600;cursor:pointer;margin-right:8px}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--fg)}
+#status{color:var(--muted);margin-top:10px;min-height:1.4em}
+kbd{border:1px solid var(--line);border-radius:5px;padding:1px 6px;font-size:13px}
+td{padding:4px 12px 4px 0}
+a{color:var(--accent)}
+</style></head>
+<body><main>
+<h1>ferr<span>o</span>w</h1>
+<p class="v" id="version"></p>
+<section>
+  <h2>Ad and tracker blocking</h2>
+  <p>Brave's adblock engine with uBlock Origin and EasyList filter lists. Lists refresh every 4 days.</p>
+  <button onclick="send('adblock')" id="toggle">Turn off</button>
+  <button class="ghost" onclick="send('updateLists')">Update filter lists now</button>
+  <div id="status"></div>
+</section>
+<section>
+  <h2>Updates</h2>
+  <p>Ferrow checks GitHub releases at start.</p>
+  <button class="ghost" onclick="send('checkUpdate')">Check for updates</button>
+  <a href="https://github.com/serdevir91/ferrow/releases">All releases</a>
+</section>
+<section>
+  <h2>Keyboard</h2>
+  <table>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>T</kbd></td><td>New tab</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Close tab</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Address bar</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Tab</kbd></td><td>Next tab (Shift: previous)</td></tr>
+    <tr><td><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>Back / forward</td></tr>
+  </table>
+</section>
+<section>
+  <h2>Passwords</h2>
+  <p>Ferrow for Windows uses the WebView2 (Microsoft Edge) password and form autofill on this PC. Google Password Manager sync is not available on Windows; import your passwords from a Google Password Manager CSV export in a later version.</p>
+</section>
+</main>
+<script>
+function send(t) { window.ipc.postMessage(JSON.stringify({t})); }
+window.F = {
+  state(s) {
+    document.getElementById('version').textContent = `Version ${s.version} · ${s.lists}`;
+    document.getElementById('toggle').textContent = s.adblock ? 'Turn off' : 'Turn on';
+    if (s.status) document.getElementById('status').textContent = s.status;
+  }
+};
+send('settingsReady');
+</script>
+</body></html>

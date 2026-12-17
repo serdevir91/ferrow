@@ -1,0 +1,91 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Ferrow UI</title>
+<style>
+:root{--bg:#15171a;--tab:#1f2226;--tab-on:#2b2f35;--pill:#262a30;--fg:#eceef1;--muted:#8a9099;--accent:#ff7a1a}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:var(--bg);color:var(--fg);font:13px "Segoe UI",system-ui,sans-serif;overflow:hidden;user-select:none}
+#tabs{display:flex;align-items:flex-end;gap:4px;height:40px;padding:6px 8px 0;overflow:hidden}
+.tab{display:flex;align-items:center;gap:6px;min-width:60px;max-width:220px;flex:1 1 220px;height:34px;padding:0 6px 0 12px;border-radius:10px 10px 0 0;background:var(--tab);color:var(--muted);cursor:default}
+.tab.on{background:var(--tab-on);color:var(--fg)}
+.tab.sleep span{opacity:.6;font-style:italic}
+.tab span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tab b{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-weight:400;opacity:.7}
+.tab b:hover{background:#ffffff1a;opacity:1}
+#new{width:30px;height:30px;margin-bottom:2px;border-radius:8px;display:grid;place-items:center;font-size:18px;color:var(--muted);flex:none}
+#new:hover{background:var(--tab)}
+#bar{display:flex;align-items:center;gap:4px;height:48px;padding:0 8px;background:var(--tab-on)}
+.btn{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;font-size:17px;color:var(--fg);flex:none}
+.btn:hover{background:#ffffff14}
+.btn.off{opacity:.35}
+#addr{flex:1;height:34px;border-radius:17px;border:1px solid transparent;background:var(--pill);color:var(--fg);padding:0 16px;font:inherit;font-size:14px;outline:none;user-select:text}
+#addr:focus{border-color:var(--accent)}
+#shield{display:flex;align-items:center;gap:4px;height:34px;padding:0 10px;border-radius:17px;color:var(--accent);font-weight:600;flex:none}
+#shield:hover{background:#ffffff14}
+#shield.disabled{color:var(--muted)}
+#update{display:none;height:28px;padding:0 10px;border-radius:14px;background:var(--accent);color:#111;font-weight:600;align-items:center;flex:none}
+</style></head>
+<body>
+<div id="tabs"></div>
+<div id="bar">
+  <div class="btn" id="back" title="Back (Alt+Left)">‹</div>
+  <div class="btn" id="fwd" title="Forward (Alt+Right)">›</div>
+  <div class="btn" id="reload" title="Reload (Ctrl+R)">⟳</div>
+  <div class="btn" id="home" title="Home">⌂</div>
+  <input id="addr" placeholder="Search or type a URL" spellcheck="false">
+  <div id="shield" title="Ads and trackers blocked on this page (click to turn blocking off/on)">⛨ <span id="count">0</span></div>
+  <div id="update">Update</div>
+  <div class="btn" id="menu" title="Settings">⋯</div>
+</div>
+<script>
+const send = o => window.ipc.postMessage(JSON.stringify(o));
+const $ = id => document.getElementById(id);
+const addr = $('addr');
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+window.F = {
+  render(s) {
+    $('tabs').innerHTML = s.tabs.map(t =>
+      `<div class="tab${t.active ? ' on' : ''}${t.sleeping ? ' sleep' : ''}" data-id="${t.id}" title="${esc(t.title)}"><span>${esc(t.title)}</span><b data-close="${t.id}">✕</b></div>`
+    ).join('') + '<div id="new" title="New tab (Ctrl+T)">+</div>';
+    $('new').onclick = () => send({t: 'new'});
+    if (document.activeElement !== addr) addr.value = s.url;
+    $('count').textContent = s.blocked;
+    $('shield').classList.toggle('disabled', !s.adblock);
+    const u = $('update');
+    u.style.display = s.update ? 'flex' : 'none';
+    u.textContent = s.update ? `Update to ${s.update}` : '';
+  },
+  focusAddress() { addr.focus(); addr.select(); }
+};
+$('tabs').addEventListener('mousedown', e => {
+  const close = e.target.closest('[data-close]');
+  if (close) { send({t: 'close', id: +close.dataset.close}); return; }
+  const tab = e.target.closest('.tab');
+  if (tab && e.button === 1) { send({t: 'close', id: +tab.dataset.id}); return; }
+  if (tab) send({t: 'switch', id: +tab.dataset.id});
+});
+$('back').onclick = () => send({t: 'back'});
+$('fwd').onclick = () => send({t: 'fwd'});
+$('reload').onclick = () => send({t: 'reload'});
+$('home').onclick = () => send({t: 'home'});
+$('menu').onclick = () => send({t: 'settings'});
+$('shield').onclick = () => send({t: 'adblock'});
+$('update').onclick = () => send({t: 'openUpdate'});
+addr.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { send({t: 'nav', url: addr.value}); addr.blur(); }
+  if (e.key === 'Escape') addr.blur();
+});
+addr.addEventListener('focus', () => addr.select());
+document.addEventListener('keydown', e => {
+  const c = e.ctrlKey || e.metaKey;
+  let k = null;
+  if (c && e.key === 't') k = 't';
+  else if (c && e.key === 'w') k = 'w';
+  else if (c && e.key === 'l') k = 'l';
+  else if (c && e.key === 'Tab') k = e.shiftKey ? 'stab' : 'tab';
+  else if (e.key === 'F5' || (c && e.key === 'r')) k = 'r';
+  if (k === 'l') { e.preventDefault(); F.focusAddress(); return; }
+  if (k) { e.preventDefault(); send({t: 'key', k}); }
+});
+send({t: 'ready'});
+</script>
+</body></html>

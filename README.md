@@ -1,0 +1,95 @@
+# Ferrow
+
+A fast, light browser with a Rust core and built-in ad and tracker blocking.
+
+> **Status: 0.0.1 beta.** Ferrow is early software. Expect bugs and missing features.
+> Download from [Releases](https://github.com/serdevir91/ferrow/releases).
+
+Ferrow uses the Chromium engine that is already on your device: Android System WebView on
+Android and Microsoft Edge WebView2 on Windows. The browser shell, the tab manager and the
+ad blocker are Ferrow's own code; the blocking engine and list handling run in Rust.
+
+## Features in 0.0.1 beta
+
+### Both platforms
+- **Ad and tracker blocking** with uBlock Origin filter lists (uBO filters, privacy, badware,
+  quick fixes, unbreak) plus EasyList and EasyPrivacy, run by Brave's
+  [`adblock`](https://github.com/brave/adblock-rust) engine in Rust. uBO syntax works:
+  network rules, `$3p`, `$xhr`, `$frame`, exceptions and element hiding (`##`).
+- Lists update in the background every 4 days, or on demand. A copy of EasyList and
+  EasyPrivacy ships with the app, so blocking works offline on first start.
+- Per-page blocked-request counter and an on/off switch.
+- Tabs that sleep in the background to save memory; the session is restored on restart.
+- Update check against GitHub releases.
+
+### Android (8.0+)
+- Bottom bar made for one hand: back, address pill, tab counter, menu. Swipe the bar left or
+  right to change tabs.
+- Low memory use: at most 3 live tabs, sleeping tabs are restored on demand, and the shared
+  WebView renderer is recycled so memory from closed pages is given back.
+  On a 30-site test Ferrow averaged 480 MB in total, against 1559 MB for Chrome
+  ([details](docs/PHASE0.md)).
+- Works with **Google Password Manager** through Android autofill (fill and save).
+- Downloads, file upload, full-screen video, desktop-site mode, share, open links from other apps.
+
+### Windows 10/11 (x64)
+- Tab strip, toolbar and a settings page (`ferrow://settings`).
+- Inactive tabs drop to low memory mode; at most 6 tabs stay loaded.
+- Passwords and form autofill are saved by WebView2 (Edge's password store).
+- Shortcuts: `Ctrl+T`, `Ctrl+W`, `Ctrl+L`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+R`/`F5`,
+  `Alt+Left`, `Alt+Right`.
+
+## Install
+
+| Platform | File |
+|---|---|
+| Windows x64 | `Ferrow-<version>-windows-x64-setup.exe` (per-user, no admin) or the portable `.zip` |
+| Android, most phones | `ferrow-<version>-arm64-v8a.apk` |
+| Android, older 32-bit phones | `ferrow-<version>-armeabi-v7a.apk` |
+| Android emulators / Chromebooks | `ferrow-<version>-x86_64.apk` |
+| Android, not sure | `ferrow-<version>-universal.apk` |
+
+Check files against `SHA256SUMS.txt`. Android release APKs are signed with this certificate:
+
+```
+SHA-256 24:DB:95:B2:5E:2F:62:A9:6B:A3:F9:4A:DD:4A:12:A1:4B:69:43:E8:AD:73:3A:70:0C:1A:44:74:F7:B3:84:B1
+```
+
+Windows: the installer is not code-signed yet, so SmartScreen may warn ("More info" > "Run anyway").
+WebView2 is part of Windows 11 and up-to-date Windows 10.
+
+## Roadmap
+- Video downloader (not in Play Store builds).
+- Cross-device history and tab sync, end-to-end encrypted.
+- Movable toolbar buttons and layouts; more themes.
+- uBO scriptlet filters (`##+js`), per-site blocking switch, custom lists.
+- Reader mode, tab groups, vertical tabs on desktop.
+- Later: a Chromium build of our own for full control of the engine.
+
+## Build
+
+Needs Rust (stable), Android SDK + NDK 28, JDK 17, and for Windows cross builds from macOS
+`mingw-w64` and `makensis` (NSIS).
+
+```sh
+cargo test -p ferrow-core            # blocker tests
+scripts/fetch_lists.sh               # bundled EasyList / EasyPrivacy
+scripts/build_android.sh release     # APKs per ABI in dist/android (needs android/keystore.properties)
+scripts/build_windows.sh             # dist/windows/ferrow.exe (x86_64-pc-windows-gnu)
+scripts/release.sh 0.0.1-beta        # everything above + installer, zip, SHA256SUMS in dist/release
+```
+
+`cargo build -p ferrow-desktop --release` also builds the desktop app natively on Windows.
+
+### Layout
+- `core/` — `ferrow-core`: blocker (Brave `adblock`), filter list sources, resource type guessing.
+- `android/` — Kotlin app and `android/rust` (JNI library `libferrow.so`).
+- `desktop/` — Windows app: `wry` + `tao` on WebView2, internal pages under `ferrow://`.
+- `packaging/windows/ferrow.nsi` — installer script.
+- `.github/workflows/windows-smoke.yml` — installs a release on a clean Windows runner and checks
+  that a page loads and ads are blocked.
+
+## License
+
+Ferrow is MIT licensed (see [LICENSE](LICENSE)). Third-party parts and filter lists keep their
+own licenses; see [NOTICE](NOTICE).

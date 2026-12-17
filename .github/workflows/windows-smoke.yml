@@ -1,0 +1,49 @@
+name: windows-smoke
+# Installs a release's Windows setup on a clean Windows runner, opens a page with ads
+# and checks that the page loads and that the ad blocker blocked requests.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (drafts work too)
+        required: true
+        default: v0.0.1-beta
+      url:
+        description: Test page
+        required: true
+        default: https://www.theverge.com
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p "*-setup.exe" -D dl
+      - name: Install silently
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dl\*-setup.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exit $($p.ExitCode)" }
+          Get-ChildItem -Recurse "$env:LOCALAPPDATA\Programs\Ferrow" | Select-Object FullName, Length
+          if (-not (Test-Path "$env:LOCALAPPDATA\Programs\Ferrow\ferrow.exe")) { throw "ferrow.exe missing" }
+          if (-not (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Ferrow")) { throw "uninstall key missing" }
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $exe = "$env:LOCALAPPDATA\Programs\Ferrow\ferrow.exe"
+          $p = Start-Process $exe -ArgumentList '--smoke', '${{ inputs.url }}' -Wait -PassThru
+          $report = Get-ChildItem -Recurse "$env:LOCALAPPDATA\Ferrow" -Filter smoke.txt -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($report) { Get-Content $report.FullName } else { Write-Host "no smoke.txt" }
+          Write-Host "exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "smoke test failed (3 = nothing blocked, 4 = page did not load)" }
+      - name: Uninstall silently
+        shell: pwsh
+        run: |
+          $p = Start-Process "$env:LOCALAPPDATA\Programs\Ferrow\Uninstall Ferrow.exe" -ArgumentList '/S' -Wait -PassThru
+          Start-Sleep 3
+          if (Test-Path "$env:LOCALAPPDATA\Programs\Ferrow\ferrow.exe") { throw "uninstall left ferrow.exe" }

@@ -1,3 +1,4 @@
-//! Ferrow core: engine-independent browser logic. Phase 0 = ad blocking only.
+//! Ferrow core: engine-independent browser logic shared by the Android and Windows apps.
 
 pub mod blocker;
+pub mod lists;
