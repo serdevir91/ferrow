@@ -272,6 +272,10 @@ function scopeOf(el){ return (el && (el.form || (el.closest && el.closest('form'
 function pws(s){ return arr((s||document).querySelectorAll('input[type=password]')).filter(vis); }
 function texty(i){ var t=(i.getAttribute('type')||'text').toLowerCase(); return t==='text'||t==='email'||t==='tel'; }
 function auto(i){ return (i.getAttribute('autocomplete')||'').toLowerCase(); }
+function looksUser(i){ var a=auto(i); if(a.indexOf('username')>=0||a==='email') return true;
+  if((i.getAttribute('type')||'').toLowerCase()==='email') return true;
+  var n=((i.name||'')+' '+(i.id||'')+' '+(i.getAttribute('placeholder')||'')+' '+(i.getAttribute('aria-label')||'')).toLowerCase();
+  return /user|e-?mail|login|account|identifier|signin|kullan|posta/.test(n); }
 function userIn(s, pw){
   var ins = arr((s||document).querySelectorAll('input')).filter(vis);
   for (var i=0;i<ins.length;i++){ var a=auto(ins[i]); if (texty(ins[i]) && (a.indexOf('username')>=0 || a==='email')) return ins[i]; }
@@ -321,14 +325,18 @@ document.addEventListener('click',function(e){
 document.addEventListener('keydown',function(e){ if(e.key!=='Enter') return; var t=e.target; if(!t||t.tagName!=='INPUT') return;
   var s=scopeOf(t); if(t.type==='password') send(s); else remember(s); },true);
 window.addEventListener('pagehide',function(){ send(document); },true);
-document.addEventListener('focusin',function(e){
-  var t=e.target; if(!t||t.tagName!=='INPUT') return;
+function field(t){
+  if(!t||t.tagName!=='INPUT') return;
   var isPw=t.type==='password'; var s=scopeOf(t); var p=pws(s);
-  if(!isPw){ if(!texty(t)) return; var a=auto(t); var u=p.length?userIn(s,p[0]):null;
-    if(u!==t && a.indexOf('username')<0 && a!=='email') return; }
+  if(!isPw){ if(!texty(t)) return; var u=p.length?userIn(s,p[0]):null;
+    if(u!==t && !looksUser(t)) return; }
   var neu=isPw && (auto(t)==='new-password' || p.length>=2);
   try{ B.focus(!!neu); }catch(x){}
-},true);
+}
+document.addEventListener('focusin',function(e){ field(e.target); },true);
+// A field focused before this script ran (autofocus) never fires focusin again: a tap on it counts too.
+document.addEventListener('pointerdown',function(e){ if(e.target===document.activeElement) field(e.target); },true);
+field(document.activeElement);
 document.addEventListener('focusout',function(e){ var t=e.target; if(t&&t.tagName==='INPUT') try{ B.blur(); }catch(x){} },true);
 })();"""
     }

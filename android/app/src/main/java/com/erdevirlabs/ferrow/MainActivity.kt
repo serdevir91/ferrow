@@ -5,6 +5,8 @@ import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -337,6 +339,10 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             if (incognito && Build.VERSION.SDK_INT >= 26) imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             setPadding(ui.dp(4), 0, ui.dp(4), 0)
             setSelectAllOnFocus(true)
+            // Focusable only while editing (editAddress): Android hands focus to the first focusable view when a
+            // focused page field or WebView goes away, and the keyboard popped up out of nowhere.
+            isFocusable = false
+            isFocusableInTouchMode = false
             setOnEditorActionListener { _, id, ev ->
                 if (id == EditorInfo.IME_ACTION_GO || ev?.keyCode == KeyEvent.KEYCODE_ENTER) { go(text.toString()); true } else false
             }
@@ -349,6 +355,8 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 } else {
                     suggest?.dismiss()
                     t?.let { showAddress(it) }
+                    isFocusable = false
+                    isFocusableInTouchMode = false
                 }
                 t?.let { showAddress(it) }
                 (parent as? View)?.background = addressBg(focused)
@@ -389,8 +397,17 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             addView(clearButton)
             addView(shield, LinearLayout.LayoutParams(-2, ui.dp(30)).apply { marginEnd = ui.dp(7) })
         }
-        attachSwipe(address, passThrough = true)
+        // A tap edits; a swipe along the field (switch tabs) must not.
+        attachSwipe(address, passThrough = true) { if (!address.hasFocus()) address.post { editAddress() } } // after the field saw the UP
         return pill
+    }
+
+    /** Starts typing in the address field (the only way it gets focus) and opens the keyboard. */
+    private fun editAddress() {
+        address.isFocusableInTouchMode = true
+        address.isFocusable = true
+        address.requestFocus()
+        address.post { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(address, 0) }
     }
 
     /** Address field: flat filled box, accent ring only while typing. */
@@ -409,7 +426,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 1 -> copy(tab.url)
                 2 -> clipboardText()?.let { t -> go(t) }
                 3 -> share(tab.url)
-                4 -> address.requestFocus()
+                4 -> editAddress()
             }
             true
         }
@@ -456,7 +473,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     private fun run(a: Action, anchor: View) {
         val tab = tabs.getOrNull(active)
         when (a) {
-            Action.ADDRESS -> address.requestFocus()
+            Action.ADDRESS -> editAddress()
             Action.BACK -> goBack()
             Action.FORWARD -> tab?.view?.let { if (it.canGoForward()) it.goForward() }
             Action.RELOAD -> tab?.view?.let { if (tab.loading) it.stopLoading() else it.reload() }
@@ -485,8 +502,9 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     }
 
     /** Swipe left/right switches tabs; swipe towards the page opens the tab manager. */
-    private fun attachSwipe(v: View, passThrough: Boolean = false) {
+    private fun attachSwipe(v: View, passThrough: Boolean = false, onTap: (() -> Unit)? = null) {
         val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapUp(e: MotionEvent): Boolean { onTap?.invoke(); return onTap != null }
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
                 if (e1 == null || !p.swipeTabs || address.hasFocus()) return false
                 val dx = e2.x - e1.x
@@ -1016,7 +1034,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     private fun siteSheet() {
         val tab = tabs.getOrNull(active) ?: return
         val url = tab.url
-        if (!url.startsWith("http")) { if (incognito) incognitoInfo() else address.requestFocus(); return }
+        if (!url.startsWith("http")) { if (incognito) incognitoInfo() else editAddress(); return }
         val host = Prefs.host(url)
         val sh = Sheet(ui)
         val secure = url.startsWith("https://")
@@ -1269,8 +1287,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         newTab(homePage(), next = false)
         switcher.hide()
         // Ready to type, like other browsers' new tab.
-        address.requestFocus()
-        address.post { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(address, 0) }
+        editAddress()
     }
 
     private fun newTab(url: String, background: Boolean = false, next: Boolean = p.newTabNext, opener: Tab? = null): Tab {
@@ -1639,7 +1656,17 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         }
     }
 
-    private fun makeWebView(tab: Tab): WebView = WebView(this).apply {
+    /**
+     * While Ferrow keeps the passwords, WebViews get a context without AutofillManager: WebView's autofill bridge
+     * then stays off, so Google (or another autofill service) no longer asks to save on top of Ferrow's sheet.
+     * importantForAutofill / saveFormData alone did not stop it on Android 16. Applies to WebViews made after a change.
+     */
+    private class NoAutofill(base: Context) : ContextWrapper(base) {
+        // "autofill" = Context.AUTOFILL_MANAGER_SERVICE (not visible to the compiler here).
+        override fun getSystemService(name: String): Any? = if (name == "autofill") null else super.getSystemService(name)
+    }
+
+    private fun makeWebView(tab: Tab): WebView = WebView(if (p.savePasswords && Build.VERSION.SDK_INT >= 26) NoAutofill(this) else this).apply {
         setBackgroundColor(pal.bg)
         addJavascriptInterface(CosmeticBridge(this), "__ferrowCos")
         pwUi.attach(this)
