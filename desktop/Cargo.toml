@@ -3,7 +3,7 @@ name = "ferrow-desktop"
 version = "0.0.10"
 edition = "2024"
 license = "MIT"
-description = "Ferrow browser for Windows: WebView2 (Chromium) shell with a Rust core"
+description = "Ferrow browser for Windows (WebView2) and macOS (WKWebView) with a Rust core"
 
 [[bin]]
 name = "ferrow"
@@ -28,3 +28,12 @@ muda = { version = "0.22", default-features = false }
 webview2-com = "0.39"
 windows = "0.62"
 windows-core = "0.62"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ferrow-core = { path = "../core", features = ["content-blocking"] }
+# Same versions as wry 0.58 uses; extra features for WKContentRuleList.
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSError", "NSArray"] }
+objc2-web-kit = { version = "0.3", features = ["block2", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebView"] }
+muda = { version = "0.22", default-features = false }

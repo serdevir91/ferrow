@@ -5,3 +5,6 @@ pub mod crx;
 #[cfg(feature = "download")]
 pub mod download;
 pub mod lists;
+/// WebKit content-blocker rules (Ferrow for Mac).
+#[cfg(feature = "content-blocking")]
+pub mod webkit;

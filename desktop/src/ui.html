@@ -221,6 +221,7 @@ window.F = {
     $('star').title = s.bookmarked ? 'Remove bookmark' : 'Bookmark this page';
     $('starpath').setAttribute('d', s.bookmarked ? STAR : STAR_O);
     $('store').style.display = s.store ? 'flex' : 'none';
+    $('ext').style.display = s.mac ? 'none' : '';
     $('count').textContent = s.blocked;
     $('shield').classList.toggle('disabled', !s.adblock);
     const d = s.downloads || {active: 0, progress: -1};

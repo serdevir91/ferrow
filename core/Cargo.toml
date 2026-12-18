@@ -18,6 +18,8 @@ ureq = { version = "3", optional = true }
 [features]
 default = ["download"]
 download = ["dep:ureq"]
+# WebKit content-blocker conversion (macOS desktop only).
+content-blocking = ["adblock/content-blocking"]
 
 [[bin]]
 # Command-line downloader used by the resume tests (tests/download_it.rs).

@@ -50,10 +50,25 @@ def mark(size: int, rounded: bool = True, background: bool = True) -> Image.Imag
     return im.resize((size, size), Image.LANCZOS)
 
 
+def mac_icon(size: int = 1024) -> Image.Image:
+    """macOS app icon: the mark at 824/1024 with a transparent margin (Apple's icon grid)."""
+    im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    inner = round(size * 824 / 1024)
+    off = (size - inner) // 2
+    im.paste(mark(inner), (off, off))
+    return im
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     big = mark(512)
     big.save(OUT / "ferrow.png")
     big.save(OUT / "ferrow.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     mark(512, rounded=False).convert("RGB").save(OUT / "ferrow-square.png")
-    print("wrote", OUT / "ferrow.png", OUT / "ferrow.ico", OUT / "ferrow-square.png")
+    # macOS .icns source sizes (scripts/build_mac.sh runs iconutil on them).
+    iconset = OUT / "ferrow.iconset"
+    iconset.mkdir(exist_ok=True)
+    for pt in (16, 32, 128, 256, 512):
+        mac_icon(pt).save(iconset / f"icon_{pt}x{pt}.png")
+        mac_icon(pt * 2).save(iconset / f"icon_{pt}x{pt}@2x.png")
+    print("wrote", OUT / "ferrow.png", OUT / "ferrow.ico", OUT / "ferrow-square.png", iconset)

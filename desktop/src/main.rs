@@ -1,4 +1,4 @@
-//! Ferrow for Windows: tabs on WebView2 (Chromium) with the Rust core for ad blocking.
+//! Ferrow for Windows (WebView2) and macOS (WKWebView, see `mac.rs`): tabs with the Rust core for ad blocking.
 //! The browser chrome (tab strip + toolbar) is its own small HTML webview; every tab is a child
 //! webview below it. Inactive tabs drop to WebView2's low-memory mode; beyond `MAX_LIVE` they are
 //! closed and reloaded on demand.
@@ -11,6 +11,8 @@ mod look;
 mod shell;
 mod sidebar;
 mod downloads;
+#[cfg(target_os = "macos")]
+mod mac;
 mod stats;
 mod update;
 #[cfg(windows)]
@@ -57,7 +59,8 @@ if(k&&window.ipc){e.preventDefault();window.ipc.postMessage(JSON.stringify({t:'k
 #[derive(Debug)]
 enum Ev {
     Ui(String),
-    TabIpc(String, String),
+    /// IPC from a tab: (tab id, body, page URL).
+    TabIpc(u32, String, String),
     Load(u32, bool, String),
     Title(u32, String),
     /// A page asked for a new window: (url, opener tab id).
@@ -81,6 +84,8 @@ enum Ev {
     UpdateReady(Result<PathBuf, String>, String),
     Tick,
     SmokeDone,
+    #[cfg(target_os = "macos")]
+    Mac(mac::MacEv),
 }
 
 #[derive(Deserialize)]
@@ -176,12 +181,16 @@ struct App {
     stores: sidebar::Stores,
 }
 
+/// `%LOCALAPPDATA%\Ferrow`, `~/Library/Application Support/Ferrow` on macOS; `FERROW_DATA` overrides it (tests).
 fn data_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support")).unwrap_or_else(std::env::temp_dir);
+    #[cfg(not(target_os = "macos"))]
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .unwrap_or_else(std::env::temp_dir);
-    let d = base.join("Ferrow");
+    let d = std::env::var_os("FERROW_DATA").map(PathBuf::from).unwrap_or_else(|| base.join("Ferrow"));
     let _ = std::fs::create_dir_all(&d);
     d
 }
@@ -275,12 +284,14 @@ impl App {
             // Same value on every webview of this data folder (WebView2 requires it).
             builder.with_browser_extensions_enabled(true)
         };
+        #[cfg(target_os = "macos")]
+        let builder = mac::tab_builder(builder);
         let view = builder
             .with_bounds(bounds)
             .with_custom_protocol("ferrow".into(), serve)
             .with_initialization_script(KEYS_JS)
             .with_ipc_handler(move |req: Request<String>| {
-                let _ = p1.send_event(Ev::TabIpc(req.body().clone(), req.uri().to_string()));
+                let _ = p1.send_event(Ev::TabIpc(id, req.body().clone(), req.uri().to_string()));
             })
             .with_on_page_load_handler(move |e, url| {
                 let _ = p2.send_event(Ev::Load(id, matches!(e, PageLoadEvent::Finished), url));
@@ -304,6 +315,8 @@ impl App {
             let t = &self.tabs[idx];
             let _ = win::attach(&view, t.page.clone(), t.blocked.clone(), t.private);
         }
+        #[cfg(target_os = "macos")]
+        mac::attach_rules(&view);
         // Load only after the hooks are in place so the first page is filtered too.
         view.load_url(&load_target(&self.tabs[idx].url))?;
         Ok(view)
@@ -379,6 +392,8 @@ impl App {
         if idx >= self.tabs.len() || self.tabs[idx].locked {
             return;
         }
+        #[cfg(target_os = "macos")]
+        mac::remember_closed(&self.tabs[idx].url, self.tabs[idx].private);
         self.tabs.remove(idx);
         if self.tabs.is_empty() {
             self.active = 0;
@@ -423,8 +438,10 @@ impl App {
             .map(|t| (if is_internal(&t.url) { String::new() } else { t.url.clone() }, t.blocked.load(Ordering::Relaxed)))
             .unwrap_or_default();
         let store = ferrow_core::crx::store_id(&url).is_some();
+        // Extensions need WebView2: no store chip or extensions button on Mac.
+        let mac = cfg!(target_os = "macos");
         let mut state = serde_json::json!({
-            "tabs": tabs, "url": url, "blocked": blocked, "private": self.active_private(), "store": store && !self.ext_busy,
+            "tabs": tabs, "url": url, "blocked": blocked, "private": self.active_private(), "store": store && !self.ext_busy && !mac, "mac": mac,
             "adblock": blocking::enabled(), "update": self.update.as_ref().map(|r| r.tag.clone()), "updating": self.updating,
             "downloads": downloads::badge(),
         });
@@ -485,7 +502,8 @@ impl App {
             })
             .collect();
         serde_json::json!({
-            "list": list, "supported": self.ext_list.is_some() || cfg!(not(windows)), "busy": self.ext_busy, "status": self.ext_status,
+            "list": list, "supported": self.ext_list.is_some() || cfg!(not(any(windows, target_os = "macos"))), "busy": self.ext_busy, "status": self.ext_status,
+            "note": EXTENSIONS_NOTE,
         })
     }
 
@@ -589,6 +607,8 @@ impl App {
 
     fn toggle_adblock(&mut self) {
         blocking::set_enabled(!blocking::enabled());
+        #[cfg(target_os = "macos")]
+        self.mac_apply_rules();
         self.eval_active("location.reload()");
         self.render();
         self.render_settings();
@@ -681,10 +701,16 @@ impl App {
         }
     }
 
-    fn on_tab_ipc(&mut self, body: &str, uri: &str) {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    fn on_tab_ipc(&mut self, tab: u32, body: &str, uri: &str) {
         let Ok(m) = serde_json::from_str::<Msg>(body) else { return };
         if m.t == "key" {
             self.key(&m.k);
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if m.t == "req" {
+            self.mac_requests(tab, &m.data);
             return;
         }
         // Everything else only from Ferrow's own pages.
@@ -813,8 +839,12 @@ impl App {
             Some(Err(e)) => format!("fail:{e}"),
             None => "none".into(),
         };
+        #[cfg(target_os = "macos")]
+        let extra = mac::smoke_report();
+        #[cfg(not(target_os = "macos"))]
+        let extra = String::new();
         let report = format!(
-            "loaded={} blocked={} engine={} ext={} ext_ran={} incognito={} stats_total={}\n",
+            "loaded={} blocked={} engine={} ext={} ext_ran={} incognito={} stats_total={}{extra}\n",
             s.loaded as u8,
             blocked,
             blocking::info(),
@@ -828,6 +858,8 @@ impl App {
         if !s.loaded {
             4
         } else if cfg!(windows) && blocked == 0 {
+            3
+        } else if cfg!(target_os = "macos") && blocked == 0 && !mac_probe_blocked() {
             3
         } else if cfg!(windows) && !matches!(s.ext, Some(Ok(_))) {
             7
@@ -858,8 +890,24 @@ fn smoke_install_extension(app: &App) {
             let _ = p.send_event(Ev::SmokeExt(r.map(|e| e.id)));
         });
     }
-    #[cfg(not(windows))]
+    // Mac: the test page opens once the content rule lists are attached (`MacEv::RulesReady`).
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = app.proxy.send_event(Ev::SmokeExt(Err("extensions need Windows".into())));
+}
+
+#[cfg(target_os = "macos")]
+const EXTENSIONS_NOTE: &str = mac::EXTENSIONS_NOTE;
+#[cfg(not(target_os = "macos"))]
+const EXTENSIONS_NOTE: &str = "";
+
+#[cfg(target_os = "macos")]
+fn mac_probe_blocked() -> bool {
+    mac::smoke_probe_blocked()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mac_probe_blocked() -> bool {
+    false
 }
 
 fn main() {
@@ -870,29 +918,48 @@ fn main() {
     if let Some(v) = args.iter().position(|a| a == "--update-test").and_then(|i| args.get(i + 1)) {
         std::process::exit(update::self_test(v, &data));
     }
+    if args.iter().any(|a| a == "--no-adblock") {
+        blocking::set_enabled(false);
+    }
+    let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    #[cfg(target_os = "macos")]
+    mac::init(proxy.clone(), &data);
 
     stats::init(data.join("stats.json"));
     downloads::init(&data);
     if smoke_url.is_some() {
         let _ = std::fs::remove_file(data.join("stats.json"));
         stats::init(data.join("stats.json"));
-        blocking::build(&data); // smoke test measures blocking, so the engine must be ready first
+        let _texts = blocking::build(&data); // smoke test measures blocking, so the engine must be ready first
+        #[cfg(target_os = "macos")]
+        let _ = proxy.send_event(Ev::Mac(mac::MacEv::Rules(mac::prepare(&data, &_texts, false))));
     } else {
         let d = data.clone();
+        #[cfg(target_os = "macos")]
+        let p = proxy.clone();
         std::thread::spawn(move || {
-            blocking::build(&d);
+            let _texts = blocking::build(&d);
+            #[cfg(target_os = "macos")]
+            let _ = p.send_event(Ev::Mac(mac::MacEv::Rules(mac::prepare(&d, &_texts, false))));
             if blocking::refresh(&d, false) {
-                blocking::build(&d);
+                let _texts = blocking::build(&d);
+                #[cfg(target_os = "macos")]
+                let _ = p.send_event(Ev::Mac(mac::MacEv::Rules(mac::prepare(&d, &_texts, false))));
             }
         });
     }
-
-    let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
-    let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("Ferrow")
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
-        .with_min_inner_size(LogicalSize::new(480.0, 320.0))
+        .with_min_inner_size(LogicalSize::new(480.0, 320.0));
+    // Ferrow has its own tabs: no macOS window tabs ("Show Tab Bar").
+    #[cfg(target_os = "macos")]
+    let window = {
+        use tao::platform::macos::WindowBuilderExtMacOS;
+        window.with_automatic_window_tabbing(false)
+    };
+    let window = window
         .build(&event_loop)
         .expect("window");
 
@@ -900,6 +967,8 @@ fn main() {
     let look = look::Prefs::load(&data.join("ui.json"));
     look::set_current(&look);
     let ui = shell::chrome_view(&window, &mut ctx, &proxy, "bar", shell::to_rect(layout::Px { x: 0, y: 0, w: 1, h: 1 })).expect("ui webview");
+    #[cfg(target_os = "macos")]
+    mac::startup_marker(&args);
 
     let mut app = App {
         window,
@@ -926,6 +995,9 @@ fn main() {
     app.relayout();
 
     let mut smoke_url = smoke_url;
+    // A smoke run never writes the session, not even when NSApp ends the loop.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    let smoke_run = smoke_url.is_some();
     if smoke_url.is_some() {
         // The test page opens once the test extension is installed (Ev::SmokeExt).
         app.smoke = Some(Smoke { tab: 0, started: Instant::now(), ext: None, ext_ran: None, private_tab: None, loaded: false });
@@ -976,6 +1048,20 @@ fn main() {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
+            #[cfg(target_os = "macos")]
+            Event::NewEvents(tao::event::StartCause::Init) => mac::build_menu(),
+            // Dock "Quit" and Apple Events end NSApp without CloseRequested.
+            #[cfg(target_os = "macos")]
+            Event::LoopDestroyed if !smoke_run => {
+                app.save_session();
+                stats::save();
+            }
+            #[cfg(target_os = "macos")]
+            Event::Opened { urls } => {
+                for u in urls {
+                    app.new_tab(u.as_str());
+                }
+            }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 app.save_session();
                 stats::save();
@@ -986,11 +1072,16 @@ fn main() {
             Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => app.relayout(),
             Event::UserEvent(ev) => match ev {
                 Ev::Ui(body) => app.on_ui(&body),
-                Ev::TabIpc(body, uri) => app.on_tab_ipc(&body, &uri),
+                Ev::TabIpc(id, body, uri) => app.on_tab_ipc(id, &body, &uri),
                 Ev::Panel(body, uri) => app.on_panel_ipc(&body, &uri),
                 Ev::Load(id, finished, url) => {
                     if let Some(i) = app.index_of(id) {
                         app.tabs[i].url = logical_url(&url);
+                        // Mac counts blocked requests per page (Windows resets at NavigationStarting).
+                        #[cfg(target_os = "macos")]
+                        if !finished {
+                            app.tabs[i].blocked.store(0, Ordering::Relaxed);
+                        }
                         if finished {
                             downloads::page_loaded(id, &url);
                         }
@@ -1110,6 +1201,11 @@ fn main() {
                     }
                 }
                 Ev::Lists(changed) => {
+                    // Mac: WebKit rule lists follow the new lists (recompiled on the main thread).
+                    #[cfg(target_os = "macos")]
+                    if changed {
+                        mac::prepare_async(app.data.clone(), false);
+                    }
                     app.status = if changed { format!("Filter lists updated: {}", blocking::info()) } else { "No update (offline?)".into() };
                     app.render_settings();
                 }
@@ -1129,9 +1225,16 @@ fn main() {
                 Ev::UpdateReady(res, tag) => {
                     // Save first: the installer closes every running ferrow.exe.
                     app.save_session();
+                    // Mac: the new Ferrow starts while this one waits hidden for it (update.rs).
+                    #[cfg(target_os = "macos")]
+                    {
+                        stats::save();
+                        app.window.set_visible(false);
+                    }
                     match res.and_then(|path| update::run_installer(&path)) {
                         Ok(()) => *control_flow = ControlFlow::ExitWithCode(0),
                         Err(e) => {
+                            app.window.set_visible(true);
                             app.updating = false;
                             app.status = format!("Update failed: {e}");
                             app.new_tab(&format!("{RELEASES}/tag/{tag}"));
@@ -1154,6 +1257,15 @@ fn main() {
                         *control_flow = ControlFlow::ExitWithCode(code);
                     }
                 }
+                #[cfg(target_os = "macos")]
+                Ev::SmokeDone => app.mac_smoke_probe(),
+                #[cfg(target_os = "macos")]
+                Ev::Mac(ev) => {
+                    if let Some(code) = app.mac_event(ev) {
+                        *control_flow = ControlFlow::ExitWithCode(code);
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
                 Ev::SmokeDone => {
                     // Did the test extension's content script mark the page?
                     let p = app.proxy.clone();

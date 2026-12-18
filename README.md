@@ -5,8 +5,8 @@ A fast, light browser with a Rust core and built-in ad and tracker blocking.
 > **Status: 0.0.9 beta.** Ferrow is early software. Expect bugs and missing features.
 > Download from [Releases](https://github.com/serdevir91/ferrow/releases).
 
-Ferrow uses the Chromium engine that is already on your device: Android System WebView on
-Android and Microsoft Edge WebView2 on Windows. The browser shell, the tab manager and the
+Ferrow uses the engine that is already on your device: Android System WebView on Android,
+Microsoft Edge WebView2 on Windows and Apple's WebKit (WKWebView) on macOS. The browser shell, the tab manager and the
 ad blocker are Ferrow's own code; the blocking engine and list handling run in Rust.
 
 **Free for good: no ads, no paid features, no tracking, no account.**
@@ -91,11 +91,23 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 - Shortcuts: `Ctrl+T`, `Ctrl+Shift+N`, `Ctrl+W`, `Ctrl+L`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+R`/`F5`,
   `Alt+Left`, `Alt+Right`.
 
+### macOS 11+ (Apple Silicon and Intel)
+- Same tab strip, toolbar, settings, statistics and incognito tabs as on Windows.
+- Ad and tracker blocking by WebKit content rule lists made from the same filter lists
+  (compiled once, then cached); cosmetic filtering as on the other platforms.
+- Native menu bar; `Cmd+T`, `Cmd+Shift+N`, `Cmd+W`, `Cmd+Shift+T` (reopen closed tab), `Cmd+L`,
+  `Cmd+R`, `Cmd+[`/`Cmd+]`, `Cmd+1`…`Cmd+9`, `Ctrl+Tab`, `Cmd+F`/`Cmd+G` (find), `Cmd+=`/`Cmd+-`/`Cmd+0`
+  (zoom), `Cmd+,` (settings), `Cmd+Q`.
+- Self-update from GitHub Releases (checksum checked, old version kept until the new one starts).
+- Not on Mac: Chrome extensions (they need WebView2). The blocked counter is an estimate: it
+  counts blocked scripts, images, frames, styles and media, not fetch/XHR or beacons.
+
 ## Install
 
 | Platform | File |
 |---|---|
 | Windows x64 | `Ferrow-<version>-windows-x64-setup.exe` (per-user, no admin) or the portable `.zip` |
+| macOS 11+ | `Ferrow-<version>-macos-universal.dmg` or `.zip` (drag Ferrow to Applications) |
 | Android, most phones | `ferrow-<version>-arm64-v8a.apk` |
 | Android, older 32-bit phones | `ferrow-<version>-armeabi-v7a.apk` |
 | Android emulators / Chromebooks | `ferrow-<version>-x86_64.apk` |
@@ -109,6 +121,16 @@ SHA-256 24:DB:95:B2:5E:2F:62:A9:6B:A3:F9:4A:DD:4A:12:A1:4B:69:43:E8:AD:73:3A:70:
 
 Windows: the installer is not code-signed yet, so SmartScreen may warn ("More info" > "Run anyway").
 WebView2 is part of Windows 11 and up-to-date Windows 10.
+
+macOS: Ferrow is not notarized by Apple yet (no Developer ID certificate), so the first start is
+blocked with "Apple could not verify Ferrow". To open it once:
+
+1. Move Ferrow to Applications and try to open it. Close the warning.
+2. Right-click (or Control-click) Ferrow in Applications and choose **Open**, then **Open** again.
+   On macOS 15 and later, open **System Settings > Privacy & Security** instead, scroll down to
+   "Ferrow was blocked", click **Open Anyway** and confirm with your password.
+
+After that Ferrow opens normally, and its own updates need no extra step.
 
 ## Roadmap
 - Video downloader (not in Play Store builds).
@@ -128,16 +150,19 @@ cargo test -p ferrow-core            # blocker tests
 scripts/fetch_lists.sh               # bundled EasyList / EasyPrivacy
 scripts/build_android.sh release     # APKs per ABI in dist/android (needs android/keystore.properties)
 scripts/build_windows.sh             # dist/windows/ferrow.exe (x86_64-pc-windows-gnu)
+scripts/build_mac.sh                 # dist/mac/Ferrow.app + zip + dmg (universal with x86_64-apple-darwin)
+scripts/mac_smoke.sh                 # blocking smoke test of dist/mac/Ferrow.app
 scripts/release.sh 0.0.1-beta        # everything above + installer, zip, SHA256SUMS in dist/release
 ```
 
-`cargo build -p ferrow-desktop --release` also builds the desktop app natively on Windows.
+`cargo build -p ferrow-desktop --release` also builds the desktop app natively on Windows and macOS.
 
 ### Layout
 - `core/` — `ferrow-core`: blocker (Brave `adblock`), filter list sources, resource type guessing.
 - `android/` — Kotlin app and `android/rust` (JNI library `libferrow.so`).
-- `desktop/` — Windows app: `wry` + `tao` on WebView2, internal pages under `ferrow://`.
-- `packaging/windows/ferrow.nsi` — installer script.
+- `desktop/` — Windows and macOS app: `wry` + `tao` on WebView2 / WKWebView, internal pages under
+  `ferrow://`; `win.rs` and `mac.rs` hold the platform parts.
+- `packaging/windows/ferrow.nsi` — installer script; `packaging/macos/Info.plist` — app bundle.
 - `.github/workflows/windows-smoke.yml` — installs a release on a clean Windows runner and checks
   that a page loads and ads are blocked.
 
