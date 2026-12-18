@@ -50,6 +50,11 @@ a{color:var(--accent)}
 </section>
 </main>
 <script>
+// Ferrow for Mac uses Cmd shortcuts (menu bar); Ctrl+Tab stays.
+if (/Mac/.test(navigator.platform)) document.querySelectorAll('tr > td:first-child').forEach(k => {
+  if (/^Ctrl\+[TWL]$/.test(k.textContent)) k.firstElementChild.textContent = '⌘';
+  else if (k.textContent.startsWith('Alt')) k.innerHTML = '<kbd>⌘</kbd>+<kbd>[</kbd> / <kbd>]</kbd>';
+});
 function send(t) { window.ipc.postMessage(JSON.stringify({t})); }
 window.F = {
   state(s) {

@@ -462,8 +462,8 @@ pub fn init(proxy: EventLoopProxy<Ev>, data: &Path) {
     })));
 }
 
-/// Menu item with a shortcut by character (`KeyAccelerator`), so Cmd+, stays Cmd+, on every
-/// keyboard layout (key-code accelerators turn into Cmd+Ö on a Turkish keyboard).
+/// Menu item with a shortcut by character (`KeyAccelerator`). AppKit still localizes shortcuts
+/// for the keyboard layout (on a Turkish keyboard Cmd+, shows as Cmd+Ö, like in Safari).
 fn item(id: &str, text: &str, accel: Option<&str>) -> MenuItem {
     let it = MenuItem::with_id(id, text, true, None);
     if let Some(a) = accel {

@@ -971,6 +971,9 @@ fn main() {
     };
 
     let mut smoke_url = smoke_url;
+    // A smoke run never writes the session, not even when NSApp ends the loop.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    let smoke_run = smoke_url.is_some();
     if smoke_url.is_some() {
         // The test page opens once the test extension is installed (Ev::SmokeExt).
         app.smoke = Some(Smoke { tab: 0, started: Instant::now(), ext: None, ext_ran: None, private_tab: None, loaded: false });
@@ -1024,7 +1027,7 @@ fn main() {
             Event::NewEvents(tao::event::StartCause::Init) => mac::build_menu(),
             // Dock "Quit" and Apple Events end NSApp without CloseRequested.
             #[cfg(target_os = "macos")]
-            Event::LoopDestroyed => {
+            Event::LoopDestroyed if !smoke_run => {
                 app.save_session();
                 stats::save();
             }
@@ -1164,6 +1167,11 @@ fn main() {
                     }
                 }
                 Ev::Lists(changed) => {
+                    // Mac: WebKit rule lists follow the new lists (recompiled on the main thread).
+                    #[cfg(target_os = "macos")]
+                    if changed {
+                        mac::prepare_async(app.data.clone(), false);
+                    }
                     app.status = if changed { format!("Filter lists updated: {}", blocking::info()) } else { "No update (offline?)".into() };
                     app.render_settings();
                 }

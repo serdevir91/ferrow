@@ -37,7 +37,7 @@ scripts/build_mac.sh $V >/dev/null
 cp dist/mac/Ferrow-$V-macos-*.zip $OUT/
 cp dist/mac/Ferrow-$V-macos-*.dmg $OUT/ 2>/dev/null || true
 
-(cd $OUT && shasum -a 256 *.exe *.zip *.apk *(N).dmg > SHA256SUMS.txt)
+(cd $OUT && shasum -a 256 *.exe *.zip *.apk *.dmg(N) > SHA256SUMS.txt)
 
 # Guards: no home paths, no signing password in shipped files.
 if grep -rlaF "$HOME/" $OUT; then echo "ERROR: home path found in artifacts (above)"; exit 1; fi
