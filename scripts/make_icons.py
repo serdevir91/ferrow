@@ -1,28 +1,59 @@
-"""Draws the Ferrow mark (arrow-shaped "f", light blue on near-black) into assets/."""
+"""Draws the Ferrow mark into assets/: a white wireframe globe (the web) whose equator is an arrow
+that leaves the globe (Ferrow), on a sky-to-blue gradient. Same 108-unit geometry as
+android/app/src/main/res/drawable/ic_launcher_foreground.xml."""
 import sys
 from pathlib import Path
 from PIL import Image, ImageDraw
 
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "assets")
-BG, FG, TIP = (21, 23, 26, 255), (56, 189, 248, 255), (186, 230, 253, 255)
+TOP, BOTTOM = (56, 189, 248), (37, 99, 235)   # #38BDF8 -> #2563EB, top-left to bottom-right
+WHITE = (255, 255, 255, 255)
+SS = 4  # supersampling for smooth edges
+CX, CY, R = 45, 54, 22          # globe
+MER_RX = 9                       # meridian ellipse half-width
+LAT_DY = 11                     # latitude lines above/below the equator
+RING, LINE, SHAFT = 4.5, 3, 5  # stroke widths
+SHAFT_END = 76                   # arrow shaft (the equator) runs from the globe's left edge to here
+HEAD = [(73, 45), (87, 54), (73, 63)]
 
 
-def mark(size: int) -> Image.Image:
-    s = size / 108  # same 108-unit grid as the Android vector icon
-    im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+def ellipse(d, s, cx, cy, rx, ry, w):
+    d.ellipse([(cx - rx) * s, (cy - ry) * s, (cx + rx) * s, (cy + ry) * s], outline=WHITE, width=round(w * s))
+
+
+def mark(size: int, rounded: bool = True, background: bool = True) -> Image.Image:
+    big = size * SS
+    s = big / 108
+    im = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    if background:
+        grad = Image.new("RGBA", (big, big))
+        gd = ImageDraw.Draw(grad)
+        for i in range(2 * big):  # diagonal gradient
+            t = i / (2 * big - 1)
+            gd.line([(i, 0), (0, i)], fill=tuple(round(a + (b - a) * t) for a, b in zip(TOP, BOTTOM)) + (255,), width=2)
+        mask = Image.new("L", (big, big), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, big - 1, big - 1], radius=int(24 * s) if rounded else 0, fill=255)
+        im.paste(grad, (0, 0), mask)
+    # Grid lines inside the globe, clipped to its disc.
+    grid = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    g = ImageDraw.Draw(grid)
+    ellipse(g, s, CX, CY, MER_RX, R, LINE)                  # meridian
+    for dy in (-LAT_DY, LAT_DY):                            # latitudes
+        g.line([((CX - R) * s, (CY + dy) * s), ((CX + R) * s, (CY + dy) * s)], fill=WHITE, width=round(LINE * s))
+    disc = Image.new("L", (big, big), 0)
+    ImageDraw.Draw(disc).ellipse([(CX - R) * s, (CY - R) * s, (CX + R) * s, (CY + R) * s], fill=255)
+    im.paste(grid, (0, 0), Image.composite(grid.getchannel("A"), Image.new("L", (big, big), 0), disc))
     d = ImageDraw.Draw(im)
-    d.rounded_rectangle([0, 0, size - 1, size - 1], radius=int(24 * s), fill=BG)
-    d.rectangle([44 * s, 46 * s, 55 * s, 80 * s], fill=FG)                 # stem
-    d.pieslice([44 * s, 30 * s, 76 * s, 62 * s], 180, 270, fill=FG)       # top curve
-    d.pieslice([55 * s, 40 * s, 67 * s, 52 * s], 180, 270, fill=BG)       # inner curve
-    d.rectangle([60 * s, 30 * s, 70 * s, 40 * s], fill=FG)                 # top bar
-    d.rectangle([38 * s, 50 * s, 64 * s, 60 * s], fill=FG)                 # cross bar
-    d.polygon([(64 * s, 47 * s), (80 * s, 55 * s), (64 * s, 63 * s)], fill=TIP)  # arrow tip
-    return im
+    ellipse(d, s, CX, CY, R, R, RING)                       # globe outline
+    d.line([((CX - R) * s, CY * s), (SHAFT_END * s, CY * s)], fill=WHITE, width=round(SHAFT * s))  # equator = arrow
+    d.polygon([(x * s, y * s) for x, y in HEAD], fill=WHITE)
+    return im.resize((size, size), Image.LANCZOS)
 
 
-OUT.mkdir(parents=True, exist_ok=True)
-big = mark(512)
-big.save(OUT / "ferrow.png")
-big.save(OUT / "ferrow.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-print("wrote", OUT / "ferrow.png", OUT / "ferrow.ico")
+if __name__ == "__main__":
+    OUT.mkdir(parents=True, exist_ok=True)
+    big = mark(512)
+    big.save(OUT / "ferrow.png")
+    big.save(OUT / "ferrow.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    mark(512, rounded=False).convert("RGB").save(OUT / "ferrow-square.png")
+    print("wrote", OUT / "ferrow.png", OUT / "ferrow.ico", OUT / "ferrow-square.png")

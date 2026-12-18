@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ferrow mark: wireframe globe (the web) whose equator is an arrow leaving it (Ferrow).
+     Keep in sync with scripts/make_icons.py. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 82 %: the launcher mask shows only the middle 72 of 108 units. -->
+    <group android:scaleX="0.82" android:scaleY="0.82" android:pivotX="54" android:pivotY="54">
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="4.5"
+        android:pathData="M25.25,54a19.75,19.75 0 1,0 39.5,0a19.75,19.75 0 1,0 -39.5,0" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="3"
+        android:pathData="M37.5,54a7.5,20.5 0 1,0 15,0a7.5,20.5 0 1,0 -15,0" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="3"
+        android:pathData="M26,43H64M26,65H64" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="5"
+        android:pathData="M23,54H76" />
+    <path android:fillColor="#FFFFFF" android:pathData="M73,45L87,54L73,63Z" />
+    </group>
+</vector>
