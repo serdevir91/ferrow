@@ -69,6 +69,66 @@ class Store private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "ferrow.db
         writableDatabase.update("bookmarks", ContentValues().apply { put("title", title) }, "url=?", arrayOf(url))
     }
 
+    /** One history row for import and export: [last] in ms since 1970. */
+    data class Visit(val url: String, val title: String, val visits: Int, val last: Long)
+
+    /**
+     * Imports history rows in one transaction. A known URL keeps the larger visit count and the newer
+     * time; its title is filled only when empty. Returns the number of rows written.
+     */
+    fun addHistory(rows: List<Visit>): Int {
+        if (rows.isEmpty()) return 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val upd = db.compileStatement("UPDATE history SET visits=MAX(visits,?), last=MAX(last,?), title=CASE WHEN IFNULL(title,'')='' THEN ? ELSE title END WHERE url=?")
+            val ins = db.compileStatement("INSERT OR IGNORE INTO history(url,title,visits,last) VALUES(?,?,?,?)")
+            for (r in rows) {
+                upd.clearBindings()
+                upd.bindLong(1, maxOf(1, r.visits).toLong()); upd.bindLong(2, r.last); upd.bindString(3, r.title); upd.bindString(4, r.url)
+                if (upd.executeUpdateDelete() == 0) {
+                    ins.clearBindings()
+                    ins.bindString(1, r.url); ins.bindString(2, r.title); ins.bindLong(3, maxOf(1, r.visits).toLong()); ins.bindLong(4, r.last)
+                    ins.executeInsert()
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return rows.size
+    }
+
+    /** Imports bookmarks in one transaction; existing bookmarks stay as they are. Returns how many were new. */
+    fun addBookmarks(rows: List<Entry>): Int {
+        if (rows.isEmpty()) return 0
+        val db = writableDatabase
+        var added = 0
+        db.beginTransaction()
+        try {
+            val ins = db.compileStatement("INSERT OR IGNORE INTO bookmarks(url,title,created) VALUES(?,?,?)")
+            for (r in rows) {
+                ins.clearBindings()
+                ins.bindString(1, r.url); ins.bindString(2, r.title); ins.bindLong(3, r.time)
+                if (ins.executeInsert() != -1L) added++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return added
+    }
+
+    /** All bookmarks, newest first (export). */
+    fun allBookmarks(): List<Entry> = list("SELECT url,title,created FROM bookmarks WHERE ?1=?1 ORDER BY created DESC", "", true)
+
+    /** Streams all history rows, newest first, without loading them all (export). */
+    fun forEachHistory(block: (Visit) -> Unit) {
+        readableDatabase.rawQuery("SELECT url,title,visits,last FROM history ORDER BY last DESC", null).use { c ->
+            while (c.moveToNext()) block(Visit(c.getString(0), c.getString(1) ?: "", c.getInt(2), c.getLong(3)))
+        }
+    }
+
     fun deleteHistory(url: String) { writableDatabase.delete("history", "url=?", arrayOf(url)) }
     fun clearHistory() { writableDatabase.delete("history", null, null) }
 
