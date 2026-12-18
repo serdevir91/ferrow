@@ -1022,6 +1022,12 @@ fn main() {
         match event {
             #[cfg(target_os = "macos")]
             Event::NewEvents(tao::event::StartCause::Init) => mac::build_menu(),
+            // Dock "Quit" and Apple Events end NSApp without CloseRequested.
+            #[cfg(target_os = "macos")]
+            Event::LoopDestroyed => {
+                app.save_session();
+                stats::save();
+            }
             #[cfg(target_os = "macos")]
             Event::Opened { urls } => {
                 for u in urls {
