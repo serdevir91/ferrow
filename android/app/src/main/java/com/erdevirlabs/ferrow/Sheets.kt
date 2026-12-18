@@ -34,27 +34,28 @@ class Sheet(val ui: Ui) {
     }
     val dialog = Dialog(ui.ctx, if (pal.light) android.R.style.Theme_DeviceDefault_Light_Dialog else android.R.style.Theme_DeviceDefault_Dialog)
     var onDismiss: (() -> Unit)? = null
+    private var scroll: ScrollView? = null
 
     init {
-        val card = LinearLayout(ui.ctx).apply {
+        val card = SheetCard().apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(pal.card)
                 val r = ui.dp(16).toFloat()
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
-            // Handle: a wide touch strip; drag it down to close the sheet.
+            // Handle strip; the whole card (see SheetCard) can be dragged down to close.
             addView(FrameLayout(ui.ctx).apply {
                 addView(View(ui.ctx).apply { background = ui.round(pal.stroke, 3) },
                     FrameLayout.LayoutParams(ui.dp(40), ui.dp(5), Gravity.CENTER))
-                setOnTouchListener(DragToClose())
             }, LinearLayout.LayoutParams(-1, ui.dp(28)))
-            // Never taller than 85% of the screen: the dimmed strip above stays tappable to close.
-            val maxH = (ui.ctx.resources.displayMetrics.heightPixels * 0.85f).toInt()
-            addView(object : ScrollView(ui.ctx) {
+            // List at most 78% of the screen (card about 85% with handle and insets): the dimmed strip above stays tappable to close.
+            val maxH = (ui.ctx.resources.displayMetrics.heightPixels * 0.78f).toInt()
+            scroll = object : ScrollView(ui.ctx) {
                 override fun onMeasure(w: Int, h: Int) =
                     super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST))
-            }.apply { isVerticalScrollBarEnabled = false; addView(body) }, LinearLayout.LayoutParams(-1, -2))
+            }.apply { isVerticalScrollBarEnabled = false; addView(body) }
+            addView(scroll, LinearLayout.LayoutParams(-1, -2))
             // Keep the content above the navigation bar on edge-to-edge screens.
             setOnApplyWindowInsetsListener { v, insets ->
                 val bottom = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.navigationBars()).bottom
@@ -86,12 +87,34 @@ class Sheet(val ui: Ui) {
     fun show() = dialog.show()
     fun dismiss() { if (dialog.isShowing) dialog.dismiss() }
 
+    /**
+     * The card takes over a downward drag that starts anywhere on it while its list is scrolled to the top,
+     * so the whole sheet can be pulled down to close, not only the handle.
+     */
+    private inner class SheetCard : LinearLayout(ui.ctx) {
+        private val slop = android.view.ViewConfiguration.get(ui.ctx).scaledTouchSlop
+        private var x0 = 0f
+        private var y0 = 0f
+        private val drag = DragToClose()
+        override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY; drag.onTouch(this, e) }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = e.rawY - y0
+                    if (dy > slop && dy > kotlin.math.abs(e.rawX - x0) * 1.5f && (scroll?.scrollY ?: 0) == 0) return true
+                }
+            }
+            return false
+        }
+        override fun onTouchEvent(e: MotionEvent) = drag.onTouch(this, e)
+    }
+
     /** Moves the card with the finger; a pull of 1/4 of its height or a fast fling closes the sheet. */
     private inner class DragToClose : View.OnTouchListener {
         private var y0 = 0f
         private var t0 = 0L
         override fun onTouch(v: View, e: MotionEvent): Boolean {
-            val card = v.parent as View
+            val card = if (v is SheetCard) v else v.parent as View
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { y0 = e.rawY; t0 = e.eventTime }
                 MotionEvent.ACTION_MOVE -> card.translationY = maxOf(0f, e.rawY - y0)

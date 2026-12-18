@@ -874,7 +874,8 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val t = tabs.getOrNull(index) ?: return
         val pm = PopupMenu(this, anchor)
         val m = pm.menu
-        m.add(0, 1, 0, "Close tab")
+        m.add(0, 7, 0, if (t.locked) "Unlock tab" else "Lock tab")
+        if (!t.locked) m.add(0, 1, 0, "Close tab")
         if (tabs.size > 1) m.add(0, 2, 1, "Close other tabs")
         if (index < tabs.size - 1) m.add(0, 3, 2, "Close tabs to the right")
         m.add(0, 4, 3, "Duplicate tab")
@@ -890,6 +891,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                     tabs.add(tabs.indexOf(t) + 1, d); switchTo(tabs.indexOf(d)) }
                 5 -> { if (tabs.indexOf(t) != active) switchTo(tabs.indexOf(t)); t.view?.reload() }
                 6 -> copy(t.url)
+                7 -> toggleLock(tabs.indexOf(t))
             }
             true
         }
@@ -897,9 +899,17 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     }
 
     private fun closeAllAsk() {
-        ui.dialog().setTitle(if (tabs.size == 1) "Close this tab?" else "Close all ${tabs.size} tabs?").setPositiveButton(if (tabs.size == 1) "Close" else "Close all") { _, _ ->
-            closeWhere { true }; switcher.refresh()
-        }.setNegativeButton("Cancel", null).show()
+        val n = tabs.count { !it.locked }
+        val locked = tabs.size - n
+        if (n == 0) { snackText("All tabs are locked"); return }
+        val d = ui.dialog().setTitle(when {
+            tabs.size == 1 -> "Close this tab?"
+            locked > 0 -> if (n == 1) "Close 1 unlocked tab?" else "Close $n unlocked tabs?"
+            else -> "Close all $n tabs?"
+        })
+        if (locked > 0) d.setMessage(if (locked == 1) "1 locked tab stays open." else "$locked locked tabs stay open.")
+        d.setPositiveButton(if (n == 1) "Close" else "Close all") { _, _ -> closeWhere { true }; switcher.refresh() }
+            .setNegativeButton("Cancel", null).show()
     }
 
     private fun switcherMenu(anchor: View) {
@@ -1191,7 +1201,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             findBar.visibility == View.VISIBLE -> closeFind()
             address.hasFocus() -> hideKeyboard()
             v != null && v.canGoBack() -> v.goBack()
-            tab != null && tab.opener != 0L && tabs.any { it.id == tab.opener } -> {
+            tab != null && !tab.locked && tab.opener != 0L && tabs.any { it.id == tab.opener } -> {
                 val opener = tabs.first { it.id == tab.opener }
                 closeTab(active, undo = false)
                 switchTo(tabs.indexOf(opener))
@@ -1278,6 +1288,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     private fun closeTab(index: Int, undo: Boolean) {
         if (index !in tabs.indices) return
+        if (tabs[index].locked) { snackText("Tab is locked. Long-press to unlock"); return }
         pwUi.hide()
         val t = tabs.removeAt(index)
         val state = t.state ?: t.view?.let { v -> Bundle().also { v.saveState(it) } }
@@ -1296,10 +1307,20 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     }
 
     private fun closeWhere(pred: (Tab) -> Boolean) {
-        val doomed = tabs.filter(pred)
-        if (doomed.isEmpty()) return
+        val kept = tabs.count { pred(it) && it.locked }
+        val doomed = tabs.filter { pred(it) && !it.locked }
+        if (doomed.isEmpty()) { if (kept > 0) snackText("Locked tabs stay open"); return }
         doomed.forEach { closeTab(tabs.indexOf(it), undo = false) }
-        snackText("Closed ${doomed.size} tabs")
+        snackText(if (kept > 0) "Closed ${doomed.size} tabs, $kept locked kept" else "Closed ${doomed.size} tabs")
+    }
+
+    override fun toggleLock(index: Int) {
+        val t = tabs.getOrNull(index) ?: return
+        t.locked = !t.locked
+        tabsChanged()
+        refreshChrome()
+        if (switcher.isShown) switcher.refresh()
+        snackText(if (t.locked) "Tab locked" else "Tab unlocked")
     }
 
     private fun reopenClosed(i: Int = 0) {
@@ -1479,7 +1500,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     private fun saveTabs() {
         if (autoMode || incognito) return
         val arr = JSONArray()
-        tabs.forEach { arr.put(JSONObject().put("id", it.id).put("url", it.url).put("title", it.title).put("desktop", it.desktop)) }
+        tabs.forEach { arr.put(JSONObject().put("id", it.id).put("url", it.url).put("title", it.title).put("desktop", it.desktop).put("locked", it.locked)) }
         p.sp.edit().putString("session", arr.toString()).putInt("active", active).apply()
     }
 
@@ -1530,7 +1551,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 restored.add(Tab(o.getString("url"), o.optLong("id", Tab.nextId.incrementAndGet())).apply {
-                    title = o.optString("title"); desktop = o.optBoolean("desktop")
+                    title = o.optString("title"); desktop = o.optBoolean("desktop"); locked = o.optBoolean("locked")
                 })
             }
         } else {
@@ -1612,7 +1633,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             when {
                 i < 0 -> {}
                 v.canGoBack() -> v.goBack()
-                tabs.size > 1 -> closeTab(i, undo = false)
+                tabs.size > 1 && !tab.locked -> closeTab(i, undo = false)
                 else -> { tab.url = HOME; v.loadUrl(HOME) }
             }
         }
@@ -1771,7 +1792,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
             override fun onCloseWindow(window: WebView) {
                 val i = tabs.indexOfFirst { it.view === window }
-                if (i >= 0) closeTab(i, undo = false)
+                if (i >= 0 && !tabs[i].locked) closeTab(i, undo = false)
             }
 
             override fun onShowFileChooser(view: WebView, cb: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {

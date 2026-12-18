@@ -19,6 +19,8 @@ class Tab(var url: String, val id: Long = nextId.incrementAndGet()) {
     var state: Bundle? = null
     var lastUsed = System.nanoTime()
     var desktop = false
+    /** Locked tabs cannot be closed (swipe, X, close all, back) until unlocked. */
+    var locked = false
     var loading = false
     var opener = 0L  // id of the tab that opened this one; back on its first page returns there
 

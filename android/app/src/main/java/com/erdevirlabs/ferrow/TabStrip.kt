@@ -20,6 +20,7 @@ interface TabHost {
     fun openNewTab()
     fun moveTab(from: Int, to: Int)
     fun tabMenu(index: Int, anchor: View)
+    fun toggleLock(index: Int)
 }
 
 /**
@@ -92,12 +93,13 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             // Capsules: the current tab is tinted with the accent and outlined, the rest are quiet.
-            background = if (isActive) ui.ripple(ui.round(ui.tint(pal.accent, 0x24), 17, 1, ui.tint(pal.accent, 0x90)), 17)
+            background = if (isActive) ui.ripple(ui.round(ui.tint(pal.accent, 0x24), 17, 1, ui.tint(pal.accent, 0x60)), 17)
                 else ui.ripple(ui.round(ui.tint(pal.fg, 0x0A), 17), 17)
             addView(icon)
-            addView(title, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = ui.dp(if (isActive) 0 else 10) })
-            if (isActive) addView(ui.icon(R.drawable.ic_close, 32, 9, pal.dim, "Close tab") { host.closeTab(host.tabs.indexOf(t)) })
-            contentDescription = "Tab: " + t.label(host.homeUrl) + if (isActive) " (current)" else ""
+            addView(title, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = ui.dp(if (isActive || t.locked) 0 else 10) })
+            if (t.locked) addView(ui.icon(R.drawable.ic_lock, if (isActive) 32 else 26, 9, pal.accent, "Locked tab, tap to unlock") { host.toggleLock(host.tabs.indexOf(t)) })
+            else if (isActive) addView(ui.icon(R.drawable.ic_close, 32, 9, pal.dim, "Close tab") { host.closeTab(host.tabs.indexOf(t)) })
+            contentDescription = "Tab: " + t.label(host.homeUrl) + (if (t.locked) " (locked)" else "") + if (isActive) " (current)" else ""
             setOnClickListener { host.switchTo(host.tabs.indexOf(t)) }
             setOnLongClickListener { v ->
                 dragFrom = host.tabs.indexOf(t)

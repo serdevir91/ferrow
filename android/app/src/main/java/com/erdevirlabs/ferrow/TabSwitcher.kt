@@ -4,11 +4,13 @@ import android.animation.ValueAnimator
 import android.content.res.ColorStateList
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -18,7 +20,7 @@ import kotlin.math.roundToInt
 /**
  * Full-screen tab manager in the style of the phone's recent apps screen: big page cards side by side,
  * earlier tabs stacked behind the focused card. Swipe sideways = browse, swipe a card up = close it,
- * tap = open, long-press = tab menu. Bottom: new tab, close all, more.
+ * tap = open, long-press = lock/unlock (a locked tab cannot be closed), ⋮ = tab menu. Bottom: new tab, close all, more.
  */
 class TabSwitcher(
     private val ui: Ui,
@@ -30,6 +32,9 @@ class TabSwitcher(
     private val pal = ui.pal
     private val title = ui.text("", 18f, pal.fg, bold = true)
     private val deck = Deck()
+    private lateinit var topBar: View
+    private lateinit var bottomBar: View
+    private var hiding = false
     val view: FrameLayout
 
     init {
@@ -64,6 +69,7 @@ class TabSwitcher(
                 LinearLayout.LayoutParams(-2, -2).apply { setMargins(ui.dp(28), 0, ui.dp(28), 0) })
             addView(bottomButton(R.drawable.ic_more, "More", false) { v -> onMenu(v) })
         }
+        topBar = top; bottomBar = bottom
         val column = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pal.bg)
@@ -81,15 +87,43 @@ class TabSwitcher(
     val isShown get() = view.visibility == View.VISIBLE
 
     fun show() {
+        hiding = false
         deck.pos = host.active.toFloat()
         refresh()
+        view.animate().cancel()
+        view.alpha = 1f
         view.visibility = View.VISIBLE
+        // Zoom out from the page into the deck; bars slide in.
+        deck.scaleX = 1.12f; deck.scaleY = 1.12f; deck.alpha = 0f
+        deck.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(240).setInterpolator(DecelerateInterpolator(1.6f)).start()
+        topBar.translationY = -ui.dp(24).toFloat(); topBar.alpha = 0f
+        topBar.animate().translationY(0f).alpha(1f).setDuration(220).setStartDelay(40).start()
+        bottomBar.translationY = ui.dp(40).toFloat(); bottomBar.alpha = 0f
+        bottomBar.animate().translationY(0f).alpha(1f).setDuration(240).setStartDelay(40).setInterpolator(DecelerateInterpolator(1.6f)).start()
     }
 
-    fun hide() {
-        if (view.visibility == View.GONE) return
-        view.visibility = View.GONE
-        onHide()
+    /** Fades out with a small zoom in toward the page; [animated] false hides at once. */
+    fun hide(animated: Boolean = true) {
+        if (view.visibility == View.GONE || hiding) return
+        if (!animated) { view.visibility = View.GONE; onHide(); return }
+        hiding = true
+        deck.animate().scaleX(1.08f).scaleY(1.08f).setDuration(170).start()
+        view.animate().alpha(0f).setDuration(170).withEndAction {
+            hiding = false
+            view.visibility = View.GONE
+            view.alpha = 1f
+            deck.scaleX = 1f; deck.scaleY = 1f
+            onHide()
+        }.start()
+    }
+
+    /** Opens a tab: its card grows toward full screen while the manager fades. */
+    private fun open(t: Tab, card: View) {
+        if (hiding) return
+        host.switchTo(host.tabs.indexOf(t))
+        card.bringToFront()
+        card.animate().scaleX(1.22f).scaleY(1.22f).setDuration(170).setInterpolator(DecelerateInterpolator()).start()
+        hide()
     }
 
     fun refresh() {
@@ -106,14 +140,20 @@ class TabSwitcher(
         val header = ui.row().apply {
             addView(icon, LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)).apply { setMargins(ui.dp(4), 0, ui.dp(8), 0) })
             addView(label, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(ui.icon(R.drawable.ic_close, 36, 9, pal.dim, "Close tab") { deck.closeCard(t) })
+            val more = ui.icon(R.drawable.ic_more, 32, 8, pal.dim, "Tab menu")
+            more.setOnClickListener { host.tabMenu(host.tabs.indexOf(t), more) }
+            more.background = ui.ripple(null, 10)
+            addView(more)
+            if (t.locked) addView(ui.icon(R.drawable.ic_lock, 36, 9, pal.accent, "Locked, tap to unlock") { host.toggleLock(host.tabs.indexOf(t)) })
+            else addView(ui.icon(R.drawable.ic_close, 36, 9, pal.dim, "Close tab") { deck.closeCard(t) })
         }
         val thumb = TopCropImageView(ui.ctx).apply { setBackgroundColor(if (pal.light) 0xFFF6F7F9.toInt() else 0xFF2A2E35.toInt()) }
         thumb.show(t.thumb)
         val frame = FrameLayout(ui.ctx).apply {
-            background = ui.round(pal.card, 10, if (isActive) 2 else 1, if (isActive) pal.accent else pal.stroke)
+            // Thin outline: 1 dp accent on the current tab, a faint hairline on the rest.
+            background = ui.round(pal.card, 10, 1, if (isActive) pal.accent else ui.tint(pal.fg, 0x14))
             clipToOutline = true
-            val pad = ui.dp(if (isActive) 2 else 1)
+            val pad = ui.dp(1)
             setPadding(pad, pad, pad, pad)
             addView(thumb, FrameLayout.LayoutParams(-1, -1))
             if (t.thumb == null) addView(ui.text(Prefs.host(t.url).ifBlank { "New tab" }, 15f, pal.dim).apply {
@@ -123,6 +163,10 @@ class TabSwitcher(
                 setPadding(ui.dp(7), ui.dp(3), ui.dp(7), ui.dp(3))
                 background = ui.round(pal.bar, 6)
             }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, ui.dp(8), ui.dp(8)) })
+            if (t.locked) addView(ui.row(ui.icon(R.drawable.ic_lock, 18, 2, pal.onAccent), ui.text("Locked", 11f, pal.onAccent, bold = true)).apply {
+                setPadding(ui.dp(5), ui.dp(3), ui.dp(9), ui.dp(3))
+                background = ui.round(pal.accent, 6)
+            }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(ui.dp(8), 0, 0, ui.dp(8)) })
         }
         return LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -130,8 +174,15 @@ class TabSwitcher(
             addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
             contentDescription = "Tab card: " + t.label(host.homeUrl)
             tag = t
-            setOnClickListener { host.switchTo(host.tabs.indexOf(t)); hide() }
-            setOnLongClickListener { v -> host.tabMenu(host.tabs.indexOf(t), v); true }
+            setOnClickListener { v -> open(t, v) }
+            setOnLongClickListener { v ->
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(90).withEndAction {
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(OvershootInterpolator(2f)).start()
+                    host.toggleLock(host.tabs.indexOf(t))
+                }.start()
+                true
+            }
         }
     }
 
@@ -151,6 +202,9 @@ class TabSwitcher(
         private var target: View? = null
         private var vt: VelocityTracker? = null
         private var anim: ValueAnimator? = null
+        /** After a close the remaining cards glide from their old spots: offset per tab, faded out by [shiftF]. */
+        private val shift = HashMap<Tab, Float>()
+        private var shiftF = 1f
 
         init { clipChildren = false; clipToPadding = false }
 
@@ -192,14 +246,15 @@ class TabSwitcher(
             val left0 = (width - cardW) / 2f
             cards.forEachIndexed { i, c ->
                 val d = i - pos
+                val glide = (shift[c.tag as Tab] ?: 0f) * (1f - shiftF)
                 if (d >= 0) {
-                    c.translationX = left0 + d * step
+                    c.translationX = left0 + d * step + glide
                     c.scaleX = 1f; c.scaleY = 1f
                     c.alpha = if (c === target && mode == 2) c.alpha else 1f
                 } else {
                     // Earlier tabs: peek out to the left, a bit smaller each.
                     val k = (-d).coerceAtMost(4f)
-                    c.translationX = left0 - k * cardW * 0.16f
+                    c.translationX = left0 - k * cardW * 0.16f + glide
                     val s = 1f - k * 0.05f
                     c.scaleX = s; c.scaleY = s
                     c.alpha = if (-d > 3.5f) 0f else 1f
@@ -252,7 +307,9 @@ class TabSwitcher(
                         place()
                     } else if (mode == 2) {
                         val c = target ?: return true
-                        val dy = (e.y - downY).coerceAtMost(0f)
+                        // A locked card only stretches a little (rubber band) and springs back.
+                        val raw = (e.y - downY).coerceAtMost(0f)
+                        val dy = if ((c.tag as Tab).locked) raw * 0.25f else raw
                         c.translationY = dy
                         c.alpha = 1f - (-dy / c.height).coerceAtMost(0.9f)
                     }
@@ -270,8 +327,11 @@ class TabSwitcher(
                     } else if (mode == 2) {
                         val c = target
                         if (c != null) {
+                            val t = c.tag as Tab
                             val far = -c.translationY > c.height * 0.25f || (vy < -minFling * 6 && e.actionMasked == MotionEvent.ACTION_UP)
-                            if (far) closeCard(c.tag as Tab) else c.animate().translationY(0f).alpha(1f).setDuration(160).start()
+                            if (t.locked && (far || -c.translationY > c.height * 0.05f)) host.closeTab(host.tabs.indexOf(t)) // explains the lock
+                            if (far && !t.locked) closeCard(t)
+                            else c.animate().translationY(0f).alpha(1f).setDuration(320).setInterpolator(OvershootInterpolator(1.4f)).start()
                         }
                     }
                     mode = 0; target = null
@@ -283,8 +343,8 @@ class TabSwitcher(
         private fun settle(to: Float) {
             anim?.cancel()
             anim = ValueAnimator.ofFloat(pos, to).apply {
-                duration = 220
-                interpolator = DecelerateInterpolator()
+                duration = (180 + 90 * abs(to - pos)).toLong().coerceAtMost(360)
+                interpolator = DecelerateInterpolator(1.6f)
                 addUpdateListener { pos = it.animatedValue as Float; place() }
                 start()
             }
@@ -292,14 +352,35 @@ class TabSwitcher(
 
         /** Card flies up, then the tab closes (the browser offers undo). */
         fun closeCard(t: Tab) {
+            if (t.locked) { host.closeTab(host.tabs.indexOf(t)); return } // refuses and explains
             val c = cards.firstOrNull { it.tag === t } ?: return
-            c.animate().translationY(-c.height.toFloat()).alpha(0f).setDuration(160).withEndAction {
+            c.animate().translationY(-c.height.toFloat()).alpha(0f).scaleX(0.9f).scaleY(0.9f).setDuration(180)
+                .setInterpolator(DecelerateInterpolator()).withEndAction {
                 val i = host.tabs.indexOf(t)
                 if (i < 0) return@withEndAction
-                if (i < pos) pos -= 1f
+                val old = cards.filter { it !== c }.associate { (it.tag as Tab) to it.translationX }
+                if (i < pos || (i.toFloat() == pos && i == cards.size - 1)) pos = (pos - 1f).coerceAtLeast(0f)
                 host.closeTab(i)
                 refresh()
+                post { glideFrom(old) }
             }.start()
+        }
+
+        /** Moves the cards from [old] translations to their new places. */
+        private fun glideFrom(old: Map<Tab, Float>) {
+            shift.clear(); shiftF = 1f
+            place()
+            cards.forEach { c -> old[c.tag as Tab]?.let { shift[c.tag as Tab] = it - c.translationX } }
+            if (shift.isEmpty()) return
+            ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 260
+                interpolator = DecelerateInterpolator(1.4f)
+                addUpdateListener { shiftF = it.animatedValue as Float; place() }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(a: android.animation.Animator) { shift.clear(); shiftF = 1f; place() }
+                })
+                start()
+            }
         }
     }
 }
