@@ -17,16 +17,14 @@ const HISTORY_MAX: usize = 3000;
 /// Entries sent to the history panel at once.
 const HISTORY_SHOWN: usize = 400;
 
-/// Internal page for a `ferrow://` request URI, if it belongs to the sidebar.
+/// Sidebar panel page (`ferrow://panel/<kind>`) for a request URI.
 pub fn page(uri: &str) -> Option<&'static str> {
-    let u = crate::logical_url(uri);
-    if u.starts_with("ferrow://panel") {
-        Some(PANEL_HTML)
-    } else if u.starts_with("ferrow://downloads") {
-        Some(DOWNLOADS_PLACEHOLDER)
-    } else {
-        None
-    }
+    crate::logical_url(uri).starts_with("ferrow://panel").then_some(PANEL_HTML)
+}
+
+/// Placeholder for `ferrow://downloads/`; `serve` asks this last, so a real downloads page wins.
+pub fn downloads_placeholder(uri: &str) -> Option<&'static str> {
+    crate::logical_url(uri).starts_with("ferrow://downloads").then_some(DOWNLOADS_PLACEHOLDER)
 }
 
 fn now() -> u64 {
@@ -264,7 +262,8 @@ mod tests {
     fn panel_and_downloads_pages() {
         assert!(page("ferrow://panel/notes").is_some());
         assert!(page("http://ferrow.panel/history").is_some());
-        assert_eq!(page("ferrow://downloads/"), Some(DOWNLOADS_PLACEHOLDER));
+        assert!(page("ferrow://downloads/").is_none());
+        assert_eq!(downloads_placeholder("ferrow://downloads/"), Some(DOWNLOADS_PLACEHOLDER));
         assert!(page("ferrow://settings/").is_none());
     }
 }

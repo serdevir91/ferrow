@@ -265,7 +265,8 @@ impl App {
             "noteSave" => self.stores.edit_note(m.id, &m.data),
             "noteDelete" => self.stores.delete_note(m.id),
             "webPanelAdd" | "webPanelRemove" => return self.on_look_msg(&m),
-            _ => return,
+            // Other internal pages in the panel (e.g. ferrow://downloads) use the tab page messages.
+            _ => return self.on_tab_ipc(body, uri),
         }
         self.render_panel();
     }

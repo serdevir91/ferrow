@@ -213,6 +213,8 @@ fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]
         STATS_HTML
     } else if uri.contains("extensions") {
         EXTENSIONS_HTML
+    } else if let Some(page) = sidebar::downloads_placeholder(&uri) {
+        page
     } else {
         HOME_HTML
     };
