@@ -76,6 +76,9 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
     var blockThirdPartyCookies by bool("block3pCookies", true)
     var maxLive by int("maxLive", 3)
     var restoreTabs by bool("restoreTabs", true)
+    /** Back gesture from the left screen edge goes forward (Android 14+ gesture navigation). */
+    var edgeForward by bool("edgeForward", true)
+    var gestureTipShown by bool("gestureTipShown", false)
     var newTabNext by bool("newTabNext", true)
     var suggestions by bool("suggestions", true)
     var remoteSuggestions by bool("remoteSuggestions", true)

@@ -163,6 +163,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         Filters.start(applicationContext, download = !incognito)
         CookieManager.getInstance().setAcceptCookie(true)
         registerBack()
+        main.postDelayed({ if (!isFinishing) gestureTip() }, 1500)
 
         @Suppress("DEPRECATION") val retained = lastNonConfigurationInstance as? Retained
         val urls = intent.getStringExtra("urls")
@@ -1106,14 +1107,60 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 closeTab(active, undo = false)
                 switchTo(tabs.indexOf(opener))
             }
-            else -> moveTaskToBack(true)
+            // No page history left: a second back within 2 s leaves, so one stray swipe never closes the browser.
+            android.os.SystemClock.uptimeMillis() - lastBackAt < 2000 -> moveTaskToBack(true)
+            else -> { lastBackAt = android.os.SystemClock.uptimeMillis(); snackText("Press back again to exit") }
         }
     }
 
+    private var lastBackAt = 0L
+
+    /** Left-edge back gesture: page forward (panels and the keyboard still close first). */
+    private fun goForwardEdge() {
+        val v = tabs.getOrNull(active)?.view
+        when {
+            fullscreen != null || switcher.isShown || findBar.visibility == View.VISIBLE || address.hasFocus() -> goBack()
+            v != null && v.canGoForward() -> v.goForward()
+            else -> snackText("No page to go forward to")
+        }
+    }
+
+    /** Edge of the running back gesture (BackEvent.EDGE_*), -1 for the back button. */
+    private var backEdge = -1
+
     private fun registerBack() {
-        if (Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            // Android 14+ tells which screen edge the back gesture started at: right = back, left = forward.
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                object : android.window.OnBackAnimationCallback {
+                    override fun onBackStarted(e: android.window.BackEvent) { backEdge = e.swipeEdge }
+                    override fun onBackCancelled() { backEdge = -1 }
+                    override fun onBackInvoked() {
+                        val forward = backEdge == android.window.BackEvent.EDGE_LEFT && p.edgeForward
+                        backEdge = -1
+                        if (forward) goForwardEdge() else goBack()
+                    }
+                })
+        } else if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { goBack() }
         }
+    }
+
+    /** Gesture navigation (not 3 buttons) on Android 14+, where the edge of a back swipe is known. */
+    private fun edgeGestures() = Build.VERSION.SDK_INT >= 34 &&
+        android.provider.Settings.Secure.getInt(contentResolver, "navigation_mode", 0) == 2
+
+    /** One-time tip on the edge swipes. */
+    private fun gestureTip() {
+        if (incognito || autoMode || p.gestureTipShown || !p.edgeForward || !edgeGestures()) return
+        p.gestureTipShown = true
+        val sh = Sheet(ui)
+        sh.title("Swipe to go back and forward", null, R.drawable.ic_forward)
+        sh.note("Swipe in from the right edge of the screen to go back.")
+        sh.note("Swipe in from the left edge to go forward.")
+        sh.note("Change this in Settings, Layout.")
+        sh.button("Got it", primary = true) { sh.dismiss() }
+        sh.show()
     }
 
     @Deprecated("Pre-33 back handling")
@@ -1356,7 +1403,13 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val icons = tabs.filter { it.iconDirty }.map { it.id to it.icon }
         tabs.forEach { it.iconDirty = false }
         val keep = (tabs.map { it.id } + closed.map { it.id }).map { it.toString() }.toSet()
+        // Page history (back/forward list) survives a restart: WebView state bundle per tab.
+        val states = tabs.mapNotNull { t ->
+            val b = t.state ?: t.view?.let { v -> Bundle().also { v.saveState(it) } }
+            b?.let { t.id to marshal(it) }
+        }
         thumbIo.execute {
+            for ((id, data) in states) File(dir, "$id.state").writeBytes(data)
             for ((id, icon) in icons) {
                 val f = File(dir, "$id.png")
                 if (icon == null) f.delete() else f.outputStream().use { icon.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -1364,6 +1417,17 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             dir.listFiles()?.forEach { if (it.nameWithoutExtension !in keep) it.delete() }
         }
     }
+
+    private fun marshal(b: Bundle): ByteArray {
+        val pc = android.os.Parcel.obtain()
+        try { pc.writeBundle(b); return pc.marshall() } finally { pc.recycle() }
+    }
+
+    /** Null when the bytes no longer parse (other WebView version); the tab then just loads its URL. */
+    private fun unmarshal(data: ByteArray): Bundle? = try {
+        val pc = android.os.Parcel.obtain()
+        try { pc.unmarshall(data, 0, data.size); pc.setDataPosition(0); pc.readBundle(javaClass.classLoader) } finally { pc.recycle() }
+    } catch (e: Throwable) { null }
 
     private fun restoreSession(): Boolean {
         if (!p.restoreTabs || incognito) return false
@@ -1382,6 +1446,8 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             p.sp.getString("tabs", null)?.split("\n")?.filter { it.isNotBlank() }?.forEach { restored.add(Tab(it)) }
         }
         if (restored.isEmpty()) return false
+        val stateDir = File(filesDir, "tabs")
+        for (t in restored) File(stateDir, "${t.id}.state").takeIf { it.exists() }?.let { f -> t.state = unmarshal(f.readBytes()) }
         tabs.addAll(restored)
         switchTo(p.sp.getInt("active", 0).coerceIn(0, tabs.size - 1))
         val dir = File(filesDir, "tabs")

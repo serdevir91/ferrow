@@ -61,6 +61,7 @@ class SettingsActivity : Activity() {
         toggle("Bottom toolbar", "Button bar at the bottom: panel, incognito, ad blocker, notes and more. Long-press it to change", { p.bottomBar }) { p.bottomBar = it }
         action("Address bar buttons", p.rowButtons.joinToString(" · ") { it.label } + if (p.bottomBar) "\nButtons also in the bottom toolbar are hidden here" else "") { editButtons(true) }
         action("Bottom toolbar buttons", p.barButtons.joinToString(" · ") { it.label }) { editButtons(false) }
+        toggle("Edge swipes: right back, left forward", "Gesture navigation on Android 14 or newer. Off: both edges go back", { p.edgeForward }) { p.edgeForward = it }
         toggle("Swipe toolbar to switch tabs", "Swipe left or right on the toolbar; swipe toward the page opens the tab manager", { p.swipeTabs }) { p.swipeTabs = it }
 
         section("Tabs")
