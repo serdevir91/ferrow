@@ -1,6 +1,6 @@
 [package]
 name = "ferrow-desktop"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 license = "MIT"
 description = "Ferrow browser for Windows: WebView2 (Chromium) shell with a Rust core"
@@ -16,6 +16,7 @@ wry = "0.58"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = "3"
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

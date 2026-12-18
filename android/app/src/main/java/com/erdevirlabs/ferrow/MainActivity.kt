@@ -170,7 +170,7 @@ class MainActivity : Activity(), TabHost {
             intent.action == Intent.ACTION_VIEW && intent.data != null -> { restoreSession(); newTab(intent.dataString!!, next = false) }
             else -> if (!restoreSession()) newTab(homePage())
         }
-        if (!autoMode && retained == null) main.postDelayed({ checkUpdates() }, 4000)
+        if (!autoMode && retained == null) Updates.cleanup(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -766,15 +766,9 @@ class MainActivity : Activity(), TabHost {
         try { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) } catch (e: Exception) { toast("No downloads app") }
     }
 
-    private fun checkUpdates() {
-        Updates.check(BuildConfig.VERSION_NAME) { tag ->
-            main.post {
-                if (isFinishing || tag == null) return@post
-                ui.dialog().setTitle("Update available").setMessage("Ferrow $tag is available.")
-                    .setPositiveButton("Download") { _, _ -> newTab("${Updates.RELEASES_URL}/tag/$tag", next = false) }
-                    .setNegativeButton("Later", null).show()
-            }
-        }
+    /** Automatic update check (at most every 12 h, see [Updates.autoCheck]); a few seconds after start or return. */
+    private val autoUpdateCheck = Runnable {
+        if (!autoMode && !isFinishing) Updates.autoCheck(this, ui, p, { newTab(it, next = false) }) { saveSession() }
     }
 
     /** Applies settings changed in SettingsActivity. */
@@ -1034,6 +1028,8 @@ class MainActivity : Activity(), TabHost {
     override fun onResume() {
         super.onResume()
         applyPrefs()
+        main.removeCallbacks(autoUpdateCheck)
+        main.postDelayed(autoUpdateCheck, 4000)
     }
 
     override fun onStop() {

@@ -6,6 +6,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod blocking;
+mod update;
 #[cfg(windows)]
 mod win;
 
@@ -24,7 +25,7 @@ use wry::dpi::{LogicalPosition, LogicalSize as WryLogicalSize};
 use wry::http::{Request, Response};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
-const VERSION: &str = "0.0.2-beta";
+const VERSION: &str = "0.0.3-beta";
 const UI_HEIGHT: f64 = 88.0;
 const MAX_LIVE: usize = 6;
 const HOME: &str = "ferrow://home/";
@@ -50,7 +51,8 @@ enum Ev {
     Title(u32, String),
     Open(String),
     Lists(bool),
-    Update(Option<String>, bool),
+    Update(Option<update::Release>, bool),
+    UpdateReady(Result<PathBuf, String>, String),
     Tick,
     SmokeDone,
 }
@@ -92,7 +94,8 @@ struct App {
     next_id: u32,
     proxy: EventLoopProxy<Ev>,
     data: PathBuf,
-    update: Option<String>,
+    update: Option<update::Release>,
+    updating: bool,
     status: String,
     smoke: Option<(u32, Instant)>,
     exit_code: i32,
@@ -324,7 +327,7 @@ impl App {
             .unwrap_or_default();
         let state = serde_json::json!({
             "tabs": tabs, "url": url, "blocked": blocked,
-            "adblock": blocking::enabled(), "update": self.update,
+            "adblock": blocking::enabled(), "update": self.update.as_ref().map(|r| r.tag.clone()), "updating": self.updating,
         });
         let _ = self.ui.evaluate_script(&format!("window.F&&F.render({state})"));
         self.window.set_title(&match self.tabs.get(self.active) {
@@ -428,8 +431,21 @@ impl App {
             "settings" => self.open_settings(),
             "adblock" => self.toggle_adblock(),
             "openUpdate" => {
-                let tag = self.update.clone().unwrap_or_default();
-                self.new_tab(&format!("{RELEASES}/tag/{tag}"));
+                let Some(rel) = self.update.clone() else { return };
+                if self.updating {
+                    return;
+                }
+                if !update::installed() {
+                    // Portable copy: the setup would install a second Ferrow, so show the download page.
+                    self.new_tab(&format!("{RELEASES}/tag/{}", rel.tag));
+                    return;
+                }
+                self.updating = true;
+                self.render();
+                let p = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let _ = p.send_event(Ev::UpdateReady(update::download(&rel), rel.tag.clone()));
+                });
             }
             "key" => self.key(&m.k),
             _ => {}
@@ -466,7 +482,7 @@ impl App {
                 self.render_settings();
                 let p = self.proxy.clone();
                 std::thread::spawn(move || {
-                    let _ = p.send_event(Ev::Update(blocking::newer_release(VERSION), true));
+                    let _ = p.send_event(Ev::Update(update::newer_release(VERSION), true));
                 });
             }
             _ => {}
@@ -503,6 +519,9 @@ fn main() {
     let smoke_url = args.iter().position(|a| a == "--smoke").and_then(|i| args.get(i + 1)).cloned();
     let open_url = args.iter().skip(1).find(|a| a.starts_with("http")).cloned();
     let data = data_dir();
+    if let Some(v) = args.iter().position(|a| a == "--update-test").and_then(|i| args.get(i + 1)) {
+        std::process::exit(update::self_test(v, &data));
+    }
 
     if smoke_url.is_some() {
         blocking::build(&data); // smoke test measures blocking, so the engine must be ready first
@@ -550,6 +569,7 @@ fn main() {
         proxy: proxy.clone(),
         data: data.clone(),
         update: None,
+        updating: false,
         status: String::new(),
         smoke: None,
         exit_code: 0,
@@ -585,10 +605,16 @@ fn main() {
         if let Some(u) = open_url {
             app.new_tab(&u);
         }
+        // Automatic update check: soon after start, then every 12 hours.
         let p = proxy.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(3));
-            let _ = p.send_event(Ev::Update(blocking::newer_release(VERSION), false));
+            loop {
+                if p.send_event(Ev::Update(update::newer_release(VERSION), false)).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(12 * 3600));
+            }
         });
     }
 
@@ -654,7 +680,7 @@ fn main() {
                 Ev::Update(tag, manual) => {
                     if manual {
                         app.status = match &tag {
-                            Some(t) => format!("Ferrow {t} is available."),
+                            Some(r) => format!("Ferrow {} is available. Click \"Update to {}\" in the toolbar to install it.", r.tag, r.tag),
                             None => "Ferrow is up to date.".into(),
                         };
                         app.render_settings();
@@ -662,6 +688,19 @@ fn main() {
                     if tag.is_some() {
                         app.update = tag;
                         app.render();
+                    }
+                }
+                Ev::UpdateReady(res, tag) => {
+                    // Save first: the installer closes every running ferrow.exe.
+                    app.save_session();
+                    match res.and_then(|path| update::run_installer(&path)) {
+                        Ok(()) => *control_flow = ControlFlow::ExitWithCode(0),
+                        Err(e) => {
+                            app.updating = false;
+                            app.status = format!("Update failed: {e}");
+                            app.new_tab(&format!("{RELEASES}/tag/{tag}"));
+                            app.render();
+                        }
                     }
                 }
                 Ev::Tick => {

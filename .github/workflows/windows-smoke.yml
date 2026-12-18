@@ -51,6 +51,36 @@ jobs:
           if ($report) { Get-Content $report.FullName } else { Write-Host "no smoke.txt" }
           Write-Host "exit code: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { throw "smoke test failed (3 = nothing blocked, 4 = page did not load)" }
+      - name: Update install restarts Ferrow (/S /UPDATE)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dl\*-setup.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/S', '/UPDATE' -PassThru
+          $p.WaitForExit()
+          if ($p.ExitCode -ne 0) { throw "installer exit $($p.ExitCode)" }
+          $ok = $false
+          for ($i = 0; $i -lt 20 -and -not $ok; $i++) { Start-Sleep 1; $ok = [bool](Get-Process ferrow -ErrorAction SilentlyContinue) }
+          if (-not $ok) { throw "Ferrow did not start again after /UPDATE" }
+          Write-Host "Ferrow restarted after update install"
+          Stop-Process -Name ferrow -Force
+          Start-Sleep 2
+      - name: In-app update (download, checksum, silent install of the newest published release)
+        shell: pwsh
+        run: |
+          $latest = (Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases?per_page=1")[0].tag_name.TrimStart('v')
+          $exe = "$env:LOCALAPPDATA\Programs\Ferrow\ferrow.exe"
+          $p = Start-Process $exe -ArgumentList '--update-test', '0.0.0-test' -PassThru
+          $p.WaitForExit()
+          $report = Get-ChildItem -Recurse "$env:LOCALAPPDATA\Ferrow" -Filter update.txt -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($report) { Get-Content $report.FullName }
+          if ($p.ExitCode -ne 0) { throw "update test exit $($p.ExitCode) (5 = no newer release, 6 = failed)" }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Ferrow'
+          $v = ''
+          for ($i = 0; $i -lt 90 -and $v -ne $latest; $i++) { Start-Sleep 1; $v = (Get-ItemProperty $key).DisplayVersion }
+          Write-Host "installed version: $v (latest published: $latest)"
+          if ($v -ne $latest) { throw "update did not install $latest" }
+          Start-Sleep 3
+          Stop-Process -Name ferrow -Force -ErrorAction SilentlyContinue
       - name: Uninstall silently
         shell: pwsh
         run: |

@@ -100,21 +100,6 @@ pub fn refresh(data: &Path, force: bool) -> bool {
     changed
 }
 
-/// Newest release tag on GitHub when it differs from this build.
-pub fn newer_release(current: &str) -> Option<String> {
-    let body = ureq::get("https://api.github.com/repos/serdevir91/ferrow/releases?per_page=1")
-        .header("User-Agent", "Ferrow")
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .ok()?
-        .body_mut()
-        .read_to_string()
-        .ok()?;
-    let v: serde_json::Value = serde_json::from_str(&body).ok()?;
-    let tag = v.get(0)?.get("tag_name")?.as_str()?.to_string();
-    is_newer(&tag, current).then_some(tag)
-}
-
 /// True when `tag` ("v1.2.3" or "v1.2.3-beta") is a later version than `current`.
 /// A final release beats its pre-releases.
 pub fn is_newer(tag: &str, current: &str) -> bool {

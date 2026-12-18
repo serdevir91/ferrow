@@ -17,8 +17,11 @@ android {
         applicationId = "com.erdevirlabs.ferrow"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.0.2-beta"
+        versionCode = 3
+        versionName = "0.0.3-beta"
+        // Updater test only: -PtestVersionCode=1 -PtestVersionName=0.0.1-beta builds an "old" app.
+        (findProperty("testVersionCode") as String?)?.let { versionCode = it.toInt() }
+        (findProperty("testVersionName") as String?)?.let { versionName = it }
     }
 
     // One APK per ABI plus a universal one (GitHub releases).

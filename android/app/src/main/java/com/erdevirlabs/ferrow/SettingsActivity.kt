@@ -89,15 +89,17 @@ class SettingsActivity : Activity() {
 
         section("About")
         action("Ferrow ${BuildConfig.VERSION_NAME}", "Check for updates") {
-            Updates.check(BuildConfig.VERSION_NAME) { tag ->
+            toast("Checking for updates…")
+            Updates.check(BuildConfig.VERSION_NAME) { rel ->
                 runOnUiThread {
-                    if (tag == null) toast("Ferrow is up to date")
-                    else ui.dialog().setTitle("Update available").setMessage("Ferrow $tag is available.")
-                        .setPositiveButton("Download") { _, _ -> open("${Updates.RELEASES_URL}/tag/$tag") }
-                        .setNegativeButton("Later", null).show()
+                    if (isFinishing) return@runOnUiThread
+                    p.lastUpdateCheck = System.currentTimeMillis()
+                    // The browser already saved its tabs when this screen opened.
+                    if (rel == null) toast("Ferrow is up to date") else Updates.prompt(this, ui, rel, { open(it) }, {})
                 }
             }
         }
+        toggle("Check for updates automatically", "Every 12 hours; you choose when to install", { p.autoUpdate }) { p.autoUpdate = it }
         action("Project page", "github.com/serdevir91/ferrow") { open("https://github.com/serdevir91/ferrow") }
         action("Open-source licenses", null) {
             ui.dialog().setTitle("Licenses").setMessage(LICENSES).setPositiveButton("OK", null).show()

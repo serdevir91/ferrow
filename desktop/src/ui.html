@@ -52,7 +52,7 @@ window.F = {
     $('shield').classList.toggle('disabled', !s.adblock);
     const u = $('update');
     u.style.display = s.update ? 'flex' : 'none';
-    u.textContent = s.update ? `Update to ${s.update}` : '';
+    u.textContent = s.updating ? 'Downloading update…' : s.update ? `Update to ${s.update}` : '';
   },
   focusAddress() { addr.focus(); addr.select(); }
 };

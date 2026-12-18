@@ -9,7 +9,7 @@ Ferrow uses the Chromium engine that is already on your device: Android System W
 Android and Microsoft Edge WebView2 on Windows. The browser shell, the tab manager and the
 ad blocker are Ferrow's own code; the blocking engine and list handling run in Rust.
 
-## Features in 0.0.2 beta
+## Features in 0.0.3 beta
 
 ### Both platforms
 - **Ad and tracker blocking** with uBlock Origin filter lists (uBO filters, privacy, badware,
@@ -20,7 +20,9 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   EasyPrivacy ships with the app, so blocking works offline on first start.
 - Per-page blocked-request counter and an on/off switch.
 - Tabs that sleep in the background to save memory; the session is restored on restart.
-- Update check against GitHub releases.
+- **In-app updates**: Ferrow checks GitHub releases at start and every 12 hours. One tap
+  downloads the new version, checks it against `SHA256SUMS.txt` and installs it; your tabs are kept.
+  On Windows this works for the installed version (the portable zip opens the download page).
 
 ### Android (8.0+)
 - **Tab strip** like a desktop browser: favicons and titles, close button on the active tab,

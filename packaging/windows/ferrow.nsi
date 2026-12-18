@@ -1,7 +1,7 @@
 ; Ferrow installer for Windows (NSIS 3). Per-user install, no admin rights needed.
 ;   makensis -DVERSION=0.0.1-beta -DNUMVER=0.0.1.0 -DSRC=<dir> -DICON=<ferrow.ico> -DOUTFILE=<setup.exe> ferrow.nsi
 ; <dir> holds ferrow.exe, WebView2Loader.dll, README.txt and lists\*.txt.
-; Silent install: setup.exe /S
+; Silent install: setup.exe /S   (in-app update: /S /UPDATE also restarts Ferrow)
 
 Unicode true
 !include "MUI2.nsh"
@@ -75,6 +75,14 @@ Section "Ferrow" SecMain
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" "$0"
+
+  ; In-app update (setup.exe /S /UPDATE): start Ferrow again. Plain /S does not.
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\ferrow.exe"'
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"

@@ -67,6 +67,10 @@ class Prefs(ctx: Context) {
     var restoreTabs by bool("restoreTabs", true)
     var newTabNext by bool("newTabNext", true)
     var suggestions by bool("suggestions", true)
+    var autoUpdate by bool("autoUpdate", true)
+    var lastUpdateCheck by long("lastUpdateCheck", 0L)
+    var laterUpdate by str("laterUpdate", "")
+    var laterUpdateAt by long("laterUpdateAt", 0L)
 
     var rowButtons: List<Action>
         get() = Action.parse(rowButtonsRaw, DEFAULT_ROW).let { if (Action.ADDRESS in it) it else listOf(Action.ADDRESS) + it }
@@ -88,6 +92,10 @@ class Prefs(ctx: Context) {
     private fun bool(key: String, def: Boolean) = object : ReadWriteProperty<Any?, Boolean> {
         override fun getValue(thisRef: Any?, property: KProperty<*>) = sp.getBoolean(key, def)
         override fun setValue(thisRef: Any?, property: KProperty<*>, value: Boolean) = sp.edit().putBoolean(key, value).apply()
+    }
+    private fun long(key: String, def: Long) = object : ReadWriteProperty<Any?, Long> {
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = sp.getLong(key, def)
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Long) = sp.edit().putLong(key, value).apply()
     }
     private fun int(key: String, def: Int) = object : ReadWriteProperty<Any?, Int> {
         override fun getValue(thisRef: Any?, property: KProperty<*>) = sp.getInt(key, def)
