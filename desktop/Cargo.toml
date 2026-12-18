@@ -19,6 +19,9 @@ ureq = "3"
 sha2 = "0.10"
 base64 = "0.22"
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+muda = { version = "0.22", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
 windows = "0.62"

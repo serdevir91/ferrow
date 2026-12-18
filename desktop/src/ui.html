@@ -1,40 +1,85 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Ferrow UI</title>
 <style>
-:root{--bg:#15171a;--tab:#1f2226;--tab-on:#2b2f35;--pill:#262a30;--fg:#eceef1;--muted:#8a9099;--accent:#38bdf8}
+:root{--bg:#15171a;--tab:#1f2226;--tab-on:#2b2f35;--pill:#262a30;--fg:#eceef1;--muted:#8a9099;--hover:#ffffff14;--line:#ffffff10;--accent:#38bdf8;--on-accent:#0b1220;color-scheme:dark}
+:root.light{--bg:#e3e5e9;--tab:#d5d8dd;--tab-on:#fafbfc;--pill:#eceef1;--fg:#1b1d21;--muted:#646a73;--hover:#0000000f;--line:#00000012;color-scheme:light}
 *{box-sizing:border-box;margin:0}
-html,body{height:100%;background:var(--bg);color:var(--fg);font:13px "Segoe UI",system-ui,sans-serif;overflow:hidden;user-select:none}
-#tabs{display:flex;align-items:flex-end;gap:4px;height:40px;padding:6px 8px 0;overflow:hidden}
-.tab{display:flex;align-items:center;gap:6px;min-width:60px;max-width:220px;flex:1 1 220px;height:34px;padding:0 6px 0 12px;border-radius:10px 10px 0 0;background:var(--tab);color:var(--muted);cursor:default}
+html,body{height:100%;background:var(--bg);color:var(--fg);font:13px "Segoe UI",-apple-system,system-ui,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none;cursor:default}
+svg{flex:none}
+body>*{display:none}
+/* Toolbar role: tab strip on top (optional) + address bar. */
+body[data-role=bar]{display:flex;flex-direction:column}
+body[data-role=bar] #bar{display:flex}
+body[data-role=bar].tabs-top #tabs{display:flex}
+body[data-role=tabs] #tabs{display:flex}
+body[data-role=strip] #strip{display:flex}
+/* Horizontal tabs (top or bottom). */
+#tabs{gap:4px;flex:none;overflow:hidden}
+#tabs.h{align-items:flex-end;height:40px;padding:6px 8px 0}
+#tabs.h.bottom{align-items:flex-start;height:100%;padding:0 8px 6px}
+.tab{position:relative;display:flex;align-items:center;gap:6px;min-width:60px;max-width:220px;flex:1 1 220px;height:34px;padding:0 6px 0 12px;border-radius:10px 10px 0 0;background:var(--tab);color:var(--muted)}
+#tabs.bottom .tab{border-radius:0 0 10px 10px}
 .tab.on{background:var(--tab-on);color:var(--fg)}
+.tab:not(.on):hover{background:color-mix(in srgb,var(--tab) 70%,var(--tab-on))}
 .tab.sleep span{opacity:.6;font-style:italic}
 .tab span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tab b{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-weight:400;opacity:.7}
-.tab b:hover{background:#ffffff1a;opacity:1}
-#new{width:30px;height:30px;margin-bottom:2px;border-radius:8px;display:grid;place-items:center;font-size:18px;color:var(--muted);flex:none}
-#new:hover{background:var(--tab)}
-#bar{display:flex;align-items:center;gap:4px;height:48px;padding:0 8px;background:var(--tab-on)}
-.btn{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;font-size:17px;color:var(--fg);flex:none}
-.btn:hover{background:#ffffff14}
-.btn.off{opacity:.35}
-#addr{height:34px;border-radius:17px;border:1px solid transparent;background:var(--pill);color:var(--fg);padding:0 16px;font:inherit;font-size:14px;outline:none;user-select:text}
-#addr:focus{border-color:var(--accent)}
-#shield{display:flex;align-items:center;gap:4px;height:34px;padding:0 10px;border-radius:17px;color:var(--accent);font-weight:600;flex:none}
-#shield:hover{background:#ffffff14}
-#shield.disabled{color:var(--muted)}
+.tab b{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-weight:400;opacity:.7;flex:none}
+.tab b:hover{background:var(--hover);opacity:1}
+.tab .lk{width:12px;height:12px;color:var(--accent);display:none}
+.tab.locked .lk{display:block}
+.tab.locked b{display:none}
+.tab.locked{padding-right:10px}
 .tab.private{background:#2a2140;color:#b9a8e0}.tab.private.on{background:#3a2d5c;color:#efe9fb}
-.tab .mask{width:14px;height:14px;flex:none;display:none}.tab.private .mask{display:block}
-#inc{width:30px;height:30px;margin-bottom:2px;border-radius:8px;display:grid;place-items:center;color:var(--muted);flex:none}
-#inc:hover{background:var(--tab);color:#b9a8e0}
-body.private #bar{background:#3a2d5c}
-body.private #addr{background:#2a2140}
-body.private #addr:focus{border-color:#a78bfa}
+.tab .mask{width:14px;height:14px;display:none}.tab.private .mask{display:block}
+.tbtn{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;font-size:18px;color:var(--muted);flex:none}
+#tabs.h .tbtn{margin-bottom:2px}
+#tabs.h.bottom .tbtn{margin:2px 0 0}
+.tbtn:hover{background:var(--hover);color:var(--fg)}
+.tbtn.new{color:var(--accent)}
+.tbtn.inc:hover{color:#b9a8e0}
+/* Vertical tab list (left or right). */
+#tabs.v{flex-direction:column;height:100%;padding:8px 6px;gap:2px;overflow-y:auto;scrollbar-width:thin}
+#tabs.v.left{border-right:1px solid var(--line)}
+#tabs.v.right{border-left:1px solid var(--line)}
+#tabs.v .tab{flex:none;max-width:none;min-width:0;height:34px;border-radius:8px;background:transparent;padding:0 4px 0 10px}
+#tabs.v .tab.on{background:var(--tab-on);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 55%,transparent)}
+#tabs.v .tab:not(.on):hover{background:var(--hover)}
+#tabs.v .tab.private{background:#2a2140;color:#b9a8e0}#tabs.v .tab.private:not(.on):hover{background:#33284d}#tabs.v .tab.private.on{background:#3a2d5c;color:#efe9fb}
+#tabs.v .vbtns{display:flex;gap:4px;padding:0 0 6px;flex:none}
+#tabs.v .vbtns .tbtn{flex:1;height:32px;font-size:13px;gap:6px;display:flex;align-items:center;justify-content:center;width:auto}
+/* Address bar. */
+#bar{align-items:center;gap:4px;height:48px;padding:0 8px;background:var(--tab-on);flex:none}
+body.tabs-off-top #bar{border-bottom:1px solid var(--line)}
+.btn{width:34px;height:34px;border-radius:8px;display:grid;place-items:center;font-size:17px;color:var(--fg);flex:none}
+.btn:hover{background:var(--hover)}
+.btn.off{opacity:.35}
+.addrwrap{flex:1;position:relative;height:34px}
+#addr{width:100%;height:34px;border-radius:10px;border:1px solid transparent;background:var(--pill);color:var(--fg);padding:0 40px 0 36px;font:inherit;font-size:14px;outline:none;user-select:text;-webkit-user-select:text}
+#addr:focus{border-color:var(--accent)}
 #site{position:absolute;left:12px;top:50%;transform:translateY(-50%);width:16px;height:16px;color:var(--muted);pointer-events:none}
 #site.secure{color:#4caf7a}
-.addrwrap{flex:1;position:relative;height:34px}
-.addrwrap #addr{width:100%;padding-left:36px}
-#store{display:none;height:30px;padding:0 12px;border-radius:15px;background:#4285f4;color:#fff;font-weight:600;align-items:center;flex:none;cursor:pointer}
-#update{display:none;height:28px;padding:0 10px;border-radius:14px;background:var(--accent);color:#111;font-weight:600;align-items:center;flex:none}
+#star{position:absolute;right:4px;top:3px;width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--muted)}
+#star:hover{background:var(--hover);color:var(--fg)}
+#star.on{color:var(--accent)}
+#shield{display:flex;align-items:center;gap:4px;height:34px;padding:0 10px;border-radius:8px;color:var(--accent);font-weight:600;flex:none}
+#shield:hover{background:var(--hover)}
+#shield.disabled{color:var(--muted)}
+body.private #bar{background:#3a2d5c;--fg:#efe9fb;--muted:#b9a8e0;--hover:#ffffff14}
+body.private #addr{background:#2a2140}
+body.private #addr:focus{border-color:#a78bfa}
+#store{display:none;height:30px;padding:0 12px;border-radius:8px;background:#4285f4;color:#fff;font-weight:600;align-items:center;flex:none;cursor:pointer}
+#update{display:none;height:28px;padding:0 10px;border-radius:8px;background:var(--accent);color:var(--on-accent);font-weight:600;align-items:center;flex:none}
+/* Sidebar strip. */
+#strip{flex-direction:column;align-items:center;gap:4px;height:100%;padding:8px 0}
+#strip.left{border-right:1px solid var(--line)}
+#strip.right{border-left:1px solid var(--line)}
+.sb{position:relative;width:34px;height:34px;border-radius:8px;display:grid;place-items:center;color:var(--muted);flex:none}
+.sb:hover{background:var(--hover);color:var(--fg)}
+.sb.on{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,transparent)}
+.sb img{width:18px;height:18px;border-radius:4px}
+.sb .letter{width:20px;height:20px;border-radius:5px;background:var(--accent);color:var(--on-accent);display:grid;place-items:center;font-weight:700;font-size:11px}
+.sep{width:22px;height:1px;background:var(--line);margin:4px 0;flex:none}
+.grow{flex:1}
 </style></head>
 <body>
 <div id="tabs"></div>
@@ -46,6 +91,7 @@ body.private #addr:focus{border-color:#a78bfa}
   <div class="addrwrap">
     <svg id="site" viewBox="0 0 24 24" fill="currentColor"><path id="sitepath" d=""/></svg>
     <input id="addr" placeholder="Search or type a URL" spellcheck="false">
+    <div id="star" title="Bookmark this page"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path id="starpath" d=""/></svg></div>
   </div>
   <div id="store" title="Install this extension in Ferrow">Add to Ferrow</div>
   <div id="shield" title="Ads and trackers blocked on this page. Click for statistics and settings.">⛨ <span id="count">0</span></div>
@@ -53,32 +99,122 @@ body.private #addr:focus{border-color:#a78bfa}
   <div id="update">Update</div>
   <div class="btn" id="menu" title="Settings">⋯</div>
 </div>
+<div id="strip"></div>
 <script>
+const ROLE = window.FERROW_ROLE || 'bar';
+document.body.dataset.role = ROLE;
 const send = o => window.ipc.postMessage(JSON.stringify(o));
 const $ = id => document.getElementById(id);
 const addr = $('addr');
-const MASK = '<svg class="mask" viewBox="0 0 24 24" fill="currentColor"><path d="M17.5 11.75c-1.9 0-3.48 1.31-3.92 3.07-.99-.42-1.9-.31-2.58-.03C10.55 13.05 8.97 11.75 7.5 11.75c-2.21 0-4 1.79-4 4s1.79 4 4 4c2.1 0 3.8-1.63 3.97-3.69.34-.24 1.25-.69 2.06.02.18 2.04 1.88 3.67 3.97 3.67 2.21 0 4-1.79 4-4s-1.79-4-4-4zM22 10.5H2V12h20v-1.5zm-6.47-7.87c-.22-.49-.78-.75-1.31-.58L12 2.79l-2.23-.74-.05-.01c-.53-.15-1.09.13-1.29.64L6 9h12l-2.44-6.32-.03-.05z"/></svg>';
+const svg = (d, s = 18, cls = '') => `<svg${cls ? ` class="${cls}"` : ''} width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor"><path d="${d}"/></svg>`;
+const MASK_D = 'M17.5 11.75c-1.9 0-3.48 1.31-3.92 3.07-.99-.42-1.9-.31-2.58-.03C10.55 13.05 8.97 11.75 7.5 11.75c-2.21 0-4 1.79-4 4s1.79 4 4 4c2.1 0 3.8-1.63 3.97-3.69.34-.24 1.25-.69 2.06.02.18 2.04 1.88 3.67 3.97 3.67 2.21 0 4-1.79 4-4s-1.79-4-4-4zM22 10.5H2V12h20v-1.5zm-6.47-7.87c-.22-.49-.78-.75-1.31-.58L12 2.79l-2.23-.74-.05-.01c-.53-.15-1.09.13-1.29.64L6 9h12l-2.44-6.32-.03-.05z';
 const LOCK = 'M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1v2z';
 const SEARCH = 'M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z';
 const WARN = 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z';
-let full = '';
-const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const STAR = 'M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z';
+const STAR_O = 'M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z';
+const PANELS = [
+  ['bookmarks', 'Bookmarks', STAR],
+  ['history', 'History', 'M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z'],
+  ['downloads', 'Downloads', 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z'],
+  ['notes', 'Notes', 'M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z'],
+];
+const ADD = 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z';
+const GEAR = 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z';
+let full = '', lastTabs = '', lastStrip = '', lastLook = '';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const dark = () => !document.documentElement.classList.contains('light');
+const sysDark = matchMedia('(prefers-color-scheme: dark)');
+
+/** Theme: light/dark/system, accent and an optional custom chrome background. */
+function applyLook(l) {
+  const key = JSON.stringify([l.theme, l.accent, l.onAccent, l.chromeBg, l.chromeFg, sysDark.matches]);
+  if (key === lastLook) return;
+  lastLook = key;
+  const r = document.documentElement, st = r.style;
+  ['--bg', '--tab', '--tab-on', '--pill', '--fg', '--muted', '--hover', '--line'].forEach(v => st.removeProperty(v));
+  let light = l.theme === 'light' || (l.theme === 'system' && !sysDark.matches);
+  if (l.chromeBg) {
+    light = l.chromeFg !== '#ECEEF1';
+    const mix = (c, p) => `color-mix(in srgb,${l.chromeBg} ${p}%,${c})`;
+    st.setProperty('--bg', l.chromeBg);
+    st.setProperty('--fg', l.chromeFg);
+    st.setProperty('--muted', `color-mix(in srgb,${l.chromeFg} 62%,${l.chromeBg})`);
+    st.setProperty('--tab', light ? mix('#000', 93) : mix('#fff', 94));
+    st.setProperty('--tab-on', light ? mix('#fff', 45) : mix('#fff', 86));
+    st.setProperty('--pill', light ? mix('#000', 92) : mix('#fff', 90));
+  }
+  r.classList.toggle('light', light);
+  st.setProperty('--accent', l.accent);
+  st.setProperty('--on-accent', l.onAccent);
+}
+sysDark.addEventListener('change', () => { lastLook = ''; if (window.__last) F.render(window.__last); });
+
+function tabHtml(t) {
+  return `<div class="tab${t.active ? ' on' : ''}${t.sleeping ? ' sleep' : ''}${t.private ? ' private' : ''}${t.locked ? ' locked' : ''}" data-id="${t.id}" title="${esc(t.title)}${t.locked ? ' (locked)' : ''}">${svg(MASK_D, 14, 'mask')}<span>${esc(t.title)}</span>${svg(LOCK, 12, 'lk')}<b data-close="${t.id}" title="Close tab (Ctrl+W)">✕</b></div>`;
+}
+
+function renderTabs(s) {
+  const side = s.look.tabs;
+  const key = JSON.stringify([side, s.tabs]);
+  if (key === lastTabs) return;
+  lastTabs = key;
+  const el = $('tabs');
+  el.className = (side === 'left' || side === 'right' ? 'v ' : 'h ') + side;
+  const newBtn = `<div class="tbtn new" data-act="new" title="New tab (Ctrl+T)">${svg(ADD, 18)}</div>`;
+  const incBtn = `<div class="tbtn inc" data-act="incognito" title="New incognito tab (Ctrl+Shift+N)">${svg(MASK_D, 18)}</div>`;
+  if (el.classList.contains('v')) {
+    el.innerHTML = `<div class="vbtns">${newBtn.replace('</svg>', '</svg>New tab')}${incBtn}</div>` + s.tabs.map(tabHtml).join('');
+    el.querySelector('.vbtns .inc').style.flex = '0 0 40px';
+    el.querySelector('.tab.on')?.scrollIntoView({block: 'nearest'});
+  } else {
+    el.innerHTML = s.tabs.map(tabHtml).join('') + newBtn + incBtn;
+  }
+}
+
+function renderStrip(s) {
+  const l = s.look;
+  const key = JSON.stringify([l.sidebar, l.panel, l.webPanels]);
+  if (key === lastStrip) return;
+  lastStrip = key;
+  const el = $('strip');
+  el.className = l.sidebar || 'left';
+  const item = (k, title, inner) => `<div class="sb${l.panel === k ? ' on' : ''}" data-panel="${esc(k)}" title="${esc(title)}">${inner}</div>`;
+  let h = PANELS.map(([k, t, d]) => item(k, t, svg(d, 19))).join('');
+  if (l.webPanels.length) h += '<div class="sep"></div>';
+  h += l.webPanels.map(p => {
+    let host = '', origin = '';
+    try { const u = new URL(p.url); host = u.hostname.replace(/^www\./, ''); origin = u.origin; } catch (e) {}
+    const name = p.title || host || p.url;
+    const letter = esc((name[0] || '?').toUpperCase());
+    return item('web:' + p.id, name + '\nRight-click to remove', `<img src="${esc(origin)}/favicon.ico" alt="" onerror="this.outerHTML='<div class=letter>${letter}</div>'">`);
+  }).join('');
+  h += item('add', 'Add web panel', svg(ADD, 19));
+  h += '<div class="grow"></div>' + `<div class="sb" data-act="settings" title="Settings">${svg(GEAR, 18)}</div>`;
+  el.innerHTML = h;
+}
+
 window.F = {
   render(s) {
-    $('tabs').innerHTML = s.tabs.map(t =>
-      `<div class="tab${t.active ? ' on' : ''}${t.sleeping ? ' sleep' : ''}${t.private ? ' private' : ''}" data-id="${t.id}" title="${esc(t.title)}">${MASK}<span>${esc(t.title)}</span><b data-close="${t.id}">✕</b></div>`
-    ).join('') + '<div id="new" title="New tab (Ctrl+T)">+</div><div id="inc" title="New incognito tab (Ctrl+Shift+N)">' + MASK.replace('class="mask"', 'width="18" height="18"') + '</div>';
-    $('new').onclick = () => send({t: 'new'});
-    $('inc').onclick = () => send({t: 'incognito'});
+    window.__last = s;
+    applyLook(s.look);
+    document.body.classList.toggle('tabs-top', s.look.tabs === 'top');
+    document.body.classList.toggle('tabs-off-top', s.look.tabs !== 'top');
+    if (ROLE === 'strip') return renderStrip(s);
+    if (ROLE === 'tabs' || s.look.tabs === 'top') renderTabs(s);
+    if (ROLE !== 'bar') return;
     document.body.classList.toggle('private', !!s.private);
     addr.placeholder = s.private ? 'Search privately' : 'Search or type a URL';
     full = s.url;
     if (document.activeElement !== addr) addr.value = pretty(s.url);
     const secure = s.url.startsWith('https://');
     $('site').classList.toggle('secure', secure);
-    $('sitepath').setAttribute('d', !s.url ? SEARCH : secure ? LOCK : s.url.startsWith('http://') ? WARN : SEARCH);
-    $('site').innerHTML = `<title>${!s.url ? '' : secure ? 'Secure connection' : 'Not secure'}</title><path d="${$('sitepath').getAttribute('d')}"/>`;
-    $('site').querySelector('path').id = 'sitepath';
+    const d = !s.url ? SEARCH : secure ? LOCK : s.url.startsWith('http://') ? WARN : SEARCH;
+    $('site').innerHTML = `<title>${!s.url ? '' : secure ? 'Secure connection' : 'Not secure'}</title><path d="${d}"/>`;
+    $('star').style.display = s.url && !s.private ? 'grid' : 'none';
+    $('star').classList.toggle('on', !!s.bookmarked);
+    $('star').title = s.bookmarked ? 'Remove bookmark' : 'Bookmark this page';
+    $('starpath').setAttribute('d', s.bookmarked ? STAR : STAR_O);
     $('store').style.display = s.store ? 'flex' : 'none';
     $('count').textContent = s.blocked;
     $('shield').classList.toggle('disabled', !s.adblock);
@@ -99,12 +235,32 @@ function pretty(u) {
   } catch (e) { return u; }
 }
 $('tabs').addEventListener('mousedown', e => {
+  if (e.button === 2) return;
+  const act = e.target.closest('[data-act]');
+  if (act) { send({t: act.dataset.act}); return; }
   const close = e.target.closest('[data-close]');
   if (close) { send({t: 'close', id: +close.dataset.close}); return; }
   const tab = e.target.closest('.tab');
   if (tab && e.button === 1) { send({t: 'close', id: +tab.dataset.id}); return; }
   if (tab) send({t: 'switch', id: +tab.dataset.id});
 });
+$('tabs').addEventListener('contextmenu', e => {
+  e.preventDefault();
+  const tab = e.target.closest('.tab');
+  if (tab) send({t: 'tabMenu', id: +tab.dataset.id});
+});
+$('strip').addEventListener('click', e => {
+  const act = e.target.closest('[data-act]');
+  if (act) { send({t: act.dataset.act}); return; }
+  const p = e.target.closest('[data-panel]');
+  if (p) send({t: 'panel', k: p.dataset.panel});
+});
+$('strip').addEventListener('contextmenu', e => {
+  e.preventDefault();
+  const p = e.target.closest('[data-panel^="web:"]');
+  if (p) send({t: 'panelMenu', k: p.dataset.panel});
+});
+document.addEventListener('contextmenu', e => { if (e.target !== addr) e.preventDefault(); });
 $('back').onclick = () => send({t: 'back'});
 $('fwd').onclick = () => send({t: 'fwd'});
 $('reload').onclick = () => send({t: 'reload'});
@@ -112,6 +268,7 @@ $('home').onclick = () => send({t: 'home'});
 $('menu').onclick = () => send({t: 'settings'});
 $('shield').onclick = () => send({t: 'stats'});
 $('ext').onclick = () => send({t: 'extensions'});
+$('star').onclick = () => send({t: 'bookmark'});
 $('store').onclick = () => send({t: 'storeInstall'});
 $('update').onclick = () => send({t: 'openUpdate'});
 addr.addEventListener('keydown', e => {
@@ -129,7 +286,6 @@ document.addEventListener('keydown', e => {
   else if (c && e.key === 'l') k = 'l';
   else if (c && e.key === 'Tab') k = e.shiftKey ? 'stab' : 'tab';
   else if (e.key === 'F5' || (c && e.key === 'r')) k = 'r';
-  if (k === 'l') { e.preventDefault(); F.focusAddress(); return; }
   if (k) { e.preventDefault(); send({t: 'key', k}); }
 });
 send({t: 'ready'});

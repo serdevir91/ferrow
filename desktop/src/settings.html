@@ -2,25 +2,61 @@
 <html lang="en"><head><meta charset="utf-8"><title>Ferrow settings</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--line:#e3ded6}
+:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--on-accent:#0b1220;--line:#e3ded6}
 @media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34}}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px "Segoe UI",system-ui,sans-serif;padding:48px 16px}
 main{max-width:640px;margin:0 auto}
 h1{font-size:28px;margin:0 0 4px}h1 span{color:var(--accent)}
 p.v{color:var(--muted);margin:0 0 28px}
-section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-bottom:16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 20px;margin-bottom:16px}
 h2{font-size:16px;margin:0 0 6px}
 section p{margin:0 0 12px;color:var(--muted)}
-button{font:inherit;border:0;border-radius:10px;padding:9px 16px;background:var(--accent);color:#111;font-weight:600;cursor:pointer;margin-right:8px}
+button{font:inherit;border:0;border-radius:10px;padding:9px 16px;background:var(--accent);color:var(--on-accent);font-weight:600;cursor:pointer;margin-right:8px}
 button.ghost{background:transparent;border:1px solid var(--line);color:var(--fg)}
 #status{color:var(--muted);margin-top:10px;min-height:1.4em}
 kbd{border:1px solid var(--line);border-radius:5px;padding:1px 6px;font-size:13px}
 td{padding:4px 12px 4px 0}
 a{color:var(--accent)}
+.opt{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.opt:first-of-type{border-top:0}
+.opt>span{font-weight:500;flex:1 1 150px;min-width:0}
+.opt>span small{display:block;font-weight:400;color:var(--muted);font-size:13px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px}
+.seg button{background:transparent;color:var(--fg);font-weight:500;margin:0;padding:6px 13px;border-radius:7px}
+.seg button:hover{background:var(--line)}
+.seg button.on{background:var(--accent);color:var(--on-accent)}
+.swatches{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sw{width:26px;height:26px;border-radius:7px;border:1px solid #0000001f;padding:0;margin:0;cursor:pointer}
+.sw.on{outline:1px solid var(--fg);outline-offset:2px}
+input[type=color]{width:30px;height:28px;border:1px solid var(--line);border-radius:7px;padding:2px;background:transparent;cursor:pointer}
+input[type=color]::-webkit-color-swatch-wrapper{padding:0}
+input[type=color]::-webkit-color-swatch{border:0;border-radius:5px}
+.row{display:flex;align-items:center;gap:8px}
+.wp{display:flex;align-items:center;gap:10px;padding:7px 0;border-top:1px solid var(--line)}
+.wp span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wp small{color:var(--muted)}
+.add{display:flex;gap:8px;margin-top:10px}
+.add input{flex:1;height:36px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);padding:0 12px;font:inherit;outline:none}
+.add input:focus{border-color:var(--accent)}
+button.small{padding:5px 11px;font-size:13px;font-weight:500;margin:0}
 </style></head>
 <body><main>
 <h1>ferr<span>o</span>w</h1>
 <p class="v" id="version"></p>
+<section>
+  <h2>Appearance</h2>
+  <div class="opt"><span>Tab bar</span><div class="seg" data-key="tabs"><button data-v="top">Top</button><button data-v="bottom">Bottom</button><button data-v="left">Left</button><button data-v="right">Right</button></div></div>
+  <div class="opt"><span>Sidebar<small>Bookmarks, history, downloads, notes and web panels</small></span><div class="seg" data-key="sidebar"><button data-v="off">Off</button><button data-v="left">Left</button><button data-v="right">Right</button></div></div>
+  <div class="opt"><span>Theme</span><div class="seg" data-key="theme"><button data-v="system">System</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
+  <div class="opt"><span>Accent colour</span><div class="swatches"><span id="presets" class="swatches"></span><input type="color" id="accent" title="Custom colour"></div></div>
+  <div class="opt"><span>Toolbar background<small>Custom colour for tabs, toolbar and sidebar</small></span><div class="row"><input type="color" id="chromebg" title="Custom background"><button class="ghost small" id="bgreset">Default</button></div></div>
+</section>
+<section>
+  <h2>Web panels</h2>
+  <p>Sites shown in the sidebar, for example a chat or a music player.</p>
+  <div id="webpanels"></div>
+  <div class="add"><input id="wpurl" placeholder="Address, e.g. chat.example.com" spellcheck="false"><button id="wpadd">Add</button></div>
+</section>
 <section>
   <h2>Ad and tracker blocking</h2>
   <p>Brave's adblock engine with uBlock Origin and EasyList filter lists. Lists refresh every 4 days.</p>
@@ -50,9 +86,40 @@ a{color:var(--accent)}
 </section>
 </main>
 <script>
-function send(t) { window.ipc.postMessage(JSON.stringify({t})); }
+function send(t, extra) { window.ipc.postMessage(JSON.stringify(Object.assign({t}, extra || {}))); }
+const look = (k, v) => send('look', {k, data: v});
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+document.querySelectorAll('.seg').forEach(seg => seg.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (b) look(seg.dataset.key, b.dataset.v);
+}));
+let colorTimer = 0;
+const throttled = (k, v) => { clearTimeout(colorTimer); colorTimer = setTimeout(() => look(k, v), 60); };
+document.getElementById('accent').addEventListener('input', e => throttled('accent', e.target.value));
+document.getElementById('chromebg').addEventListener('input', e => throttled('chromeBg', e.target.value));
+document.getElementById('bgreset').onclick = () => look('chromeBg', '');
+document.getElementById('presets').addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) look('accent', b.dataset.c); });
+const addPanel = () => { const i = document.getElementById('wpurl'); if (i.value.trim()) { send('webPanelAdd', {url: i.value.trim()}); i.value = ''; } };
+document.getElementById('wpadd').onclick = addPanel;
+document.getElementById('wpurl').addEventListener('keydown', e => { if (e.key === 'Enter') addPanel(); });
+document.getElementById('webpanels').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) send('webPanelRemove', {id: +b.dataset.rm}); });
+function renderLook(l) {
+  const val = {tabs: l.tabs, sidebar: l.sidebar || 'off', theme: l.theme};
+  document.querySelectorAll('.seg').forEach(seg => seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === val[seg.dataset.key])));
+  document.getElementById('presets').innerHTML = l.presets.map(p => `<button class="sw${p.color.toLowerCase() === l.accent.toLowerCase() ? ' on' : ''}" data-c="${p.color}" title="${p.name}" style="background:${p.color}"></button>`).join('');
+  const a = document.getElementById('accent');
+  if (document.activeElement !== a) a.value = l.accent.toLowerCase();
+  a.classList.toggle('sw', false);
+  a.style.outline = l.presets.some(p => p.color.toLowerCase() === l.accent.toLowerCase()) ? '' : '1px solid var(--fg)';
+  a.style.outlineOffset = '2px';
+  const bg = document.getElementById('chromebg');
+  if (document.activeElement !== bg) bg.value = (l.chromeBg || '#15171a').toLowerCase();
+  document.getElementById('bgreset').style.display = l.chromeBg ? '' : 'none';
+  document.getElementById('webpanels').innerHTML = l.webPanels.map(p => `<div class="wp"><span>${esc(p.title || p.url)} <small>${esc(p.title ? p.url : '')}</small></span><button class="ghost small" data-rm="${p.id}">Remove</button></div>`).join('');
+}
 window.F = {
   state(s) {
+    if (s.look) renderLook(s.look);
     document.getElementById('version').textContent = `Version ${s.version} · ${s.lists}`;
     document.getElementById('toggle').textContent = s.adblock ? 'Turn off' : 'Turn on';
     if (s.status) document.getElementById('status').textContent = s.status;
