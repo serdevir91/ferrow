@@ -2,14 +2,16 @@
 
 A fast, light browser with a Rust core and built-in ad and tracker blocking.
 
-> **Status: 0.0.1 beta.** Ferrow is early software. Expect bugs and missing features.
+> **Status: 0.0.4 beta.** Ferrow is early software. Expect bugs and missing features.
 > Download from [Releases](https://github.com/serdevir91/ferrow/releases).
 
 Ferrow uses the Chromium engine that is already on your device: Android System WebView on
 Android and Microsoft Edge WebView2 on Windows. The browser shell, the tab manager and the
 ad blocker are Ferrow's own code; the blocking engine and list handling run in Rust.
 
-## Features in 0.0.3 beta
+**Free for good: no ads, no paid features, no tracking, no account.**
+
+## Features in 0.0.4 beta
 
 ### Both platforms
 - **Ad and tracker blocking** with uBlock Origin filter lists (uBO filters, privacy, badware,
@@ -19,6 +21,13 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 - Lists update in the background every 4 days, or on demand. A copy of EasyList and
   EasyPrivacy ships with the app, so blocking works offline on first start.
 - Per-page blocked-request counter and an on/off switch.
+- **Ad blocker statistics**: today, last 7 days (chart) and all time, what kind of requests
+  were blocked, the most blocked sources and an estimate of the data saved.
+- Cosmetic filtering with uBO procedural filters (`:has-text`, `:upward`, `:matches-css`,
+  `:remove()`, `:style()` …) and generic class/id hiding rules on dynamic pages.
+- **Incognito tabs**: no history, session or cookies kept; everything is deleted when the last
+  incognito tab closes. Links from an incognito tab stay incognito.
+- **Extensions**, see below per platform.
 - Tabs that sleep in the background to save memory; the session is restored on restart.
 - **In-app updates**: Ferrow checks GitHub releases at start and every 12 hours. One tap
   downloads the new version, checks it against `SHA256SUMS.txt` and installs it; your tabs are kept.
@@ -42,14 +51,30 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   In an emulator test over 30 sites Ferrow averaged 480 MB in total (peak 831 MB) with
   blocking on; Chrome, without an ad blocker, used 1559 MB at the end of the same run
   ([details and limits](docs/PHASE0.md)).
+- **Extensions**: user scripts from Greasy Fork or any `.user.js` link (`GM_*` API), and the
+  content scripts and styles of Chrome extensions (`.crx`, `.zip` or a Chrome Web Store link).
+  Android WebView cannot run full Chrome extensions: no background pages or toolbar buttons.
+- Extra filter lists by URL and your own filter rules (uBlock Origin syntax).
+- **Incognito** runs in its own process with its own WebView data folder (Android 9+), and
+  screenshots are blocked unless you allow them.
+- New address bar: lock or warning for the site, search words instead of long search URLs,
+  live search suggestions, paste and go, copy, share, edit.
+- **Panel**: one tap to bookmarks, history, notes and downloads, plus quick actions
+  (incognito, ad blocker, extensions, dark pages, desktop site, find, share). Put it on the
+  bottom toolbar; long-press the toolbar to choose its buttons.
 - Works with **Google Password Manager** through Android autofill (fill and save).
 - Downloads, file upload, full-screen video, desktop-site mode, share, open links from other apps.
 
 ### Windows 10/11 (x64)
 - Tab strip, toolbar and a settings page (`ferrow://settings`).
+- **Chrome extensions** through WebView2: "Add to Ferrow" on Chrome Web Store pages, or paste
+  a store link, or pick a `.crx`/`.zip`. Turn them on/off, open their popup or options page,
+  remove them (`ferrow://extensions`). Needs a WebView2 runtime with extension support.
+- **Incognito tabs** (`Ctrl+Shift+N`, WebView2 InPrivate), shown in purple.
+- Ad blocker statistics page (`ferrow://stats`, click the shield).
 - Inactive tabs drop to low memory mode; at most 6 tabs stay loaded.
 - Passwords and form autofill are saved by WebView2 (Edge's password store).
-- Shortcuts: `Ctrl+T`, `Ctrl+W`, `Ctrl+L`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+R`/`F5`,
+- Shortcuts: `Ctrl+T`, `Ctrl+Shift+N`, `Ctrl+W`, `Ctrl+L`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+R`/`F5`,
   `Alt+Left`, `Alt+Right`.
 
 ## Install

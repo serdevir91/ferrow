@@ -1,0 +1,337 @@
+//! Chrome extension packages (.crx / .zip) for the Windows build: Web Store ids, CRX headers,
+//! a small zip reader and unpacking to a folder that WebView2 can load as an unpacked extension.
+//!
+//! A Web Store CRX carries the developer's public key. It is written into the unpacked
+//! `manifest.json` as `key`, so the extension keeps its Web Store id (storage, messaging and
+//! options pages depend on it).
+
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use sha2::{Digest, Sha256};
+
+/// Extension facts read from its manifest after unpacking.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unpacked {
+    /// Folder name under the extensions root (the Web Store id when known).
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    /// Options page path inside the extension, if any.
+    pub options: Option<String>,
+    /// Toolbar popup path inside the extension, if any.
+    pub popup: Option<String>,
+    pub dir: PathBuf,
+}
+
+/// The 32-letter Web Store id in `input` (an id or any Web Store / Chrome store URL).
+pub fn store_id(input: &str) -> Option<String> {
+    let is_id = |s: &str| s.len() == 32 && s.bytes().all(|b| (b'a'..=b'p').contains(&b));
+    let t = input.trim();
+    if is_id(t) {
+        return Some(t.to_string());
+    }
+    if !(t.contains("chromewebstore.google.com") || t.contains("chrome.google.com/webstore")) {
+        return None;
+    }
+    t.split(|c| c == '/' || c == '?' || c == '#' || c == '&' || c == '=').find(|s| is_id(s)).map(str::to_string)
+}
+
+/// Download URL of the current CRX for a Web Store id.
+pub fn download_url(id: &str) -> String {
+    format!(
+        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0&acceptformat=crx2,crx3&x=id%3D{id}%26uc"
+    )
+}
+
+/// Chrome extension id of a public key: first 16 bytes of its SHA-256, each nibble as a letter a-p.
+pub fn id_of_key(key: &[u8]) -> String {
+    Sha256::digest(key)[..16].iter().flat_map(|b| [b >> 4, b & 15]).map(|n| (b'a' + n) as char).collect()
+}
+
+/// Splits a CRX into (public keys, zip bytes). A plain zip gives no keys.
+pub fn split(bytes: &[u8]) -> Result<(Vec<Vec<u8>>, &[u8]), String> {
+    if !bytes.starts_with(b"Cr24") {
+        return if bytes.starts_with(b"PK") { Ok((Vec::new(), bytes)) } else { Err("Not a Chrome extension (.crx or .zip).".into()) };
+    }
+    let le = |i: usize| -> Result<usize, String> {
+        bytes.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize).ok_or_else(|| "Broken .crx file.".to_string())
+    };
+    match le(4)? {
+        3 => {
+            let len = le(8)?;
+            let header = bytes.get(12..12 + len).ok_or("Broken .crx file.")?;
+            let zip = &bytes[12 + len..];
+            let mut keys = Vec::new();
+            for (field, proof) in proto_fields(header) {
+                if field == 2 || field == 3 {
+                    keys.extend(proto_fields(proof).into_iter().filter(|(f, _)| *f == 1).map(|(_, k)| k.to_vec()));
+                }
+            }
+            Ok((keys, zip))
+        }
+        2 => {
+            let (klen, slen) = (le(8)?, le(12)?);
+            let key = bytes.get(16..16 + klen).ok_or("Broken .crx file.")?.to_vec();
+            let zip = bytes.get(16 + klen + slen..).ok_or("Broken .crx file.")?;
+            Ok((vec![key], zip))
+        }
+        v => Err(format!("Unsupported .crx version {v}.")),
+    }
+}
+
+/// Length-delimited fields of a protobuf message (other wire types are skipped).
+fn proto_fields(mut b: &[u8]) -> Vec<(u64, &[u8])> {
+    fn varint(b: &mut &[u8]) -> Option<u64> {
+        let mut v = 0u64;
+        for shift in (0..64).step_by(7) {
+            let (&x, rest) = b.split_first()?;
+            *b = rest;
+            v |= u64::from(x & 0x7f) << shift;
+            if x & 0x80 == 0 {
+                return Some(v);
+            }
+        }
+        None
+    }
+    let mut out = Vec::new();
+    while let Some(tag) = varint(&mut b) {
+        let (field, wire) = (tag >> 3, tag & 7);
+        match wire {
+            0 => {
+                if varint(&mut b).is_none() {
+                    break;
+                }
+            }
+            1 => b = b.get(8..).unwrap_or_default(),
+            5 => b = b.get(4..).unwrap_or_default(),
+            2 => {
+                let Some(len) = varint(&mut b) else { break };
+                let Some(v) = b.get(..len as usize) else { break };
+                out.push((field, v));
+                b = &b[len as usize..];
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+/// Files of a zip archive as (path, contents). Stored and deflated entries; no zip64.
+pub fn unzip(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let u16le = |i: usize| zip.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize).ok_or("Broken zip.");
+    let u32le = |i: usize| zip.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize).ok_or("Broken zip.");
+    let eocd = (0..zip.len().saturating_sub(21)).rev().find(|&i| zip[i..].starts_with(&[0x50, 0x4b, 0x05, 0x06])).ok_or("Broken zip: no directory.")?;
+    let count = u16le(eocd + 10)?;
+    let mut p = u32le(eocd + 16)?;
+    let mut files = Vec::new();
+    for _ in 0..count {
+        if !zip.get(p..).is_some_and(|b| b.starts_with(&[0x50, 0x4b, 0x01, 0x02])) {
+            return Err("Broken zip directory.".into());
+        }
+        let method = u16le(p + 10)?;
+        let csize = u32le(p + 20)?;
+        let (nlen, elen, clen) = (u16le(p + 28)?, u16le(p + 30)?, u16le(p + 32)?);
+        let local = u32le(p + 42)?;
+        let name = String::from_utf8_lossy(zip.get(p + 46..p + 46 + nlen).ok_or("Broken zip.")?).replace('\\', "/");
+        p += 46 + nlen + elen + clen;
+        if name.ends_with('/') {
+            continue;
+        }
+        if name.starts_with('/') || name.contains(':') || name.split('/').any(|s| s == "..") {
+            return Err(format!("Unsafe path in extension: {name}"));
+        }
+        let start = local + 30 + u16le(local + 26)? + u16le(local + 28)?;
+        let data = zip.get(start..start + csize).ok_or("Broken zip entry.")?;
+        let body = match method {
+            0 => data.to_vec(),
+            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, 256 << 20).map_err(|_| format!("Cannot unpack {name}."))?,
+            m => return Err(format!("Unsupported zip method {m} in {name}.")),
+        };
+        files.push((name, body));
+    }
+    Ok(files)
+}
+
+fn json(bytes: &[u8]) -> Option<serde_json::Value> {
+    let s = String::from_utf8_lossy(bytes);
+    serde_json::from_str(s.trim_start_matches('\u{feff}')).ok()
+}
+
+/// Unpacks a .crx or .zip into `root/<id>/`, replacing an older copy. `store` is the Web Store id
+/// it came from, if any; its matching public key goes into the manifest as `key`.
+pub fn unpack(bytes: &[u8], store: Option<&str>, root: &Path) -> Result<Unpacked, String> {
+    let (keys, zip) = split(bytes)?;
+    let mut files = unzip(zip)?;
+    // Some packers put everything in one top folder; strip it so manifest.json is at the root.
+    if !files.iter().any(|(n, _)| n == "manifest.json") {
+        let top = files.iter().find(|(n, _)| n.ends_with("/manifest.json") && n.matches('/').count() == 1).map(|(n, _)| n.trim_end_matches("manifest.json").to_string());
+        let Some(top) = top else { return Err("No manifest.json: not a Chrome extension.".into()) };
+        files = files.into_iter().filter_map(|(n, b)| n.strip_prefix(&top).map(|s| (s.to_string(), b))).collect();
+    }
+    let mi = files.iter().position(|(n, _)| n == "manifest.json").ok_or("No manifest.json.")?;
+    let mut manifest = json(&files[mi].1).ok_or("manifest.json is not valid JSON.")?;
+    let key = match store {
+        Some(s) => keys.iter().find(|k| id_of_key(k) == s),
+        None => keys.first(),
+    };
+    let id = match (key, store) {
+        (Some(k), _) => id_of_key(k),
+        (None, Some(s)) => s.to_string(),
+        (None, None) => id_of_key(&Sha256::digest(bytes)),
+    };
+    if let (Some(k), Some(obj)) = (key, manifest.as_object_mut()) {
+        obj.insert("key".into(), base64::engine::general_purpose::STANDARD.encode(k).into());
+    }
+    files[mi].1 = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+
+    let dir = root.join(&id);
+    let tmp = root.join(format!("{id}.new"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    for (name, body) in &files {
+        let path = tmp.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, body).map_err(|e| e.to_string())?;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::rename(&tmp, &dir).map_err(|e| e.to_string())?;
+    read(&dir).ok_or_else(|| "Unpacked, but manifest.json is unreadable.".into())
+}
+
+/// Reads an unpacked extension folder.
+pub fn read(dir: &Path) -> Option<Unpacked> {
+    let m = json(&std::fs::read(dir.join("manifest.json")).ok()?)?;
+    let s = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    // "__MSG_appName__" names come from _locales/<default_locale>/messages.json.
+    let msg = |v: String| -> String {
+        let Some(key) = v.strip_prefix("__MSG_").and_then(|r| r.strip_suffix("__")) else { return v };
+        let locale = m.get("default_locale").and_then(|l| l.as_str()).unwrap_or("en");
+        let found = [locale, "en", "en_US"].iter().find_map(|l| {
+            let msgs = json(&std::fs::read(dir.join("_locales").join(l).join("messages.json")).ok()?)?;
+            let obj = msgs.as_object()?;
+            obj.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).and_then(|(_, v)| v.get("message")?.as_str().map(str::to_string))
+        });
+        found.unwrap_or(v)
+    };
+    let options = m.get("options_ui").and_then(|o| o.get("page")).or_else(|| m.get("options_page")).and_then(|v| v.as_str()).map(str::to_string);
+    let popup = ["action", "browser_action", "page_action"].iter().find_map(|k| m.get(*k)?.get("default_popup")?.as_str().map(str::to_string));
+    Some(Unpacked {
+        id: dir.file_name()?.to_string_lossy().into_owned(),
+        name: msg(s("name")),
+        version: s("version"),
+        description: msg(s("description")),
+        options,
+        popup,
+        dir: dir.to_path_buf(),
+    })
+}
+
+/// All unpacked extensions under `root`, by name.
+pub fn list(root: &Path) -> Vec<Unpacked> {
+    let mut v: Vec<_> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().ends_with(".new"))
+        .filter_map(|e| read(&e.path()))
+        .collect();
+    v.sort_by_key(|u| u.name.to_lowercase());
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A minimal zip with one deflated and one stored entry.
+    fn zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+        let (mut out, mut central) = (Vec::new(), Vec::new());
+        for (name, body, deflate) in entries {
+            let data = if *deflate { miniz_oxide::deflate::compress_to_vec(body, 6) } else { body.to_vec() };
+            let offset = out.len() as u32;
+            let method: u16 = if *deflate { 8 } else { 0 };
+            out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04, 20, 0, 0, 0]);
+            out.extend_from_slice(&method.to_le_bytes());
+            out.extend_from_slice(&[0; 8]); // time, date, crc
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&data);
+            central.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02, 20, 0, 20, 0, 0, 0]);
+            central.extend_from_slice(&method.to_le_bytes());
+            central.extend_from_slice(&[0; 8]);
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&[0; 12]); // extra, comment, disk, internal attr, external attr
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let cd = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cd.to_le_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out
+    }
+
+    /// CRX3 around `zip` with one RSA proof carrying `key`.
+    fn crx3(key: &[u8], zip: &[u8]) -> Vec<u8> {
+        let mut proof = vec![0x0a, key.len() as u8];
+        proof.extend_from_slice(key);
+        let mut header = vec![0x12, proof.len() as u8];
+        header.extend_from_slice(&proof);
+        let mut out = b"Cr24".to_vec();
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(zip);
+        out
+    }
+
+    #[test]
+    fn store_ids() {
+        let id = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+        assert_eq!(store_id(id).as_deref(), Some(id));
+        assert_eq!(store_id(&format!("https://chromewebstore.google.com/detail/ublock-origin/{id}?hl=en")).as_deref(), Some(id));
+        assert_eq!(store_id(&format!("https://chrome.google.com/webstore/detail/x/{id}")).as_deref(), Some(id));
+        assert_eq!(store_id("https://example.com/cjpalhdlnbpafiamejdnhcphjbkeiagm"), None);
+        assert_eq!(id_of_key(b"k").len(), 32);
+    }
+
+    #[test]
+    fn unpacks_crx_with_key_and_locale_name() {
+        let manifest = br#"{"manifest_version":3,"name":"__MSG_appName__","version":"1.2","default_locale":"en","options_page":"opt.html","action":{"default_popup":"pop.html"}}"#;
+        let z = zip(&[
+            ("manifest.json", manifest, true),
+            ("_locales/en/messages.json", br#"{"appName":{"message":"Test Ext"}}"#, false),
+            ("js/a.js", b"console.log(1)", true),
+        ]);
+        let key = b"public-key-bytes";
+        let id = id_of_key(key);
+        let root = std::env::temp_dir().join(format!("ferrow-crx-test-{}", std::process::id()));
+        let u = unpack(&crx3(key, &z), Some(&id), &root).unwrap();
+        assert_eq!((u.id.as_str(), u.name.as_str(), u.version.as_str()), (id.as_str(), "Test Ext", "1.2"));
+        assert_eq!((u.options.as_deref(), u.popup.as_deref()), (Some("opt.html"), Some("pop.html")));
+        assert_eq!(std::fs::read_to_string(u.dir.join("js/a.js")).unwrap(), "console.log(1)");
+        let m = json(&std::fs::read(u.dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(m["key"].as_str().unwrap(), base64::engine::general_purpose::STANDARD.encode(key));
+        assert_eq!(list(&root).len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_unsafe_paths() {
+        let z = zip(&[("manifest.json", b"{}", false), ("../evil.js", b"x", false)]);
+        assert!(unzip(&z).unwrap_err().contains("Unsafe"));
+        assert!(split(b"hello").is_err());
+    }
+}

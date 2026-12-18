@@ -1,6 +1,7 @@
 name: windows-smoke
 # Installs a release's Windows setup on a clean Windows runner, opens a page with ads
-# and checks that the page loads and that the ad blocker blocked requests.
+# and checks that the page loads, the ad blocker blocked requests, a test extension installs and
+# runs, and an incognito (InPrivate) tab opens.
 on:
   workflow_dispatch:
     inputs:
@@ -50,7 +51,7 @@ jobs:
           $report = Get-ChildItem -Recurse "$env:LOCALAPPDATA\Ferrow" -Filter smoke.txt -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($report) { Get-Content $report.FullName } else { Write-Host "no smoke.txt" }
           Write-Host "exit code: $($p.ExitCode)"
-          if ($p.ExitCode -ne 0) { throw "smoke test failed (3 = nothing blocked, 4 = page did not load)" }
+          if ($p.ExitCode -ne 0) { throw "smoke test failed (3 = nothing blocked, 4 = page did not load, 7 = test extension did not install, 8 = its content script did not run, 9 = incognito tab did not load)" }
       - name: Update install restarts Ferrow (/S /UPDATE)
         shell: pwsh
         run: |

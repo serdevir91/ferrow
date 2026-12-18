@@ -1,5 +1,5 @@
 //! Ad/tracker blocking on Brave's `adblock` engine. Reads EasyList and uBlock Origin syntax,
-//! including site-specific cosmetic (`##`) rules. Scriptlets (`##+js`) need resources (not shipped yet).
+//! including cosmetic (`##`) rules: site-specific, generic class/id and procedural ones. Scriptlets (`##+js`) need resources (not shipped yet).
 
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
@@ -70,28 +70,59 @@ impl Blocker {
         Cosmetics { css, script: r.injected_script }
     }
 
-    /// JavaScript for document start: scriptlets, then a style element with the hiding rules.
+    /// JavaScript for the page: scriptlets, a style element with the site's hiding rules, procedural
+    /// filters (`:has-text`, `:upward`, `:remove()` ...), and a watcher that asks the host for generic
+    /// class/id rules through `window.__ferrowCos.css(classesJson, idsJson)` when that bridge exists.
+    /// Runs once per document (guarded), so injecting it at commit and again at load is safe.
     pub fn page_script(&self, page_url: &str) -> String {
+        let r = self.engine.url_cosmetic_resources(page_url);
         let c = self.cosmetics(page_url);
-        if c.css.is_empty() && c.script.is_empty() {
+        let generic = !r.generichide;
+        if c.css.is_empty() && c.script.is_empty() && r.procedural_actions.is_empty() && !generic {
             return String::new();
         }
-        let mut js = String::new();
+        let mut js = String::from("(function(){if(window.__ferrowCosDone)return;window.__ferrowCosDone=1;\n");
         if !c.script.is_empty() {
             js.push_str("try{");
             js.push_str(&c.script);
             js.push_str("}catch(e){}\n");
         }
-        if !c.css.is_empty() {
-            let css = serde_json::to_string(&c.css).unwrap_or_default();
-            js.push_str(&format!(
-                "(function(){{var s=document.createElement('style');s.textContent={css};\
-                 (document.head||document.documentElement).appendChild(s);}})();"
-            ));
-        }
+        let css = serde_json::to_string(&c.css).unwrap_or_default();
+        let mut procs: Vec<&str> = r.procedural_actions.iter().map(String::as_str).collect();
+        procs.sort_unstable();
+        let procs = format!("[{}]", procs.join(","));
+        js.push_str(&format!("var CSS={css},P={procs},G={generic};\n"));
+        js.push_str(PAGE_RUNTIME);
+        js.push_str("})();");
         js
     }
+
+    /// Generic hiding rules (`##.ad`, `###banner`) that match the classes and ids seen on a page.
+    /// Inputs are JSON string arrays from the page script. Returns CSS, empty when nothing matches.
+    pub fn generic_css(&self, page_url: &str, classes_json: &str, ids_json: &str) -> String {
+        let r = self.engine.url_cosmetic_resources(page_url);
+        if r.generichide {
+            return String::new();
+        }
+        let classes: Vec<String> = serde_json::from_str(classes_json).unwrap_or_default();
+        let ids: Vec<String> = serde_json::from_str(ids_json).unwrap_or_default();
+        if classes.is_empty() && ids.is_empty() {
+            return String::new();
+        }
+        let sel = self.engine.hidden_class_id_selectors(&classes, &ids, &r.exceptions);
+        if sel.is_empty() {
+            return String::new();
+        }
+        sel.chunks(100)
+            .map(|c| format!("{}{{display:none!important}}", c.join(",")))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
+
+/// Page side of [`Blocker::page_script`]: needs `CSS` (string), `P` (procedural filters) and `G`
+/// (ask for generic rules) in scope.
+const PAGE_RUNTIME: &str = include_str!("page_runtime.js");
 
 /// Guesses a request type from the URL path and the Accept header (Android WebView gives none).
 pub fn guess_type(url: &str, accept: &str, is_main_frame: bool) -> &'static str {
@@ -141,7 +172,18 @@ mod tests {
         assert!(c.css.contains(".ad-banner"));
         assert!(!c.css.contains(".x{"));
         assert!(b.page_script("https://www.example.com/").contains("createElement('style')"));
-        assert!(b.page_script("https://nothing.org/").is_empty());
+        // Generic class rules come from the page watcher, not the static style sheet.
+        assert!(!b.cosmetics("https://nothing.org/").css.contains(".keep"));
+        let g = b.generic_css("https://nothing.org/", r#"["keep","x"]"#, "[]");
+        assert!(g.contains(".keep"));
+        assert!(b.generic_css("https://www.example.com/", r#"["keep"]"#, "[]").is_empty());
+    }
+
+    #[test]
+    fn procedural_filters_reach_the_page() {
+        let b = Blocker::new(["example.com##div:has-text(Sponsored)"], None);
+        let js = b.page_script("https://example.com/");
+        assert!(js.contains("has-text"), "{js}");
     }
 
     #[test]
@@ -156,5 +198,26 @@ mod tests {
         assert_eq!(guess_type("https://a.com/p", "text/html,*/*", false), "sub_frame");
         assert_eq!(guess_type("https://a.com/p", "text/html", true), "document");
         assert_eq!(guess_type("https://a.com/api", "*/*", false), "xmlhttprequest");
+    }
+
+    /// Real lists: `FERROW_LISTS=<dir with *.txt> cargo test -p ferrow-core -- --ignored google`.
+    /// Google's sponsored-results blocks must be hidden on google.com and country domains.
+    #[test]
+    #[ignore]
+    fn google_serp_ads_hidden_with_real_lists() {
+        let dir = std::env::var("FERROW_LISTS").expect("FERROW_LISTS");
+        let texts: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect();
+        let b = Blocker::new(texts.iter().map(String::as_str), None);
+        for url in ["https://www.google.com/search?q=hotel", "https://www.google.com.tr/search?q=otel"] {
+            let js = b.page_script(url);
+            for sel in ["#tads", "#tadsb"] {
+                assert!(js.contains(sel), "{url}: {sel} missing");
+            }
+        }
     }
 }

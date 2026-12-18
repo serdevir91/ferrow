@@ -17,11 +17,23 @@ html,body{height:100%;background:var(--bg);color:var(--fg);font:13px "Segoe UI",
 .btn{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;font-size:17px;color:var(--fg);flex:none}
 .btn:hover{background:#ffffff14}
 .btn.off{opacity:.35}
-#addr{flex:1;height:34px;border-radius:17px;border:1px solid transparent;background:var(--pill);color:var(--fg);padding:0 16px;font:inherit;font-size:14px;outline:none;user-select:text}
+#addr{height:34px;border-radius:17px;border:1px solid transparent;background:var(--pill);color:var(--fg);padding:0 16px;font:inherit;font-size:14px;outline:none;user-select:text}
 #addr:focus{border-color:var(--accent)}
 #shield{display:flex;align-items:center;gap:4px;height:34px;padding:0 10px;border-radius:17px;color:var(--accent);font-weight:600;flex:none}
 #shield:hover{background:#ffffff14}
 #shield.disabled{color:var(--muted)}
+.tab.private{background:#2a2140;color:#b9a8e0}.tab.private.on{background:#3a2d5c;color:#efe9fb}
+.tab .mask{width:14px;height:14px;flex:none;display:none}.tab.private .mask{display:block}
+#inc{width:30px;height:30px;margin-bottom:2px;border-radius:8px;display:grid;place-items:center;color:var(--muted);flex:none}
+#inc:hover{background:var(--tab);color:#b9a8e0}
+body.private #bar{background:#3a2d5c}
+body.private #addr{background:#2a2140}
+body.private #addr:focus{border-color:#a78bfa}
+#site{position:absolute;left:12px;top:50%;transform:translateY(-50%);width:16px;height:16px;color:var(--muted);pointer-events:none}
+#site.secure{color:#4caf7a}
+.addrwrap{flex:1;position:relative;height:34px}
+.addrwrap #addr{width:100%;padding-left:36px}
+#store{display:none;height:30px;padding:0 12px;border-radius:15px;background:#4285f4;color:#fff;font-weight:600;align-items:center;flex:none;cursor:pointer}
 #update{display:none;height:28px;padding:0 10px;border-radius:14px;background:var(--accent);color:#111;font-weight:600;align-items:center;flex:none}
 </style></head>
 <body>
@@ -31,8 +43,13 @@ html,body{height:100%;background:var(--bg);color:var(--fg);font:13px "Segoe UI",
   <div class="btn" id="fwd" title="Forward (Alt+Right)">›</div>
   <div class="btn" id="reload" title="Reload (Ctrl+R)">⟳</div>
   <div class="btn" id="home" title="Home">⌂</div>
-  <input id="addr" placeholder="Search or type a URL" spellcheck="false">
-  <div id="shield" title="Ads and trackers blocked on this page (click to turn blocking off/on)">⛨ <span id="count">0</span></div>
+  <div class="addrwrap">
+    <svg id="site" viewBox="0 0 24 24" fill="currentColor"><path id="sitepath" d=""/></svg>
+    <input id="addr" placeholder="Search or type a URL" spellcheck="false">
+  </div>
+  <div id="store" title="Install this extension in Ferrow">Add to Ferrow</div>
+  <div id="shield" title="Ads and trackers blocked on this page. Click for statistics and settings.">⛨ <span id="count">0</span></div>
+  <div class="btn" id="ext" title="Extensions"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5a2.5 2.5 0 0 0-5 0V5H4c-1.1 0-2 .9-2 2v3.8h1.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7s2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5a2.5 2.5 0 0 0 0-5z"/></svg></div>
   <div id="update">Update</div>
   <div class="btn" id="menu" title="Settings">⋯</div>
 </div>
@@ -40,14 +57,29 @@ html,body{height:100%;background:var(--bg);color:var(--fg);font:13px "Segoe UI",
 const send = o => window.ipc.postMessage(JSON.stringify(o));
 const $ = id => document.getElementById(id);
 const addr = $('addr');
+const MASK = '<svg class="mask" viewBox="0 0 24 24" fill="currentColor"><path d="M17.5 11.75c-1.9 0-3.48 1.31-3.92 3.07-.99-.42-1.9-.31-2.58-.03C10.55 13.05 8.97 11.75 7.5 11.75c-2.21 0-4 1.79-4 4s1.79 4 4 4c2.1 0 3.8-1.63 3.97-3.69.34-.24 1.25-.69 2.06.02.18 2.04 1.88 3.67 3.97 3.67 2.21 0 4-1.79 4-4s-1.79-4-4-4zM22 10.5H2V12h20v-1.5zm-6.47-7.87c-.22-.49-.78-.75-1.31-.58L12 2.79l-2.23-.74-.05-.01c-.53-.15-1.09.13-1.29.64L6 9h12l-2.44-6.32-.03-.05z"/></svg>';
+const LOCK = 'M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1v2z';
+const SEARCH = 'M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z';
+const WARN = 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z';
+let full = '';
 const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 window.F = {
   render(s) {
     $('tabs').innerHTML = s.tabs.map(t =>
-      `<div class="tab${t.active ? ' on' : ''}${t.sleeping ? ' sleep' : ''}" data-id="${t.id}" title="${esc(t.title)}"><span>${esc(t.title)}</span><b data-close="${t.id}">✕</b></div>`
-    ).join('') + '<div id="new" title="New tab (Ctrl+T)">+</div>';
+      `<div class="tab${t.active ? ' on' : ''}${t.sleeping ? ' sleep' : ''}${t.private ? ' private' : ''}" data-id="${t.id}" title="${esc(t.title)}">${MASK}<span>${esc(t.title)}</span><b data-close="${t.id}">✕</b></div>`
+    ).join('') + '<div id="new" title="New tab (Ctrl+T)">+</div><div id="inc" title="New incognito tab (Ctrl+Shift+N)">' + MASK.replace('class="mask"', 'width="18" height="18"') + '</div>';
     $('new').onclick = () => send({t: 'new'});
-    if (document.activeElement !== addr) addr.value = s.url;
+    $('inc').onclick = () => send({t: 'incognito'});
+    document.body.classList.toggle('private', !!s.private);
+    addr.placeholder = s.private ? 'Search privately' : 'Search or type a URL';
+    full = s.url;
+    if (document.activeElement !== addr) addr.value = pretty(s.url);
+    const secure = s.url.startsWith('https://');
+    $('site').classList.toggle('secure', secure);
+    $('sitepath').setAttribute('d', !s.url ? SEARCH : secure ? LOCK : s.url.startsWith('http://') ? WARN : SEARCH);
+    $('site').innerHTML = `<title>${!s.url ? '' : secure ? 'Secure connection' : 'Not secure'}</title><path d="${$('sitepath').getAttribute('d')}"/>`;
+    $('site').querySelector('path').id = 'sitepath';
+    $('store').style.display = s.store ? 'flex' : 'none';
     $('count').textContent = s.blocked;
     $('shield').classList.toggle('disabled', !s.adblock);
     const u = $('update');
@@ -56,6 +88,16 @@ window.F = {
   },
   focusAddress() { addr.focus(); addr.select(); }
 };
+/** Address shown while not editing: search words for a search, otherwise the URL without "https://" and a trailing "/". */
+function pretty(u) {
+  if (!u) return '';
+  try {
+    const x = new URL(u);
+    const q = x.searchParams.get('q');
+    if (q && /(^|\.)(google|bing|duckduckgo|startpage|ecosia|search\.brave)\./.test(x.hostname) && /search|^\/$/.test(x.pathname)) return q;
+    return (x.protocol === 'https:' ? '' : x.protocol + '//') + x.host.replace(/^www\./, '') + (x.pathname === '/' && !x.search ? '' : x.pathname + x.search + x.hash);
+  } catch (e) { return u; }
+}
 $('tabs').addEventListener('mousedown', e => {
   const close = e.target.closest('[data-close]');
   if (close) { send({t: 'close', id: +close.dataset.close}); return; }
@@ -68,17 +110,21 @@ $('fwd').onclick = () => send({t: 'fwd'});
 $('reload').onclick = () => send({t: 'reload'});
 $('home').onclick = () => send({t: 'home'});
 $('menu').onclick = () => send({t: 'settings'});
-$('shield').onclick = () => send({t: 'adblock'});
+$('shield').onclick = () => send({t: 'stats'});
+$('ext').onclick = () => send({t: 'extensions'});
+$('store').onclick = () => send({t: 'storeInstall'});
 $('update').onclick = () => send({t: 'openUpdate'});
 addr.addEventListener('keydown', e => {
   if (e.key === 'Enter') { send({t: 'nav', url: addr.value}); addr.blur(); }
   if (e.key === 'Escape') addr.blur();
 });
-addr.addEventListener('focus', () => addr.select());
+addr.addEventListener('focus', () => { if (full) addr.value = full; addr.select(); });
+addr.addEventListener('blur', () => { addr.value = pretty(full); });
 document.addEventListener('keydown', e => {
   const c = e.ctrlKey || e.metaKey;
   let k = null;
-  if (c && e.key === 't') k = 't';
+  if (c && e.shiftKey && (e.key === 'N' || e.key === 'n')) k = 'n';
+  else if (c && e.key === 't') k = 't';
   else if (c && e.key === 'w') k = 'w';
   else if (c && e.key === 'l') k = 'l';
   else if (c && e.key === 'Tab') k = e.shiftKey ? 'stab' : 'tab';

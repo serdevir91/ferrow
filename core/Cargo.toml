@@ -1,6 +1,6 @@
 [package]
 name = "ferrow-core"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 license = "MIT"
 
@@ -8,3 +8,7 @@ license = "MIT"
 # Default features include `single-thread`, which makes Engine !Send. Off: requests are checked on many threads.
 adblock = { version = "0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 serde_json = "1"
+# Chrome extension packages (crx.rs)
+base64 = "0.22"
+miniz_oxide = "0.8"
+sha2 = "0.10"

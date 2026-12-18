@@ -31,6 +31,12 @@ data class Palette(
             "purple" to 0xFF9B6BFF.toInt(), "red" to 0xFFFF4D5E.toInt(), "teal" to 0xFF14B8A6.toInt(),
         )
 
+        /** Incognito: always dark, violet tint, so it never looks like a normal window. */
+        fun incognito(p: Prefs): Palette = Palette(0xFF1D1828.toInt(), 0xFF2E2740.toInt(), 0xFFEDE9F6.toInt(), 0xFF9C94AE.toInt(),
+            0xFF15111D.toInt(), 0xFF241E33.toInt(), 0xFF3A3150.toInt(), ACCENTS[p.accent] ?: ACCENTS.getValue("orange"), false)
+
+        fun of(ctx: Context, p: Prefs, incognito: Boolean): Palette = if (incognito) incognito(p) else of(ctx, p)
+
         fun of(ctx: Context, p: Prefs): Palette {
             val accent = ACCENTS[p.accent] ?: ACCENTS.getValue("orange")
             val theme = if (p.theme == "system") {
@@ -118,8 +124,8 @@ class Ui(val ctx: Activity, val pal: Palette) {
 
     companion object {
         /** Light themes need a light framework theme so dialogs, menus and the page color scheme match. */
-        fun applyTheme(a: Activity, p: Prefs): Palette {
-            val pal = Palette.of(a, p)
+        fun applyTheme(a: Activity, p: Prefs, incognito: Boolean = false): Palette {
+            val pal = Palette.of(a, p, incognito)
             a.setTheme(if (pal.light) android.R.style.Theme_DeviceDefault_Light_NoActionBar else android.R.style.Theme_DeviceDefault_NoActionBar)
             return pal
         }

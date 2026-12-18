@@ -29,16 +29,62 @@ object Filters {
         private set
     @Volatile var info = ""
         private set
+    /** Number of filter rules in the engine. */
+    @Volatile var rules = 0
+        private set
+    /** When the newest list was downloaded (0 = only the bundled lists). */
+    @Volatile var updatedAt = 0L
+        private set
 
-    /** Builds the engine from what is on disk, then refreshes stale lists in the background. */
-    fun start(ctx: Context, onReady: () -> Unit = {}) {
+    /** Builds the engine from what is on disk, then refreshes stale lists in the background ([download] false = never). */
+    @Volatile private var started = false
+
+    fun start(ctx: Context, download: Boolean = true, onReady: () -> Unit = {}) {
+        // Once per process; activities are recreated on theme changes.
+        if (started) { if (ready) onReady(); return }
+        started = true
         thread(name = "filters", isDaemon = true) {
             build(ctx)
             ready = true
             onReady()
-            if (refresh(ctx, force = false)) build(ctx)
+            if (download && refresh(ctx, force = false)) build(ctx)
         }
     }
+
+    /** Rebuilds the engine from disk (after the user changed custom lists or rules). */
+    fun rebuild(ctx: Context) {
+        thread(name = "filters-rebuild", isDaemon = true) { build(ctx) }
+    }
+
+    /** User rules in uBlock Origin / EasyList syntax ("My filters"). */
+    fun myFilters(ctx: Context): String = File(dir(ctx), MY).takeIf { it.isFile }?.readText() ?: ""
+    fun setMyFilters(ctx: Context, text: String) { File(dir(ctx), MY).writeText(text); rebuild(ctx) }
+
+    /** Filter lists the user added by URL. */
+    fun customLists(ctx: Context): List<String> =
+        File(dir(ctx), CUSTOM).takeIf { it.isFile }?.readLines()?.map { it.trim() }?.filter { it.startsWith("http") } ?: emptyList()
+
+    /** Adds a list URL and downloads it; [done] gets an error text or null. */
+    fun addCustomList(ctx: Context, url: String, done: (String?) -> Unit) {
+        thread(name = "filters-add", isDaemon = true) {
+            val err = fetch(url, File(dir(ctx), customName(url)))
+            if (err == null) {
+                File(dir(ctx), CUSTOM).writeText((customLists(ctx) + url).distinct().joinToString("\n"))
+                build(ctx)
+            }
+            done(err)
+        }
+    }
+
+    fun removeCustomList(ctx: Context, url: String) {
+        File(dir(ctx), CUSTOM).writeText(customLists(ctx).filter { it != url }.joinToString("\n"))
+        File(dir(ctx), customName(url)).delete()
+        rebuild(ctx)
+    }
+
+    private fun customName(url: String) = "custom-" + Integer.toHexString(url.hashCode()) + ".txt"
+    private const val MY = "my-filters.txt"
+    private const val CUSTOM = "custom-lists.txt"
 
     /** Downloads all lists now (menu action). Returns true when the engine was rebuilt. */
     fun updateNow(ctx: Context, done: (Boolean) -> Unit) {
@@ -51,18 +97,32 @@ object Filters {
 
     private fun dir(ctx: Context) = File(ctx.filesDir, "lists").apply { mkdirs() }
 
+    @Synchronized
     private fun build(ctx: Context) {
         val d = dir(ctx)
-        val texts = ArrayList<String>()
+        // Rust reads the files itself: the lists (~20 MB) never become Java strings.
+        val paths = ArrayList<String>()
         for ((name, _) in REMOTE) {
             val f = File(d, name)
             when {
-                f.isFile && f.length() > 0 -> texts.add(f.readText())
-                name in BUNDLED -> texts.add(ctx.assets.open(name).bufferedReader().use { it.readText() })
+                f.isFile && f.length() > 0 -> paths.add(f.path)
+                name in BUNDLED -> {
+                    // Copy of the APK's list, named by app version so an update brings its newer copy.
+                    val b = File(d, "bundled-${BuildConfig.VERSION_CODE}-$name")
+                    if (!b.isFile) {
+                        d.listFiles()?.filter { it.name.startsWith("bundled-") && it.name.endsWith(name) }?.forEach { it.delete() }
+                        ctx.assets.open(name).use { input -> File(d, b.name + ".tmp").also { t -> t.outputStream().use { input.copyTo(it) }; t.renameTo(b) } }
+                    }
+                    paths.add(b.path)
+                }
             }
         }
-        info = Native.initBlocker(texts.toTypedArray())
-        Log.i(MainActivity.TAG, "blocker lists=${texts.size} $info")
+        for (url in customLists(ctx)) File(d, customName(url)).takeIf { it.isFile }?.let { paths.add(it.path) }
+        File(d, MY).takeIf { it.isFile && it.length() > 0 }?.let { paths.add(it.path) }
+        info = Native.initBlockerFiles(paths.toTypedArray())
+        rules = Regex("rules=(\\d+)").find(info)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        updatedAt = REMOTE.maxOf { File(d, it.first).takeIf { f -> f.isFile }?.lastModified() ?: 0L }
+        Log.i(MainActivity.TAG, "blocker lists=${paths.size} $info")
     }
 
     /** Returns true when at least one list was downloaded. */
@@ -72,20 +132,35 @@ object Filters {
         for ((name, url) in REMOTE) {
             val f = File(d, name)
             if (!force && f.isFile && System.currentTimeMillis() - f.lastModified() < REFRESH_MS) continue
-            try {
-                val c = URL(url).openConnection() as HttpURLConnection
-                c.connectTimeout = 15000
-                c.readTimeout = 30000
-                if (c.responseCode == 200) {
-                    val tmp = File(d, "$name.tmp")
-                    c.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-                    if (tmp.length() > 1000 && tmp.renameTo(f)) changed = true
-                }
-                c.disconnect()
-            } catch (e: Exception) {
-                Log.w(MainActivity.TAG, "list $name: ${e.message}")
-            }
+            if (fetch(url, f, 1000) == null) changed = true
+        }
+        for (url in customLists(ctx)) {
+            val f = File(d, customName(url))
+            if (!force && f.isFile && System.currentTimeMillis() - f.lastModified() < REFRESH_MS) continue
+            if (fetch(url, f) == null) changed = true
         }
         return changed
+    }
+
+    /** Downloads a list to [f]; returns an error text or null. */
+    private fun fetch(url: String, f: File, min: Int = 20): String? = try {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000
+        c.readTimeout = 30000
+        try {
+            if (c.responseCode != 200) "HTTP ${c.responseCode}"
+            else {
+                val tmp = File(f.parentFile, f.name + ".tmp")
+                c.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                when {
+                    tmp.length() < min -> { tmp.delete(); "Empty list" }
+                    tmp.renameTo(f) -> null
+                    else -> "Could not save the list"
+                }
+            }
+        } finally { c.disconnect() }
+    } catch (e: Exception) {
+        Log.w(MainActivity.TAG, "list $url: ${e.message}")
+        e.message ?: "Download failed"
     }
 }

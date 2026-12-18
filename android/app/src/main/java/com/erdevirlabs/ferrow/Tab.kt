@@ -3,7 +3,9 @@ package com.erdevirlabs.ferrow
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.webkit.WebView
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicIntegerArray
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -23,7 +25,16 @@ class Tab(var url: String, val id: Long = nextId.incrementAndGet()) {
     var thumb: Bitmap? = null
     var icon: Bitmap? = null
     var iconDirty = false
+    // Blocked on the current page: total, per kind (Native.KINDS) and per blocked host.
     val blocked = AtomicInteger()
+    val blockedKinds = AtomicIntegerArray(Native.KINDS.size)
+    val blockedHosts = ConcurrentHashMap<String, AtomicInteger>()
+
+    fun resetBlocked() {
+        blocked.set(0)
+        for (i in 0 until blockedKinds.length()) blockedKinds.set(i, 0)
+        blockedHosts.clear()
+    }
 
     fun label(home: String): String = when {
         title.isNotBlank() -> title

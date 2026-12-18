@@ -74,7 +74,7 @@ import kotlin.math.abs
  *   recycle   recycle the renderer after this many page loads (default 8, 0 = never)
  * Results go to logcat tag "Ferrow".
  */
-class MainActivity : Activity(), TabHost {
+open class MainActivity : Activity(), TabHost, PanelHost {
     override val tabs = ArrayList<Tab>()
     override var active = -1
     override val homeUrl = HOME
@@ -111,9 +111,15 @@ class MainActivity : Activity(), TabHost {
     private val tabCounters = ArrayList<TextView>()
     private val reloadButtons = ArrayList<ImageView>()
     private val starButtons = ArrayList<ImageView>()
+    private lateinit var clearButton: ImageView
     private var suggest: ListPopupWindow? = null
-    private var suggestItems: List<Store.Entry> = emptyList()
+    private var suggestRows: List<Sug> = emptyList()
     private var suggestQuery = ""
+    private var suggestGen = 0
+    private val suggestIo = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "suggest").apply { isDaemon = true } }
+
+    /** True in [IncognitoActivity]: own process and WebView data, nothing written to history, session or thumbnails. */
+    override val incognito: Boolean get() = false
 
     private val main = Handler(Looper.getMainLooper())
     private val thumbIo = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "thumbs").apply { isDaemon = true } }
@@ -133,15 +139,18 @@ class MainActivity : Activity(), TabHost {
     private val hideSnack = Runnable { snack.visibility = View.GONE }
 
     private val maxLive get() = if (maxLiveOverride > 0) maxLiveOverride else p.maxLive.coerceIn(1, 8)
-    private fun homePage() = p.homeUrl.ifBlank { HOME }
+    private fun homePage() = p.homeUrl.ifBlank { if (incognito) "$HOME?incognito" else HOME }
 
     /** Tabs kept across recreate() (theme change). WebViews are destroyed; tabs wake from their state. */
     private class Retained(val tabs: List<Tab>, val active: Int, val closed: List<ClosedTab>)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        p = Prefs(this)
-        pal = Ui.applyTheme(this, p)
+        p = Prefs(this, incognito)
+        pal = Ui.applyTheme(this, p, incognito)
         super.onCreate(savedInstanceState)
+        if (incognito && !p.incognitoScreenshots) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        Stats.init(applicationContext, persist = !incognito)
+        Extensions.load(this)
         ui = Ui(this, pal)
         store = Store.get(this)
         maxLiveOverride = intent.getIntExtra("maxLive", 0)
@@ -151,7 +160,7 @@ class MainActivity : Activity(), TabHost {
         allowSites = p.allowSites
         container = FrameLayout(this).apply { setBackgroundColor(pal.bg) }
         buildChrome()
-        Filters.start(applicationContext)
+        Filters.start(applicationContext, download = !incognito)
         CookieManager.getInstance().setAcceptCookie(true)
         registerBack()
 
@@ -163,6 +172,7 @@ class MainActivity : Activity(), TabHost {
                 closed.addAll(retained.closed)
                 switchTo(retained.active.coerceIn(0, tabs.size - 1))
             }
+            incognito -> newTab(intent.getStringExtra("url") ?: homePage(), next = false)
             urls != null -> {
                 autoMode = true
                 runAuto(urls.split(',').map { it.trim() }.filter { it.isNotEmpty() }, intent.getLongExtra("dwellMs", 8000))
@@ -170,11 +180,12 @@ class MainActivity : Activity(), TabHost {
             intent.action == Intent.ACTION_VIEW && intent.data != null -> { restoreSession(); newTab(intent.dataString!!, next = false) }
             else -> if (!restoreSession()) newTab(homePage())
         }
-        if (!autoMode && retained == null) Updates.cleanup(this)
+        if (!autoMode && retained == null && !incognito) Updates.cleanup(this)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (incognito) { newTab(intent.getStringExtra("url") ?: homePage(), next = false); return }
         if (intent.action == Intent.ACTION_VIEW && intent.data != null) newTab(intent.dataString!!, next = false)
     }
 
@@ -187,7 +198,7 @@ class MainActivity : Activity(), TabHost {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (p.theme == "system" && Palette.of(this, p) != pal) recreate()
+        if (p.theme == "system" && Palette.of(this, p, incognito) != pal) recreate()
     }
 
     // ---------------------------------------------------------------- chrome (toolbars, tab strip, tab manager)
@@ -209,8 +220,8 @@ class MainActivity : Activity(), TabHost {
         findBar = buildFindBar()
         val bottomBar = if (p.bottomBar) buildBottomBar() else null
         switcher = TabSwitcher(ui, this, !p.addressTop, { anchor -> switcherMenu(anchor) }) {
-            // Thumbnails are only kept in memory while the tab manager is open.
-            tabs.forEach { it.thumb = null }
+            // Thumbnails are only kept in memory while the tab manager is open (incognito: only in memory).
+            if (!incognito) tabs.forEach { it.thumb = null }
         }
 
         val column = LinearLayout(this).apply {
@@ -283,28 +294,43 @@ class MainActivity : Activity(), TabHost {
         }
         for (a in p.barButtons) {
             bar.addView(FrameLayout(this).apply {
-                addView(actionView(a), FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+                addView(actionView(a).apply {
+                    // Long-press any bottom button to change the bar (except buttons with their own long-press).
+                    if (a != Action.TABS && a != Action.BACK) setOnLongClickListener { customizeBar(); true }
+                }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             }, LinearLayout.LayoutParams(0, ui.dp(50), 1f))
         }
         attachSwipe(bar)
         return bar
     }
 
+    private fun customizeBar() {
+        ui.dialog().setTitle("Bottom toolbar")
+            .setItems(arrayOf("Choose buttons", "Hide bottom toolbar")) { _, i ->
+                if (i == 0) openSettings() else { p.bottomBar = false; applyPrefs() }
+            }.show()
+    }
+
     private fun buildAddress(): View {
         secIcon = ImageView(this).apply {
             imageTintList = ColorStateList.valueOf(pal.dim)
-            layoutParams = LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)).apply { setMargins(ui.dp(14), 0, ui.dp(4), 0) }
+            setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9))
+            background = ui.ripple(null, 18)
+            contentDescription = "Site information"
+            setOnClickListener { if (!address.hasFocus()) siteSheet() }
+            layoutParams = LinearLayout.LayoutParams(ui.dp(36), ui.dp(36)).apply { setMargins(ui.dp(5), 0, 0, 0) }
         }
         address = EditText(this).apply {
             setSingleLine()
-            hint = "Search or type URL"
+            hint = if (incognito) "Search privately" else "Search or type URL"
             setHintTextColor(pal.dim)
             setTextColor(pal.fg)
             textSize = 15f
             background = null
             imeOptions = EditorInfo.IME_ACTION_GO
             inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI
-            setPadding(ui.dp(6), 0, ui.dp(8), 0)
+            if (incognito && Build.VERSION.SDK_INT >= 26) imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            setPadding(ui.dp(4), 0, ui.dp(4), 0)
             setSelectAllOnFocus(true)
             setOnEditorActionListener { _, id, ev ->
                 if (id == EditorInfo.IME_ACTION_GO || ev?.keyCode == KeyEvent.KEYCODE_ENTER) { go(text.toString()); true } else false
@@ -314,41 +340,75 @@ class MainActivity : Activity(), TabHost {
                 if (focused) {
                     setText(if (t == null || t.url.startsWith(HOME)) "" else t.url)
                     selectAll()
+                    updateSuggestions("")
                 } else {
                     suggest?.dismiss()
                     t?.let { showAddress(it) }
                 }
-                secIcon.visibility = if (focused) View.GONE else View.VISIBLE
+                t?.let { showAddress(it) }
+                clearButton.visibility = if (focused && text.isNotEmpty()) View.VISIBLE else View.GONE
                 shield.visibility = if (focused) View.GONE else shieldVisibility()
             }
+            setOnLongClickListener { if (!hasFocus()) { addressMenu(this); true } else false }
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) { if (hasFocus()) updateSuggestions(s.toString()) }
+                override fun afterTextChanged(s: Editable?) {
+                    if (!hasFocus()) return
+                    clearButton.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                    // The page's own URL (just put in on focus) is not a query.
+                    val cur = tabs.getOrNull(active)?.url
+                    updateSuggestions(if (s.toString() == cur) "" else s.toString())
+                }
             })
         }
-        shield = ui.text("", 12f, pal.accent, bold = true).apply {
-            val icon = getDrawable(R.drawable.ic_shield)!!.mutate().apply { setBounds(0, 0, ui.dp(16), ui.dp(16)) }
+        clearButton = ui.icon(R.drawable.ic_close, 36, 9, pal.dim, "Clear") { address.setText("") }.apply { visibility = View.GONE }
+        shield = ui.text("", 12.5f, pal.accent, bold = true).apply {
+            val icon = getDrawable(R.drawable.ic_shield)!!.mutate().apply { setBounds(0, 0, ui.dp(15), ui.dp(15)) }
             setCompoundDrawablesRelative(icon, null, null, null)
             compoundDrawableTintList = ColorStateList.valueOf(pal.accent)
-            compoundDrawablePadding = ui.dp(3)
+            compoundDrawablePadding = ui.dp(4)
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(ui.dp(8), 0, ui.dp(12), 0)
-            background = ui.ripple(null, 20)
-            contentDescription = "Ad blocking"
-            setOnClickListener { shieldDialog() }
+            setPadding(ui.dp(9), 0, ui.dp(10), 0)
+            background = ui.ripple(ui.round((pal.accent and 0x00FFFFFF) or 0x24000000, 15), 15)
+            contentDescription = "Ad blocker"
+            setOnClickListener { shieldSheet() }
         }
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ui.round(pal.pill, 22)
+            background = ui.round(pal.pill, 22, if (incognito) 1 else 0, (pal.accent and 0x00FFFFFF) or 0x55000000)
             addView(secIcon)
             addView(address, LinearLayout.LayoutParams(0, -1, 1f))
-            addView(shield, LinearLayout.LayoutParams(-2, -1))
+            addView(clearButton)
+            addView(shield, LinearLayout.LayoutParams(-2, ui.dp(30)).apply { marginEnd = ui.dp(7) })
         }
         attachSwipe(address, passThrough = true)
         return pill
     }
+
+    /** Long-press on the address bar. */
+    private fun addressMenu(anchor: View) {
+        val tab = tabs.getOrNull(active) ?: return
+        val pm = PopupMenu(this, anchor)
+        if (tab.url.startsWith("http")) pm.menu.add(0, 1, 0, "Copy link")
+        pm.menu.add(0, 2, 1, "Paste and go")
+        if (tab.url.startsWith("http")) pm.menu.add(0, 3, 2, "Share")
+        pm.menu.add(0, 4, 3, "Edit")
+        pm.setOnMenuItemClickListener {
+            when (it.itemId) {
+                1 -> copy(tab.url)
+                2 -> clipboardText()?.let { t -> go(t) }
+                3 -> share(tab.url)
+                4 -> address.requestFocus()
+            }
+            true
+        }
+        pm.show()
+    }
+
+    private fun clipboardText(): String? =
+        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()?.ifEmpty { null }
 
     private fun actionView(a: Action): View = when (a) {
         Action.TABS -> FrameLayout(this).apply {
@@ -401,6 +461,16 @@ class MainActivity : Activity(), TabHost {
             Action.HISTORY -> openLibrary(history = true)
             Action.DOWNLOADS -> openDownloads()
             Action.SETTINGS -> openSettings()
+            Action.PANEL -> showPanel()
+            Action.INCOGNITO -> openIncognito(null)
+            Action.SHIELD -> shieldSheet()
+            Action.EXTENSIONS -> openExtensions()
+            Action.BOOKMARKS -> openLibrary(history = false)
+            Action.NOTES -> showPanel(Panel.NOTES)
+            Action.DARK_PAGES -> { p.darkenPages = !p.darkenPages; tabs.forEach { t -> t.view?.let { applySettings(it, t) } }
+                snackText(if (p.darkenPages) "Dark pages on" else "Dark pages off") }
+            Action.CLOSE_TAB -> closeTab(active)
+            Action.SCROLL_TOP -> tab?.view?.evaluateJavascript("window.scrollTo({top:0,behavior:'smooth'})", null)
         }
     }
 
@@ -474,53 +544,124 @@ class MainActivity : Activity(), TabHost {
 
     // ---------------------------------------------------------------- suggestions
 
+    /** Rows of the address bar drop-down. */
+    sealed class Sug {
+        object Current : Sug()
+        object Paste : Sug()
+        class Search(val q: String, val remote: Boolean) : Sug()
+        class Item(val e: Store.Entry) : Sug()
+    }
+
     private fun buildSuggest() {
         suggest = ListPopupWindow(this).apply {
             isModal = false
             inputMethodMode = ListPopupWindow.INPUT_METHOD_NEEDED
-            setBackgroundDrawable(ui.round(pal.card, 14, 1, pal.stroke))
+            setBackgroundDrawable(ui.round(pal.card, 16, 1, pal.stroke))
             setAdapter(object : BaseAdapter() {
-                override fun getCount() = suggestItems.size + 1
-                override fun getItem(i: Int) = i
+                override fun getCount() = suggestRows.size
+                override fun getItem(i: Int) = suggestRows[i]
                 override fun getItemId(i: Int) = i.toLong()
-                override fun getView(i: Int, convert: View?, parent: ViewGroup?): View {
-                    val e = if (i == 0) null else suggestItems[i - 1]
-                    val iconRes = when { e == null -> R.drawable.ic_search; e.bookmark -> R.drawable.ic_star; else -> R.drawable.ic_history }
-                    val texts = LinearLayout(this@MainActivity).apply {
-                        orientation = LinearLayout.VERTICAL
-                        val main = e?.title?.ifBlank { e.url } ?: "Search ${p.engine.label} for “$suggestQuery”"
-                        addView(ui.text(main, 15f).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
-                        if (e != null) addView(ui.text(e.url, 12f, pal.dim).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
-                    }
-                    return ui.row(ui.icon(iconRes, 44, 12, if (e?.bookmark == true) pal.accent else pal.dim)).apply {
-                        setPadding(ui.dp(6), ui.dp(4), ui.dp(12), ui.dp(4))
-                        addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-                    }
-                }
+                override fun getViewTypeCount() = 1
+                override fun getView(i: Int, convert: View?, parent: ViewGroup?): View = suggestRow(suggestRows[i])
             })
             setOnItemClickListener { _, _, i, _ ->
-                if (i == 0) go(suggestQuery) else go(suggestItems[i - 1].url)
+                when (val r = suggestRows.getOrNull(i)) {
+                    is Sug.Current -> {}
+                    is Sug.Paste -> clipboardText()?.let { go(it) }
+                    is Sug.Search -> go(r.q)
+                    is Sug.Item -> go(r.e.url)
+                    null -> {}
+                }
             }
         }
     }
 
+    private fun suggestRow(r: Sug): View {
+        fun texts(main: String, sub: String?) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(ui.text(main, 15f).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+            if (!sub.isNullOrBlank()) addView(ui.text(sub, 12f, pal.dim).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.MIDDLE })
+        }
+        fun fill(text: String) = ui.icon(R.drawable.ic_fill, 40, 11, pal.dim, "Edit in address bar") {
+            address.setText(text); address.setSelection(address.text.length)
+        }
+        val row = ui.row().apply { setPadding(ui.dp(4), ui.dp(3), ui.dp(6), ui.dp(3)); minimumHeight = ui.dp(52) }
+        when (r) {
+            is Sug.Current -> {
+                val t = tabs.getOrNull(active)
+                row.addView(ui.icon(if (t?.url?.startsWith("https") == true) R.drawable.ic_lock else R.drawable.ic_globe, 44, 12, pal.accent))
+                row.addView(texts(t?.label(HOME) ?: "", t?.url), LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(ui.icon(R.drawable.ic_copy, 40, 10, pal.fg, "Copy link") { t?.let { copy(it.url) }; hideKeyboard() })
+                row.addView(ui.icon(R.drawable.ic_share, 40, 10, pal.fg, "Share") { t?.let { share(it.url) }; hideKeyboard() })
+                row.addView(ui.icon(R.drawable.ic_edit, 40, 10, pal.fg, "Edit") { address.setSelection(address.text.length) })
+                row.setBackgroundColor((pal.accent and 0x00FFFFFF) or 0x10000000)
+            }
+            is Sug.Paste -> {
+                row.addView(ui.icon(R.drawable.ic_paste, 44, 12, pal.dim))
+                row.addView(texts("Paste and go", "From the clipboard"), LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            is Sug.Search -> {
+                row.addView(ui.icon(R.drawable.ic_search, 44, 12, pal.dim))
+                row.addView(texts(r.q, if (r.remote) null else "Search ${p.engine.label}"), LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(fill(r.q))
+            }
+            is Sug.Item -> {
+                row.addView(ui.icon(if (r.e.bookmark) R.drawable.ic_star else R.drawable.ic_history, 44, 12, if (r.e.bookmark) pal.accent else pal.dim))
+                row.addView(texts(r.e.title.ifBlank { r.e.url }, r.e.url.removePrefix("https://").removePrefix("www.")), LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(fill(r.e.url))
+            }
+        }
+        return row
+    }
+
+    /**
+     * Fills the drop-down: for an empty query the current page (copy, share, edit) and "Paste and go";
+     * otherwise the query, then the engine's suggestions and matching bookmarks and history.
+     */
     private fun updateSuggestions(q: String) {
         val pop = suggest ?: return
         suggestQuery = q.trim()
-        if (suggestQuery.isEmpty() || !p.suggestions) { pop.dismiss(); return }
-        Store.io.execute {
-            val r = store.suggest(suggestQuery)
-            main.post {
-                if (!address.hasFocus() || q.trim() != suggestQuery) return@post
-                suggestItems = r
-                val anchor = address.parent as View
-                pop.anchorView = anchor
-                pop.width = anchor.width
-                (pop.listView?.adapter as? BaseAdapter)?.notifyDataSetChanged()
-                pop.show()
-                (pop.listView?.adapter as? BaseAdapter)?.notifyDataSetChanged()
-            }
+        val gen = ++suggestGen
+        if (suggestQuery.isEmpty()) {
+            val rows = ArrayList<Sug>()
+            if (tabs.getOrNull(active)?.url?.startsWith("http") == true) rows.add(Sug.Current)
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            if (cm.primaryClipDescription?.hasMimeType("text/*") == true) rows.add(Sug.Paste)
+            showSuggestions(pop, rows)
+            return
         }
+        val query = suggestQuery
+        showSuggestions(pop, listOf(Sug.Search(query, false)) + suggestRows.filter { it is Sug.Item || (it is Sug.Search && it.remote) }.take(6))
+        var local: List<Store.Entry> = emptyList()
+        var remote: List<String> = emptyList()
+        fun publish() {
+            if (gen != suggestGen || !address.hasFocus()) return
+            val rows = ArrayList<Sug>()
+            rows.add(Sug.Search(query, false))
+            remote.take(if (local.isEmpty()) 5 else 3).forEach { rows.add(Sug.Search(it, true)) }
+            local.take(5).forEach { rows.add(Sug.Item(it)) }
+            showSuggestions(pop, rows)
+        }
+        if (p.suggestions) Store.io.execute { val r = store.suggest(query); main.post { if (gen == suggestGen) { local = r; publish() } } }
+        if (p.remoteSuggestions && !query.contains("://") && query.length < 120) {
+            main.postDelayed({
+                if (gen != suggestGen) return@postDelayed
+                suggestIo.execute { val r = Suggest.fetch(p.engine, query); main.post { if (gen == suggestGen) { remote = r; publish() } } }
+            }, 150)
+        }
+    }
+
+    private fun showSuggestions(pop: ListPopupWindow, rows: List<Sug>) {
+        suggestRows = rows
+        if (rows.isEmpty() || !address.hasFocus()) { pop.dismiss(); return }
+        // Full width of the toolbar row, like other mobile browsers.
+        val anchor = toolbarRow
+        pop.anchorView = anchor
+        pop.width = anchor.width - ui.dp(16)
+        pop.horizontalOffset = ui.dp(8)
+        (pop.listView?.adapter as? BaseAdapter)?.notifyDataSetChanged()
+        pop.show()
+        (pop.listView?.adapter as? BaseAdapter)?.notifyDataSetChanged()
     }
 
     // ---------------------------------------------------------------- refresh
@@ -530,18 +671,39 @@ class MainActivity : Activity(), TabHost {
         return if (t.url.startsWith("http") && adblock) View.VISIBLE else View.GONE
     }
 
-    private fun showAddress(tab: Tab) {
-        if (!address.hasFocus()) {
-            address.setText(when {
-                tab.url.startsWith(HOME) -> ""
-                else -> tab.url.removePrefix("https://").removePrefix("www.").removeSuffix("/")
-            })
+    /** Address bar text when not editing: the search words on a results page, otherwise the site name. */
+    private fun displayText(url: String): String {
+        if (url.startsWith(HOME) || url.isBlank()) return ""
+        searchQuery(url)?.let { return it }
+        if (!url.startsWith("http")) return url
+        val host = Prefs.host(url)
+        return host.ifBlank { url }
+    }
+
+    /** Search words when [url] is a results page of one of the engines. */
+    private fun searchQuery(url: String): String? = try {
+        val u = Uri.parse(url)
+        val key = (u.host ?: "").removePrefix("www.").removePrefix("m.").substringBefore('.')
+        Engine.entries.firstNotNullOfOrNull { e ->
+            val t = Uri.parse(e.template.replace("%s", "QQ"))
+            val tKey = (t.host ?: "").removePrefix("www.").substringBefore('.')
+            val param = t.queryParameterNames.firstOrNull { t.getQueryParameter(it) == "QQ" }
+            if (tKey == key && param != null && (u.path ?: "").trimEnd('/') == (t.path ?: "").trimEnd('/'))
+                u.getQueryParameter(param)?.takeIf { it.isNotBlank() } else null
         }
+    } catch (e: Exception) { null }
+
+    private fun showAddress(tab: Tab) {
+        if (!address.hasFocus()) address.setText(displayText(tab.url))
         secIcon.setImageResource(when {
+            address.hasFocus() -> R.drawable.ic_search
+            incognito && (tab.url.startsWith(HOME) || tab.url.isBlank()) -> R.drawable.ic_incognito
             tab.url.startsWith("https://") -> R.drawable.ic_lock
+            tab.url.startsWith("http://") -> R.drawable.ic_warning
             tab.url.startsWith(HOME) -> R.drawable.ic_search
             else -> R.drawable.ic_globe
         })
+        secIcon.imageTintList = ColorStateList.valueOf(if (incognito && !address.hasFocus()) pal.accent else pal.dim)
         val off = Prefs.host(tab.url) in allowSites
         shield.text = if (off) "off" else tab.blocked.get().toString()
         shield.compoundDrawableTintList = ColorStateList.valueOf(if (off) pal.dim else pal.accent)
@@ -576,24 +738,27 @@ class MainActivity : Activity(), TabHost {
     private fun showMenu(anchor: View) {
         val tab = tabs.getOrNull(active) ?: return
         val visible = p.rowButtons + (if (p.bottomBar) p.barButtons else emptyList())
+        val web = tab.url.startsWith("http")
         val pm = PopupMenu(this, anchor)
         val m = pm.menu
         m.add(0, 1, 0, "New tab")
-        if (Action.FORWARD !in visible) m.add(0, 2, 1, "Forward").isEnabled = tab.view?.canGoForward() == true
-        if (Action.RELOAD !in visible) m.add(0, 3, 2, "Reload")
-        m.add(0, 4, 3, "Bookmarks")
-        m.add(0, 5, 4, "History")
-        m.add(0, 6, 5, "Downloads")
-        if (tab.url.startsWith("http")) m.add(0, 7, 6, if (bookmarked) "Remove bookmark" else "Bookmark this page")
-        m.add(0, 8, 7, "Find in page")
-        m.add(0, 9, 8, "Share")
-        m.add(0, 10, 9, "Desktop site").apply { isCheckable = true; isChecked = tab.desktop }
-        if (tab.url.startsWith("http")) {
-            val host = Prefs.host(tab.url)
-            m.add(0, 11, 10, "Block ads on $host").apply { isCheckable = true; isChecked = adblock && host !in allowSites; isEnabled = adblock }
-        }
-        if (closed.isNotEmpty()) m.add(0, 12, 11, "Reopen closed tab")
-        m.add(0, 13, 12, "Settings")
+        m.add(0, 20, 1, "New incognito tab").isEnabled = Incognito.supported
+        if (Action.FORWARD !in visible) m.add(0, 2, 2, "Forward").isEnabled = tab.view?.canGoForward() == true
+        if (Action.RELOAD !in visible) m.add(0, 3, 3, "Reload")
+        m.add(0, 4, 4, "Bookmarks")
+        m.add(0, 5, 5, "History")
+        m.add(0, 6, 6, "Downloads")
+        if (web) m.add(0, 7, 7, if (bookmarked) "Remove bookmark" else "Bookmark this page")
+        m.add(0, 21, 8, "Panel")
+        m.add(0, 8, 9, "Find in page")
+        if (web) m.add(0, 9, 10, "Share")
+        m.add(0, 10, 11, "Desktop site").apply { isCheckable = true; isChecked = tab.desktop }
+        if (web) m.add(0, 11, 12, "Ad blocker" + if (!adblock || Prefs.host(tab.url) in allowSites) " (off)" else " · ${tab.blocked.get()} blocked")
+        val ext = Extensions.active(tab.url, incognito).size
+        m.add(0, 22, 13, "Extensions" + if (ext > 0) " · $ext on this page" else "")
+        if (closed.isNotEmpty()) m.add(0, 12, 14, "Reopen closed tab")
+        if (incognito) m.add(0, 23, 15, "Close incognito tabs")
+        m.add(0, 13, 16, "Settings")
         pm.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> openNewTab()
@@ -606,9 +771,13 @@ class MainActivity : Activity(), TabHost {
                 8 -> showFind()
                 9 -> share(tab.url)
                 10 -> toggleDesktop()
-                11 -> toggleSiteBlocking(tab)
+                11 -> shieldSheet()
                 12 -> reopenClosed()
                 13 -> openSettings()
+                20 -> openIncognito(null)
+                21 -> showPanel()
+                22 -> openExtensions()
+                23 -> closeIncognito()
             }
             true
         }
@@ -673,14 +842,125 @@ class MainActivity : Activity(), TabHost {
         pm.show()
     }
 
-    private fun shieldDialog() {
+    /** Ad blocker sheet: this page (count, kinds, sources), totals, last 7 days, filter lists. */
+    private fun shieldSheet() {
         val tab = tabs.getOrNull(active) ?: return
         val host = Prefs.host(tab.url)
-        val off = host in allowSites
-        ui.dialog().setTitle(host)
-            .setMessage(if (off) "Ad blocking is off on this site." else "${tab.blocked.get()} ads and trackers blocked on this page.\n\nFilter lists: ${Filters.info}")
-            .setPositiveButton(if (off) "Turn blocking on" else "Turn off for this site") { _, _ -> toggleSiteBlocking(tab) }
-            .setNegativeButton("Close", null).show()
+        val web = tab.url.startsWith("http")
+        val siteOff = host in allowSites
+        val sh = Sheet(ui)
+        val sw = ui.switch(adblock && !siteOff).apply { isEnabled = web }
+        sh.title("Ad blocker", if (web) host else "Ferrow page", R.drawable.ic_shield, pal.accent, if (web && adblock) sw else null).apply {
+            if (web && adblock) {
+                background = ui.ripple(null, 12)
+                setOnClickListener { sh.dismiss(); toggleSiteBlocking(tab); snackText(if (siteOff) "Blocking on for $host" else "Blocking off for $host") }
+            }
+        }
+        when {
+            !adblock -> {
+                sh.note("Ad and tracker blocking is turned off.")
+                sh.button("Turn on blocking", primary = true) { p.adblock = true; sh.dismiss(); applyPrefs(); tab.view?.reload() }
+            }
+            web && siteOff -> sh.note("Blocking is off on $host. Pages here load ads and trackers.")
+            web -> {
+                val n = tab.blocked.get().toLong()
+                sh.body.addView(ui.row(
+                    ui.text(Sheet.fmt(n), 46f, pal.accent, bold = true),
+                    ui.text(if (n == 1L) "ad or tracker\nblocked on this page" else "ads and trackers\nblocked on this page", 14f, pal.dim).apply { setPadding(ui.dp(14), 0, 0, 0) },
+                ).apply { setPadding(0, 0, 0, ui.dp(4)) })
+                val kinds = (1 until tab.blockedKinds.length()).map { it to tab.blockedKinds.get(it).toLong() }.filter { it.second > 0 }.sortedByDescending { it.second }
+                if (kinds.isNotEmpty()) {
+                    sh.label("What was blocked", 10)
+                    kinds.forEach { (k, c) -> sh.meter(Native.KINDS[k], c, kinds.first().second) }
+                }
+                val hosts = tab.blockedHosts.entries.map { it.key to it.value.get().toLong() }.sortedByDescending { it.second }.take(5)
+                if (hosts.isNotEmpty()) {
+                    sh.label("Blocked sources")
+                    hosts.forEach { (h, c) -> sh.meter(h, c, hosts.first().second, (pal.accent and 0x00FFFFFF) or 0xAA000000.toInt()) }
+                }
+            }
+        }
+        Stats.save()
+        val st = Stats.snapshot()
+        sh.label("Ferrow has blocked")
+        sh.tiles(Sheet.fmt(st.today) to "Today", Sheet.fmt(st.week) to "7 days", Sheet.fmt(st.total) to "All time", accentFirst = true)
+        val names = arrayOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+        val cal = java.util.Calendar.getInstance()
+        val labels = (6 downTo 0).map { back ->
+            if (back == 0) "Today" else (cal.clone() as java.util.Calendar).apply { add(java.util.Calendar.DAY_OF_YEAR, -back) }.let { names[it.get(java.util.Calendar.DAY_OF_WEEK) - 1] }
+        }
+        sh.body.addView(BarChart(this, pal, st.last7, labels), LinearLayout.LayoutParams(-1, ui.dp(140)).apply { topMargin = ui.dp(14) })
+        if (st.total > 0) sh.note("About ${Stats.bytes(st.bytesSaved)} of data" +
+            (if (st.secondsSaved >= 60) " and ${Stats.duration(st.secondsSaved)} of loading" else "") + " saved (estimate).")
+        if (st.top.isNotEmpty()) {
+            sh.label("Most blocked")
+            st.top.forEach { (h, c) -> sh.meter(h, c, st.top.first().second, (pal.accent and 0x00FFFFFF) or 0xAA000000.toInt()) }
+        }
+        sh.divider()
+        val age = if (Filters.updatedAt == 0L) "built-in lists" else "updated " + ago(Filters.updatedAt)
+        sh.item(R.drawable.ic_reload, "Update filter lists", "${Sheet.fmt(Filters.rules.toLong())} rules · $age") {
+            snackText("Updating filter lists…")
+            Filters.updateNow(applicationContext) { ok -> main.post { snackText(if (ok) "Filter lists updated" else "Lists are up to date") } }
+            sh.dismiss()
+        }
+        sh.item(R.drawable.ic_extension, "My filters and extra lists", "Add your own rules or filter lists") { sh.dismiss(); openExtensions() }
+        sh.show()
+    }
+
+    private fun ago(t: Long): String {
+        val m = (System.currentTimeMillis() - t) / 60000
+        return when { m < 1 -> "just now"; m < 60 -> "$m min ago"; m < 1440 -> "${m / 60} h ago"; else -> "${m / 1440} days ago" }
+    }
+
+    /** Site information: connection, per-site switches, cookies. Opened from the icon in the address bar. */
+    private fun siteSheet() {
+        val tab = tabs.getOrNull(active) ?: return
+        val url = tab.url
+        if (!url.startsWith("http")) { if (incognito) incognitoInfo() else address.requestFocus(); return }
+        val host = Prefs.host(url)
+        val sh = Sheet(ui)
+        val secure = url.startsWith("https://")
+        sh.title(host, if (secure) "Connection is secure" else "Connection is not secure",
+            if (secure) R.drawable.ic_lock else R.drawable.ic_warning, if (secure) 0xFF2DBE6C.toInt() else 0xFFFF4D5E.toInt())
+        if (!secure) sh.note("Do not enter passwords or card details on this site; others on the network can see them.")
+        if (incognito) sh.note("Incognito: this site's cookies are deleted when you close incognito tabs.", pal.accent)
+        if (adblock) sh.toggle(R.drawable.ic_shield, "Block ads and trackers",
+            if (host in allowSites) "Off on this site" else "${tab.blocked.get()} blocked on this page", host !in allowSites) { toggleSiteBlocking(tab) }
+        sh.toggle(R.drawable.ic_desktop, "Desktop site", null, tab.desktop) { toggleDesktop() }
+        val ext = Extensions.active(url, incognito)
+        if (ext.isNotEmpty()) sh.item(R.drawable.ic_extension, "Extensions on this page", ext.joinToString(", ") { it.name }) { sh.dismiss(); openExtensions() }
+        sh.item(R.drawable.ic_bolt, "Blocking details", "What was blocked and statistics") { sh.dismiss(); shieldSheet() }
+        sh.item(R.drawable.ic_copy, "Copy link", url) { copy(url); sh.dismiss() }
+        sh.item(R.drawable.ic_delete, "Delete cookies and site data", "Signs you out of $host") {
+            sh.dismiss()
+            ui.dialog().setTitle("Delete data of $host?").setMessage("Cookies and stored data of this site are deleted and you are signed out.")
+                .setPositiveButton("Delete") { _, _ -> clearSiteData(url); tab.view?.reload(); snackText("Site data deleted") }
+                .setNegativeButton("Cancel", null).show()
+        }
+        sh.show()
+    }
+
+    private fun incognitoInfo() {
+        val sh = Sheet(ui)
+        sh.title("Incognito", "Private tabs", R.drawable.ic_incognito, pal.accent)
+        sh.note("Ferrow does not save history, open tabs, cookies or site data of incognito tabs. They are deleted when you close the incognito tabs.\n\nDownloads and bookmarks you make are kept. Websites and your network can still see what you visit.", pal.fg)
+        sh.button("Close incognito tabs", primary = true) { sh.dismiss(); closeIncognito() }
+        sh.show()
+    }
+
+    /** Deletes the cookies and storage of [url]'s site. */
+    private fun clearSiteData(url: String) {
+        val u = Uri.parse(url)
+        val host = u.host ?: return
+        val cm = CookieManager.getInstance()
+        val names = (cm.getCookie(url) ?: "").split(';').map { it.substringBefore('=').trim() }.filter { it.isNotEmpty() }
+        val domains = listOf(host, ".$host", ".${Prefs.host(url)}").distinct()
+        for (n in names) {
+            cm.setCookie(url, "$n=; Max-Age=0; path=/")
+            for (d in domains) cm.setCookie(url, "$n=; Max-Age=0; path=/; domain=$d")
+        }
+        cm.flush()
+        android.webkit.WebStorage.getInstance().deleteOrigin("${u.scheme}://$host")
     }
 
     private fun toggleSiteBlocking(tab: Tab) {
@@ -701,6 +981,7 @@ class MainActivity : Activity(), TabHost {
         if (link != null) {
             add("Open in new tab") { newTab(link, opener = tabs.getOrNull(active)) }
             add("Open in background tab") { newTab(link, background = true, opener = tabs.getOrNull(active)); snackText("Opened in background") }
+            if (!incognito && Incognito.supported) add("Open in incognito tab") { openIncognito(link) }
             add("Copy link") { copy(link) }
             add("Share link") { share(link) }
         }
@@ -773,7 +1054,7 @@ class MainActivity : Activity(), TabHost {
 
     /** Applies settings changed in SettingsActivity. */
     private fun applyPrefs() {
-        if (Palette.of(this, p) != pal) { recreate(); return }
+        if (Palette.of(this, p, incognito) != pal) { recreate(); return }
         adblock = adblockOverride ?: p.adblock
         allowSites = p.allowSites
         tabs.forEach { t -> t.view?.let { applySettings(it, t) } }
@@ -868,6 +1149,7 @@ class MainActivity : Activity(), TabHost {
         while (closed.size > 25) closed.removeLast()
         t.view?.let { pageUrl.remove(it); (it.parent as? ViewGroup)?.removeView(it); it.destroy() }
         t.view = null
+        if (tabs.isEmpty() && incognito) { active = -1; closeIncognito(); return }
         when {
             tabs.isEmpty() -> { active = -1; newTab(homePage()) }
             index == active -> { active = -1; switchTo(index.coerceAtMost(tabs.size - 1)) }
@@ -950,7 +1232,8 @@ class MainActivity : Activity(), TabHost {
             c.scale(s, s)
             c.translate(-v.scrollX.toFloat(), -v.scrollY.toFloat())
             v.draw(c)
-            if (keep || switcher.isShown) t.thumb = b
+            if (keep || switcher.isShown || incognito) t.thumb = b
+            if (incognito) return // never on disk
             val f = File(filesDir, "tabs/${t.id}.jpg")
             thumbIo.execute {
                 f.parentFile?.mkdirs()
@@ -1027,7 +1310,10 @@ class MainActivity : Activity(), TabHost {
 
     override fun onResume() {
         super.onResume()
+        if (incognito) p = Prefs(this, true) // settings may have changed in the main process
+        Extensions.load(this)
         applyPrefs()
+        if (incognito) return
         main.removeCallbacks(autoUpdateCheck)
         main.postDelayed(autoUpdateCheck, 4000)
     }
@@ -1037,6 +1323,7 @@ class MainActivity : Activity(), TabHost {
         inBackground = true
         tabs.getOrNull(active)?.let { captureThumb(it) }
         saveSession()
+        Stats.save()
         // Not at once: users leave for an SMS code or authenticator and expect the form to survive.
         if (recycleEvery > 0) main.postDelayed(backgroundRecycle, BACKGROUND_RECYCLE_MS)
     }
@@ -1051,7 +1338,7 @@ class MainActivity : Activity(), TabHost {
 
     /** Tab list only (cheap); called shortly after every tab change so a crash or kill loses little. */
     private fun saveTabs() {
-        if (autoMode) return
+        if (autoMode || incognito) return
         val arr = JSONArray()
         tabs.forEach { arr.put(JSONObject().put("id", it.id).put("url", it.url).put("title", it.title).put("desktop", it.desktop)) }
         p.sp.edit().putString("session", arr.toString()).putInt("active", active).apply()
@@ -1061,21 +1348,25 @@ class MainActivity : Activity(), TabHost {
     private fun tabsChanged() { main.removeCallbacks(saveTabsSoon); main.postDelayed(saveTabsSoon, 1500) }
 
     private fun saveSession() {
-        if (autoMode) return
+        if (autoMode || incognito) return
         saveTabs()
         // Favicons go to disk (thumbnails already are) so the tabs look the same after a restart.
         val dir = File(filesDir, "tabs").apply { mkdirs() }
-        val icons = tabs.filter { it.iconDirty && it.icon != null }.map { it.id to it.icon!! }
+        // A dirty tab without an icon (it moved to another site) loses its old icon file.
+        val icons = tabs.filter { it.iconDirty }.map { it.id to it.icon }
         tabs.forEach { it.iconDirty = false }
         val keep = (tabs.map { it.id } + closed.map { it.id }).map { it.toString() }.toSet()
         thumbIo.execute {
-            for ((id, icon) in icons) File(dir, "$id.png").outputStream().use { icon.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            for ((id, icon) in icons) {
+                val f = File(dir, "$id.png")
+                if (icon == null) f.delete() else f.outputStream().use { icon.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
             dir.listFiles()?.forEach { if (it.nameWithoutExtension !in keep) it.delete() }
         }
     }
 
     private fun restoreSession(): Boolean {
-        if (!p.restoreTabs) return false
+        if (!p.restoreTabs || incognito) return false
         val raw = p.sp.getString("session", null)
         val restored = ArrayList<Tab>()
         if (raw != null) {
@@ -1128,8 +1419,25 @@ class MainActivity : Activity(), TabHost {
         if (js.isNotEmpty()) view.evaluateJavascript(js, null)
     }
 
+    /** Runs the user's extensions that match [url] (top frame). */
+    private fun injectExtensions(view: WebView, url: String) {
+        val js = Extensions.scriptFor(url, incognito) ?: return
+        view.evaluateJavascript(js, null)
+    }
+
+    /** Page side asks for generic hiding rules (class and id names it saw); answers with CSS. Network-free, read-only. */
+    private inner class CosmeticBridge(private val view: WebView) {
+        @android.webkit.JavascriptInterface
+        fun css(classes: String, ids: String): String {
+            val u = pageUrl[view] ?: return ""
+            if (!blockingOn(u)) return ""
+            return Native.genericCss(u, classes, ids)
+        }
+    }
+
     private fun makeWebView(tab: Tab): WebView = WebView(this).apply {
         setBackgroundColor(pal.bg)
+        addJavascriptInterface(CosmeticBridge(this), "__ferrowCos")
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.allowFileAccess = true // only for file:///android_asset/home.html
@@ -1156,22 +1464,25 @@ class MainActivity : Activity(), TabHost {
         webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 pageUrl[view] = url
+                val oldHost = Uri.parse(tab.url).host
+                if (oldHost != Uri.parse(url).host) { tab.icon = favicon?.let { Bitmap.createScaledBitmap(it, 48, 48, true) }; tab.iconDirty = true }
                 tab.url = url
                 tab.loading = true
-                tab.blocked.set(0)
+                tab.resetBlocked()
                 pagesSinceRecycle++
                 if (tabs.getOrNull(active) === tab) { showAddress(tab); refreshBookmarkState() }
             }
 
-            override fun onPageCommitVisible(view: WebView, url: String) = injectCosmetics(view, url)
+            override fun onPageCommitVisible(view: WebView, url: String) { injectCosmetics(view, url); injectExtensions(view, url) }
 
             override fun onPageFinished(view: WebView, url: String) {
                 injectCosmetics(view, url)
+                injectExtensions(view, url)
                 tab.loading = false
                 if (tabs.getOrNull(active) === tab) { showAddress(tab); strip?.refresh() }
                 tabsChanged()
                 val title = view.title ?: ""
-                if (!autoMode && url.startsWith("http")) Store.io.execute { store.visit(url, title) }
+                if (!autoMode && !incognito && url.startsWith("http")) Store.io.execute { store.visit(url, title) }
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
@@ -1180,6 +1491,11 @@ class MainActivity : Activity(), TabHost {
                 // The start page's search box posts to Google; send it to the chosen engine instead.
                 if (pageUrl[view]?.startsWith(HOME) == true && u.host == "www.google.com" && u.path == "/search" && p.engine != Engine.GOOGLE) {
                     view.loadUrl(p.engine.url(u.getQueryParameter("q") ?: ""))
+                    return true
+                }
+                // User script links (Greasy Fork "Install") open the extension installer.
+                if (req.isForMainFrame && (scheme == "http" || scheme == "https") && (u.path ?: "").endsWith(".user.js")) {
+                    installExtension(u.toString())
                     return true
                 }
                 if (scheme in setOf("http", "https", "file", "about", "data", "javascript")) return false
@@ -1210,12 +1526,16 @@ class MainActivity : Activity(), TabHost {
                 if (isMain) pageUrl[view] = url
                 val source = pageUrl[view] ?: url
                 if (!blockingOn(source)) return null
-                val block = Native.shouldBlock(url, source, req.requestHeaders["Accept"] ?: "", isMain)
+                val kind = Native.check(url, source, req.requestHeaders["Accept"] ?: "", isMain)
                 val n = sampleCount.getAndIncrement()
                 samples[(n and 0xFFFF).toInt()] = System.nanoTime() - start
-                if (!block) return null
+                if (kind == 0) return null
                 blockedTotal.incrementAndGet()
                 tab.blocked.incrementAndGet()
+                if (kind < tab.blockedKinds.length()) tab.blockedKinds.incrementAndGet(kind)
+                val h = (req.url.host ?: "").removePrefix("www.")
+                tab.blockedHosts.getOrPut(h) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
+                Stats.record(kind, h)
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
             }
         }
@@ -1351,7 +1671,53 @@ class MainActivity : Activity(), TabHost {
         tabs.forEach { it.view?.destroy() }
         suggest?.dismiss()
         super.onDestroy()
+        if (incognito && isFinishing) Incognito.wipe(this)
     }
+
+    // ---------------------------------------------------------------- incognito, extensions, panel
+
+    override fun openIncognito(url: String?) {
+        if (!Incognito.supported) { toast("Incognito needs Android 9 or newer"); return }
+        if (incognito) { newTab(url ?: homePage(), next = false); return }
+        startActivity(Intent(this, IncognitoActivity::class.java).putExtra("url", url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    /** Closes every incognito tab; [IncognitoActivity] then deletes its cookies and data and ends its process. */
+    private fun closeIncognito() {
+        tabs.forEach { t -> t.view?.let { pageUrl.remove(it); it.destroy() }; t.view = null; t.thumb = null }
+        tabs.clear()
+        closed.clear()
+        finishAndRemoveTask()
+    }
+
+    override fun openExtensions() {
+        @Suppress("DEPRECATION") startActivityForResult(Intent(this, ExtensionsActivity::class.java), REQ_SETTINGS)
+    }
+
+    /** Downloads a user script or extension from [url] and asks before installing it. */
+    private fun installExtension(url: String) {
+        snackText("Loading extension…")
+        Thread {
+            val r = try { Result.success(Extensions.fetch(url)) } catch (e: Exception) { Result.failure(e) }
+            main.post {
+                if (isFinishing) return@post
+                main.removeCallbacks(hideSnack); snack.visibility = View.GONE
+                r.onSuccess { ext -> ExtensionsActivity.confirm(this, ui, ext) { snackText("${ext.name} installed"); tabs.getOrNull(active)?.view?.reload() } }
+                r.onFailure { e -> ui.dialog().setTitle("Cannot install").setMessage(e.message ?: "Download failed").setPositiveButton("OK", null).show() }
+            }
+        }.start()
+    }
+
+    private fun showPanel(section: Int = -1) {
+        hideKeyboard()
+        Panel(ui, this).show(section)
+    }
+
+    // PanelHost
+    override val currentUrl: String get() = tabs.getOrNull(active)?.url ?: ""
+    override val currentTitle: String get() = tabs.getOrNull(active)?.title ?: ""
+    override fun openUrl(url: String, inNewTab: Boolean) { if (inNewTab) newTab(url, next = false) else load(url) }
+    override fun runAction(a: Action) = run(a, rootView)
 
     companion object {
         const val TAG = "Ferrow"

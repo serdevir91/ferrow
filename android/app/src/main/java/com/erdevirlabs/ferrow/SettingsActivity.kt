@@ -58,7 +58,7 @@ class SettingsActivity : Activity() {
         choice("Address bar position", listOf("top" to "Top", "bottom" to "Bottom (one-handed)"),
             { if (p.addressTop) "top" else "bottom" }) { p.addressTop = it == "top"; rebuild() }
         toggle("Tab strip", "Desktop-style tabs above the address bar", { p.tabStrip }) { p.tabStrip = it }
-        toggle("Bottom toolbar", "Extra button bar at the bottom of the screen", { p.bottomBar }) { p.bottomBar = it }
+        toggle("Bottom toolbar", "Button bar at the bottom: panel, incognito, ad blocker, notes and more. Long-press it to change", { p.bottomBar }) { p.bottomBar = it }
         action("Address bar buttons", p.rowButtons.joinToString(" · ") { it.label } + if (p.bottomBar) "\nButtons also in the bottom toolbar are hidden here" else "") { editButtons(true) }
         action("Bottom toolbar buttons", p.barButtons.joinToString(" · ") { it.label }) { editButtons(false) }
         toggle("Swipe toolbar to switch tabs", "Swipe left or right on the toolbar; swipe toward the page opens the tab manager", { p.swipeTabs }) { p.swipeTabs = it }
@@ -71,11 +71,17 @@ class SettingsActivity : Activity() {
 
         section("Browsing")
         choice("Search engine", Engine.entries.map { it.name to it.label }, { p.engineRaw }) { p.engineRaw = it }
-        toggle("Search suggestions from history and bookmarks", null, { p.suggestions }) { p.suggestions = it }
+        toggle("Suggestions from history and bookmarks", null, { p.suggestions }) { p.suggestions = it }
+        toggle("Search suggestions from ${p.engine.label}", "What you type is sent to the search engine", { p.remoteSuggestions }) { p.remoteSuggestions = it }
         action("Home page", p.homeUrl.ifBlank { "Ferrow start page" }) { editHome() }
         choice("Text size", listOf(80, 90, 100, 110, 125, 150).map { "$it" to "$it %" }, { p.textZoom.toString() }) { p.textZoom = it.toInt() }
         toggle("Darken websites", "Dark version of sites that have none (dark themes only)", { p.darkenPages }) { p.darkenPages = it }
         toggle("Desktop site by default", null, { p.desktopDefault }) { p.desktopDefault = it }
+
+        section("Extensions")
+        action("Extensions", Extensions.list.size.let { if (it == 0) "User scripts, content-script extensions, my filters" else "$it installed" }) {
+            @Suppress("DEPRECATION") startActivityForResult(Intent(this, ExtensionsActivity::class.java), 1)
+        }
 
         section("Privacy and ad blocking")
         toggle("Block ads and trackers", "uBlock Origin and EasyList filter lists", { p.adblock }) { p.adblock = it }
@@ -85,9 +91,11 @@ class SettingsActivity : Activity() {
             Filters.updateNow(applicationContext) { ok -> runOnUiThread { toast(if (ok) "Filter lists updated" else "No update (offline?)"); rebuild() } }
         }
         toggle("Block third-party cookies", null, { p.blockThirdPartyCookies }) { p.blockThirdPartyCookies = it }
+        toggle("Allow screenshots in incognito", "Off: the incognito window is hidden in screenshots and recent apps", { p.incognitoScreenshots }) { p.incognitoScreenshots = it }
         action("Clear browsing data", "History, cookies, cache") { clearData() }
 
         section("About")
+        action("Free and open source", "No ads, no paid features, no tracking. Ever.") { open("https://github.com/serdevir91/ferrow") }
         action("Ferrow ${BuildConfig.VERSION_NAME}", "Check for updates") {
             toast("Checking for updates…")
             Updates.check(BuildConfig.VERSION_NAME) { rel ->
@@ -104,6 +112,13 @@ class SettingsActivity : Activity() {
         action("Open-source licenses", null) {
             ui.dialog().setTitle("Licenses").setMessage(LICENSES).setPositiveButton("OK", null).show()
         }
+    }
+
+    @Deprecated("Simple activity results")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        val url = data?.getStringExtra("url")
+        if (resultCode == RESULT_OK && url != null) open(url) else rebuild()
     }
 
     /** Opens [url] in the browser and closes settings. */

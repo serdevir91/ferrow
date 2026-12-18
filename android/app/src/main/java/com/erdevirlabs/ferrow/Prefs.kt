@@ -22,7 +22,16 @@ enum class Action(val label: String, val icon: Int) {
     DESKTOP("Desktop site", R.drawable.ic_desktop),
     HISTORY("History", R.drawable.ic_history),
     DOWNLOADS("Downloads", R.drawable.ic_download),
-    SETTINGS("Settings", R.drawable.ic_settings);
+    SETTINGS("Settings", R.drawable.ic_settings),
+    PANEL("Panel", R.drawable.ic_panel),
+    INCOGNITO("New incognito tab", R.drawable.ic_incognito),
+    SHIELD("Ad blocker", R.drawable.ic_shield),
+    EXTENSIONS("Extensions", R.drawable.ic_extension),
+    BOOKMARKS("Bookmarks", R.drawable.ic_star),
+    NOTES("Notes", R.drawable.ic_note),
+    DARK_PAGES("Dark pages", R.drawable.ic_dark),
+    CLOSE_TAB("Close tab", R.drawable.ic_close),
+    SCROLL_TOP("Scroll to top", R.drawable.ic_up_top);
 
     companion object {
         fun parse(s: String, fallback: List<Action>): List<Action> {
@@ -45,8 +54,10 @@ enum class Engine(val label: String, val template: String) {
 }
 
 /** All user settings, stored in SharedPreferences "ferrow". */
-class Prefs(ctx: Context) {
-    val sp: SharedPreferences = ctx.getSharedPreferences("ferrow", Context.MODE_PRIVATE)
+class Prefs(ctx: Context, multiProcess: Boolean = false) {
+    // The incognito window runs in its own process; MODE_MULTI_PROCESS re-reads the file changed by the main one.
+    @Suppress("DEPRECATION")
+    val sp: SharedPreferences = ctx.getSharedPreferences("ferrow", if (multiProcess) Context.MODE_MULTI_PROCESS else Context.MODE_PRIVATE)
 
     var theme by str("theme", "dark")            // system | light | dark | black
     var accent by str("accent", "orange")
@@ -67,6 +78,8 @@ class Prefs(ctx: Context) {
     var restoreTabs by bool("restoreTabs", true)
     var newTabNext by bool("newTabNext", true)
     var suggestions by bool("suggestions", true)
+    var remoteSuggestions by bool("remoteSuggestions", true)
+    var incognitoScreenshots by bool("incognitoScreenshots", false)
     var autoUpdate by bool("autoUpdate", true)
     var lastUpdateCheck by long("lastUpdateCheck", 0L)
     var laterUpdate by str("laterUpdate", "")
@@ -104,7 +117,7 @@ class Prefs(ctx: Context) {
 
     companion object {
         val DEFAULT_ROW = listOf(Action.BACK, Action.ADDRESS, Action.TABS, Action.MENU)
-        val DEFAULT_BAR = listOf(Action.BACK, Action.FORWARD, Action.HOME, Action.TABS, Action.MENU)
+        val DEFAULT_BAR = listOf(Action.BACK, Action.FORWARD, Action.PANEL, Action.TABS, Action.MENU)
 
         /** Key that changes whenever the browser chrome must be rebuilt. */
         fun layoutKey(p: Prefs) = listOf(p.theme, p.accent, p.addressTop, p.tabStrip, p.bottomBar, p.rowButtonsRaw, p.barButtonsRaw).joinToString("|")

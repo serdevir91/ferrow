@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Ad blocker</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#ff7a1a;--soft:#ff7a1a22;--line:#e3ded6;--track:#ece7df}
+@media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34;--track:#262a30}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px "Segoe UI",system-ui,sans-serif;padding:40px 16px}
+main{max-width:720px;margin:0 auto}
+.hero{display:flex;align-items:center;gap:22px;background:linear-gradient(135deg,#ff7a1a,#ff4d6d);color:#fff;border-radius:20px;padding:26px 28px;margin-bottom:16px}
+.hero .shield{width:64px;height:64px;border-radius:18px;background:#ffffff2e;display:grid;place-items:center;flex:none}
+.hero .num{font-size:44px;font-weight:700;line-height:1}
+.hero .sub{opacity:.9;margin-top:4px}
+.hero .grow{flex:1}
+.switch{appearance:none;width:52px;height:30px;border-radius:15px;background:#ffffff55;position:relative;cursor:pointer;flex:none;transition:background .2s}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:left .2s}
+.switch:checked{background:#1d2024}.switch:checked::after{left:25px}
+.off .hero{background:linear-gradient(135deg,#6b7079,#3c4047)}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px}
+.tile b{display:block;font-size:26px}
+.tile span{color:var(--muted);font-size:13px}
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px 20px;margin-bottom:16px}
+h2{font-size:15px;margin:0 0 14px;display:flex;justify-content:space-between;align-items:baseline}
+h2 small{font-weight:400;color:var(--muted);font-size:13px}
+.chart{display:flex;align-items:flex-end;gap:10px;height:150px;padding-top:8px}
+.bar{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}
+.bar i{display:block;width:100%;max-width:46px;border-radius:8px 8px 4px 4px;background:var(--soft);min-height:4px;position:relative}
+.bar.today i{background:var(--accent)}
+.bar i em{position:absolute;top:-20px;left:50%;transform:translateX(-50%);font-style:normal;font-size:12px;color:var(--muted);white-space:nowrap}
+.bar span{font-size:12px;color:var(--muted)}
+.meter{margin-bottom:12px}
+.meter div{display:flex;justify-content:space-between;font-size:14px;margin-bottom:5px}
+.meter div span{color:var(--muted)}
+.meter p{height:8px;border-radius:4px;background:var(--track);margin:0;overflow:hidden}
+.meter p i{display:block;height:100%;border-radius:4px;background:var(--accent)}
+ol{margin:0;padding:0;list-style:none}
+ol li{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
+ol li:first-child{border-top:0}
+ol li .rank{width:24px;height:24px;border-radius:8px;background:var(--soft);color:var(--accent);display:grid;place-items:center;font-size:12px;font-weight:700;flex:none}
+ol li .host{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ol li .n{color:var(--muted);font-variant-numeric:tabular-nums}
+.saved{display:flex;gap:14px;align-items:center}
+.saved .ic{width:42px;height:42px;border-radius:12px;background:var(--soft);display:grid;place-items:center;flex:none;color:var(--accent);font-size:20px}
+.saved p{margin:0;color:var(--muted)}.saved b{color:var(--fg)}
+button{font:inherit;border:0;border-radius:10px;padding:9px 16px;background:var(--accent);color:#111;font-weight:600;cursor:pointer;margin:4px 8px 0 0}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--fg)}
+#status{color:var(--muted);margin-top:10px;min-height:1.2em;font-size:14px}
+.empty{color:var(--muted);font-size:14px}
+@media (max-width:560px){.tiles{grid-template-columns:1fr 1fr}.hero{flex-wrap:wrap}}
+</style></head>
+<body><main>
+<div class="hero">
+  <div class="shield"><svg width="34" height="34" viewBox="0 0 24 24" fill="#fff"><path d="M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z"/></svg></div>
+  <div class="grow"><div class="num" id="total">0</div><div class="sub" id="sub">ads and trackers blocked</div></div>
+  <input type="checkbox" class="switch" id="toggle" title="Ad and tracker blocking" onchange="send('adblock')">
+</div>
+<div class="tiles">
+  <div class="tile"><b id="today">0</b><span>Today</span></div>
+  <div class="tile"><b id="week">0</b><span>Last 7 days</span></div>
+  <div class="tile"><b id="data">0 B</b><span>Data saved (estimate)</span></div>
+</div>
+<section><h2>Last 7 days <small id="avg"></small></h2><div class="chart" id="chart"></div></section>
+<section><h2>What was blocked</h2><div id="kinds"></div></section>
+<section><h2>Most blocked sources <small>all time</small></h2><ol id="top"></ol></section>
+<section>
+  <div class="saved"><div class="ic">⏱</div><p id="time"></p></div>
+</section>
+<section>
+  <h2>Filter lists <small id="lists"></small></h2>
+  <p class="empty" style="margin:0 0 8px">uBlock Origin filters and EasyList, refreshed every 4 days. Incognito tabs are blocked too but never counted here.</p>
+  <button onclick="send('updateLists')">Update filter lists now</button>
+  <button class="ghost" onclick="send('openExtensions')">Extensions</button>
+  <button class="ghost" onclick="if(confirm('Reset all statistics?'))send('statsReset')">Reset statistics</button>
+  <div id="status"></div>
+</section>
+</main>
+<script>
+function send(t) { window.ipc.postMessage(JSON.stringify({t})); }
+const $ = id => document.getElementById(id);
+const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : n.toLocaleString('en-US');
+const bytes = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : b >= 1e3 ? Math.round(b / 1e3) + ' kB' : b + ' B';
+const dur = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min` : `${s} s`;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+window.F = {
+  state(s) {
+    const st = s.stats;
+    document.body.classList.toggle('off', !s.adblock);
+    $('toggle').checked = s.adblock;
+    $('total').textContent = fmt(st.total);
+    $('sub').textContent = s.adblock ? 'ads and trackers blocked so far' : 'blocking is off — pages load ads and trackers';
+    $('today').textContent = fmt(st.today);
+    $('week').textContent = fmt(st.week);
+    $('data').textContent = bytes(st.bytesSaved);
+    const max = Math.max(1, ...st.last7);
+    const days = st.last7.map((_, i) => { const d = new Date(); d.setDate(d.getDate() - (6 - i)); return i === 6 ? 'Today' : d.toLocaleDateString('en-US', {weekday: 'short'}); });
+    $('chart').innerHTML = st.last7.map((n, i) =>
+      `<div class="bar${i === 6 ? ' today' : ''}"><i style="height:${Math.max(3, n / max * 100)}%"><em>${n ? fmt(n) : ''}</em></i><span>${days[i]}</span></div>`).join('');
+    $('avg').textContent = `${fmt(Math.round(st.week / 7))} a day on average`;
+    const kmax = Math.max(1, ...st.kinds.map(k => k[1]));
+    const ksum = st.kinds.reduce((a, k) => a + k[1], 0) || 1;
+    $('kinds').innerHTML = st.kinds.slice().sort((a, b) => b[1] - a[1]).map(([k, n]) =>
+      `<div class="meter"><div><b>${k}</b><span>${fmt(n)} · ${Math.round(n / ksum * 100)}%</span></div><p><i style="width:${n / kmax * 100}%"></i></p></div>`).join('');
+    $('top').innerHTML = st.top.length ? st.top.map(([h, n], i) =>
+      `<li><span class="rank">${i + 1}</span><span class="host">${esc(h)}</span><span class="n">${fmt(n)}</span></li>`).join('')
+      : '<li class="empty">Nothing blocked yet. Browse a little and come back.</li>';
+    $('time').innerHTML = st.total
+      ? `Blocking saved about <b>${bytes(st.bytesSaved)}</b> of downloads` + (st.secondsSaved >= 60 ? ` and <b>${dur(st.secondsSaved)}</b> of loading time` : '') + '. Estimates from average request sizes.'
+      : 'Data and time saved will show here.';
+    $('lists').textContent = s.lists;
+    if (s.status) $('status').textContent = s.status;
+  }
+};
+send('statsReady');
+</script>
+</body></html>

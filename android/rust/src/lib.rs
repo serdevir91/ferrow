@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use ferrow_core::blocker::{guess_type, Blocker};
 use jni::objects::{JClass, JObjectArray, JString};
-use jni::sys::{jboolean, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jstring, JNI_TRUE};
 use jni::JNIEnv;
 
 static BLOCKER: RwLock<Option<Arc<Blocker>>> = RwLock::new(None);
@@ -25,23 +25,28 @@ fn out(env: &mut JNIEnv, s: &str) -> jstring {
     env.new_string(s).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
-/// Builds a new engine from whole filter-list texts and swaps it in. Returns "rules=<n> ms=<t>".
+/// Builds a new engine from filter-list files and swaps it in. Returns "rules=<n> ms=<t>".
+/// Files are read here so the lists never pass through the Java heap.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_initBlocker(
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_initBlockerFiles(
     mut env: JNIEnv,
     _: JClass,
-    lists: JObjectArray,
+    paths: JObjectArray,
 ) -> jstring {
     let start = Instant::now();
-    let n = env.get_array_length(&lists).unwrap_or(0);
+    let n = env.get_array_length(&paths).unwrap_or(0);
     let mut texts = Vec::with_capacity(n as usize);
     for i in 0..n {
-        if let Ok(obj) = env.get_object_array_element(&lists, i) {
+        if let Ok(obj) = env.get_object_array_element(&paths, i) {
             let s = JString::from(obj);
-            texts.push(jstr(&mut env, &s));
+            let path = jstr(&mut env, &s);
+            if let Ok(bytes) = std::fs::read(&path) {
+                texts.push(String::from_utf8_lossy(&bytes).into_owned());
+            }
         }
     }
     let blocker = Blocker::new(texts.iter().map(String::as_str), None);
+    drop(texts);
     let rules = blocker.rule_count;
     if let Ok(mut g) = BLOCKER.write() {
         *g = Some(Arc::new(blocker));
@@ -50,21 +55,49 @@ pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_initBlocker(
     out(&mut env, &msg)
 }
 
+/// 0 = allow; otherwise the blocked request's kind: 1 script, 2 image, 3 frame, 4 XHR/fetch,
+/// 5 other (style, font, media), 6 page.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_shouldBlock(
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_check(
     mut env: JNIEnv,
     _: JClass,
     url: JString,
     source: JString,
     accept: JString,
     main_frame: jboolean,
-) -> jboolean {
-    let Some(b) = current() else { return JNI_FALSE };
+) -> jint {
+    let Some(b) = current() else { return 0 };
     let url = jstr(&mut env, &url);
     let source = jstr(&mut env, &source);
     let accept = jstr(&mut env, &accept);
     let kind = guess_type(&url, &accept, main_frame == JNI_TRUE);
-    if b.should_block(&url, &source, kind) { JNI_TRUE } else { JNI_FALSE }
+    if !b.should_block(&url, &source, kind) {
+        return 0;
+    }
+    match kind {
+        "script" => 1,
+        "image" => 2,
+        "sub_frame" => 3,
+        "xmlhttprequest" => 4,
+        "document" => 6,
+        _ => 5,
+    }
+}
+
+/// CSS hiding generic class/id rules for the names seen on a page (JSON string arrays).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_genericCss(
+    mut env: JNIEnv,
+    _: JClass,
+    url: JString,
+    classes: JString,
+    ids: JString,
+) -> jstring {
+    let url = jstr(&mut env, &url);
+    let classes = jstr(&mut env, &classes);
+    let ids = jstr(&mut env, &ids);
+    let css = current().map(|b| b.generic_css(&url, &classes, &ids)).unwrap_or_default();
+    out(&mut env, &css)
 }
 
 /// JavaScript that applies cosmetic filters for a page; empty when nothing applies.

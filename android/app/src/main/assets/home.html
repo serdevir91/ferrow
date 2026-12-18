@@ -17,9 +17,15 @@ a{text-decoration:none;color:var(--fg);display:flex;flex-direction:column;align-
 a b{width:56px;height:56px;border-radius:18px;display:grid;place-items:center;font-size:22px;color:#fff;font-weight:700}
 a i{font-style:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 footer{margin-top:auto;padding-top:40px;color:var(--muted);font-size:12px}
+.inc{display:none;max-width:560px;width:100%;margin:0 0 22px;padding:16px 18px;border-radius:18px;background:#2a2340;color:#ede9f6;font-size:14px;line-height:1.5}
+.inc b{display:block;font-size:17px;margin-bottom:4px}
+body.incognito{--bg:#15111d;--card:#241e33;--fg:#ede9f6;--muted:#9c94ae;--line:#3a3150}
+body.incognito .inc{display:block}
 </style></head>
 <body>
 <h1>ferr<span>o</span>w</h1>
+<div class="inc"><b>You are incognito</b>Ferrow does not save your history, cookies or site data from these tabs. They are deleted when you close all incognito tabs. Downloads and bookmarks are kept.</div>
+<script>if(location.search.indexOf('incognito')>=0){document.body.classList.add('incognito');document.title='Incognito tab';document.querySelector('input').placeholder='Search privately'}</script>
 <form action="https://www.google.com/search" method="get"><input name="q" placeholder="Search the web" autocomplete="off"></form>
 <div class="grid">
 <a href="https://www.google.com"><b style="background:#4285f4">G</b><i>Google</i></a>
@@ -31,5 +37,5 @@ footer{margin-top:auto;padding-top:40px;color:var(--muted);font-size:12px}
 <a href="https://maps.google.com"><b style="background:#34a853">M</b><i>Maps</i></a>
 <a href="https://translate.google.com"><b style="background:#8e44ad">文</b><i>Translate</i></a>
 </div>
-<footer>Ferrow beta · ads and trackers blocked</footer>
+<footer>Ferrow · free, no ads, ads and trackers blocked</footer>
 </body></html>
