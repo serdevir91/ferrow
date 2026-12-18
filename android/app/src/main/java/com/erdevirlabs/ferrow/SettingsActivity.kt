@@ -1,0 +1,269 @@
+package com.erdevirlabs.ferrow
+
+import android.app.Activity
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.widget.BaseAdapter
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+
+/** Settings: layout (address bar position, tab strip, button order), browsing, privacy, about. */
+class SettingsActivity : Activity() {
+    private lateinit var p: Prefs
+    private lateinit var ui: Ui
+    private lateinit var list: LinearLayout
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        p = Prefs(this)
+        val pal = Ui.applyTheme(this, p)
+        super.onCreate(savedInstanceState)
+        ui = Ui(this, pal)
+        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, ui.dp(24)) }
+        val top = ui.row(ui.icon(R.drawable.ic_back, desc = "Back") { finish() }, ui.text("Settings", 19f, pal.fg, bold = true)).apply {
+            setBackgroundColor(pal.bar)
+            setPadding(ui.dp(4), 0, 0, 0)
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pal.bg)
+            addView(top, LinearLayout.LayoutParams(-1, ui.dp(56)))
+            addView(ScrollView(this@SettingsActivity).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        setContentView(root)
+        ui.systemBars(root)
+        build()
+    }
+
+    private fun rebuild() { list.removeAllViews(); build() }
+
+    private fun build() {
+        section("Appearance")
+        choice("Theme", listOf("system" to "Follow system", "light" to "Light", "dark" to "Dark", "black" to "Black (AMOLED)"),
+            { p.theme }) { p.theme = it; recreate() }
+        choice("Accent color", Palette.ACCENTS.keys.map { it to it.replaceFirstChar(Char::uppercase) }, { p.accent }) { p.accent = it; recreate() }
+
+        section("Layout")
+        choice("Address bar position", listOf("top" to "Top", "bottom" to "Bottom (one-handed)"),
+            { if (p.addressTop) "top" else "bottom" }) { p.addressTop = it == "top"; rebuild() }
+        toggle("Tab strip", "Desktop-style tabs above the address bar", { p.tabStrip }) { p.tabStrip = it }
+        toggle("Bottom toolbar", "Extra button bar at the bottom of the screen", { p.bottomBar }) { p.bottomBar = it }
+        action("Address bar buttons", p.rowButtons.joinToString(" · ") { it.label } + if (p.bottomBar) "\nButtons also in the bottom toolbar are hidden here" else "") { editButtons(true) }
+        action("Bottom toolbar buttons", p.barButtons.joinToString(" · ") { it.label }) { editButtons(false) }
+        toggle("Swipe toolbar to switch tabs", "Swipe left or right on the toolbar; swipe toward the page opens the tab manager", { p.swipeTabs }) { p.swipeTabs = it }
+
+        section("Tabs")
+        toggle("Open new tabs next to the current tab", null, { p.newTabNext }) { p.newTabNext = it }
+        toggle("Restore tabs on start", null, { p.restoreTabs }) { p.restoreTabs = it }
+        choice("Awake tabs (memory)", listOf("2" to "2 (least memory)", "3" to "3 (default)", "4" to "4", "6" to "6 (more memory)"),
+            { p.maxLive.toString() }) { p.maxLive = it.toInt() }
+
+        section("Browsing")
+        choice("Search engine", Engine.entries.map { it.name to it.label }, { p.engineRaw }) { p.engineRaw = it }
+        toggle("Search suggestions from history and bookmarks", null, { p.suggestions }) { p.suggestions = it }
+        action("Home page", p.homeUrl.ifBlank { "Ferrow start page" }) { editHome() }
+        choice("Text size", listOf(80, 90, 100, 110, 125, 150).map { "$it" to "$it %" }, { p.textZoom.toString() }) { p.textZoom = it.toInt() }
+        toggle("Darken websites", "Dark version of sites that have none (dark themes only)", { p.darkenPages }) { p.darkenPages = it }
+        toggle("Desktop site by default", null, { p.desktopDefault }) { p.desktopDefault = it }
+
+        section("Privacy and ad blocking")
+        toggle("Block ads and trackers", "uBlock Origin and EasyList filter lists", { p.adblock }) { p.adblock = it }
+        action("Sites with ad blocking off", p.allowSites.size.let { if (it == 0) "None" else "$it sites" }) { editAllowSites() }
+        action("Update filter lists", Filters.info.ifBlank { "Loading…" }) {
+            toast("Updating filter lists…")
+            Filters.updateNow(applicationContext) { ok -> runOnUiThread { toast(if (ok) "Filter lists updated" else "No update (offline?)"); rebuild() } }
+        }
+        toggle("Block third-party cookies", null, { p.blockThirdPartyCookies }) { p.blockThirdPartyCookies = it }
+        action("Clear browsing data", "History, cookies, cache") { clearData() }
+
+        section("About")
+        action("Ferrow ${BuildConfig.VERSION_NAME}", "Check for updates") {
+            Updates.check(BuildConfig.VERSION_NAME) { tag ->
+                runOnUiThread {
+                    if (tag == null) toast("Ferrow is up to date")
+                    else ui.dialog().setTitle("Update available").setMessage("Ferrow $tag is available.")
+                        .setPositiveButton("Download") { _, _ -> open("${Updates.RELEASES_URL}/tag/$tag") }
+                        .setNegativeButton("Later", null).show()
+                }
+            }
+        }
+        action("Project page", "github.com/serdevir91/ferrow") { open("https://github.com/serdevir91/ferrow") }
+        action("Open-source licenses", null) {
+            ui.dialog().setTitle("Licenses").setMessage(LICENSES).setPositiveButton("OK", null).show()
+        }
+    }
+
+    /** Opens [url] in the browser and closes settings. */
+    private fun open(url: String) {
+        setResult(RESULT_OK, Intent().putExtra("url", url))
+        finish()
+    }
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+    // ------------------------------------------------------------ rows
+
+    private fun section(title: String) {
+        list.addView(ui.text(title, 13f, ui.pal.accent, bold = true).apply {
+            setPadding(ui.dp(20), ui.dp(22), ui.dp(20), ui.dp(6))
+        })
+    }
+
+    private fun item(title: String, subtitle: String?, end: View? = null, onClick: () -> Unit): LinearLayout {
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(ui.text(title, 16f))
+            if (!subtitle.isNullOrBlank()) addView(ui.text(subtitle, 13f, ui.pal.dim).apply { setPadding(0, ui.dp(2), 0, 0) })
+        }
+        return ui.row().apply {
+            setPadding(ui.dp(20), ui.dp(12), ui.dp(16), ui.dp(12))
+            minimumHeight = ui.dp(56)
+            background = ui.ripple(null, 0)
+            addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            if (end != null) addView(end)
+            setOnClickListener { onClick() }
+            list.addView(this)
+        }
+    }
+
+    private fun toggle(title: String, subtitle: String?, get: () -> Boolean, set: (Boolean) -> Unit) {
+        val sw = Switch(this).apply {
+            isChecked = get()
+            isClickable = false
+            thumbTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(ui.pal.accent, ui.pal.dim))
+            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf((ui.pal.accent and 0x00FFFFFF) or 0x66000000, ui.pal.stroke))
+        }
+        item(title, subtitle, sw) { sw.isChecked = !sw.isChecked; set(sw.isChecked) }
+    }
+
+    private fun choice(title: String, options: List<Pair<String, String>>, get: () -> String, set: (String) -> Unit) {
+        val current = options.firstOrNull { it.first == get() }?.second ?: get()
+        item(title, current) {
+            val idx = options.indexOfFirst { it.first == get() }
+            ui.dialog().setTitle(title).setSingleChoiceItems(options.map { it.second }.toTypedArray(), idx) { d, which ->
+                d.dismiss()
+                set(options[which].first)
+                if (!isFinishing) rebuild()
+            }.setNegativeButton("Cancel", null).show()
+        }
+    }
+
+    private fun action(title: String, subtitle: String?, onClick: () -> Unit) { item(title, subtitle, null, onClick) }
+
+    // ------------------------------------------------------------ editors
+
+    /** Order and visibility of toolbar buttons: checkbox to show, arrows to move. */
+    private fun editButtons(row: Boolean) {
+        val all = Action.entries.filter { row || it != Action.ADDRESS }
+        val shown = (if (row) p.rowButtons else p.barButtons).toMutableList()
+        val order = (shown + all.filter { it !in shown }).toMutableList()
+        val lv = ListView(this)
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = order.size
+            override fun getItem(i: Int) = order[i]
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, convert: View?, parent: android.view.ViewGroup?): View {
+                val a = order[i]
+                val cb = CheckBox(this@SettingsActivity).apply {
+                    isChecked = a in shown
+                    isEnabled = a != Action.ADDRESS
+                    buttonTintList = ColorStateList.valueOf(ui.pal.accent)
+                    setOnCheckedChangeListener { _, on -> if (on) shown.add(a) else shown.remove(a) }
+                }
+                val ic = ui.icon(a.icon, 36, 8, ui.pal.fg)
+                val label = ui.text(a.label, 15f)
+                fun move(d: Int) {
+                    val j = i + d
+                    if (j !in order.indices) return
+                    order[i] = order[j]; order[j] = a
+                    notifyDataSetChanged()
+                }
+                return ui.row(cb, ic).apply {
+                    setPadding(ui.dp(8), 0, ui.dp(4), 0)
+                    addView(label, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(ui.icon(R.drawable.ic_up, 40, 8, ui.pal.dim, "Move up") { move(-1) })
+                    addView(ui.icon(R.drawable.ic_down, 40, 8, ui.pal.dim, "Move down") { move(1) })
+                }
+            }
+        }
+        lv.adapter = adapter
+        ui.dialog().setTitle(if (row) "Address bar buttons" else "Bottom toolbar buttons").setView(lv)
+            .setPositiveButton("Save") { _, _ ->
+                val result = order.filter { it in shown }
+                if (row) p.rowButtons = result else p.barButtons = result
+                rebuild()
+            }
+            .setNeutralButton("Reset") { _, _ ->
+                if (row) p.rowButtons = Prefs.DEFAULT_ROW else p.barButtons = Prefs.DEFAULT_BAR
+                rebuild()
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun editHome() {
+        val input = EditText(this).apply {
+            setText(p.homeUrl)
+            hint = "Empty = Ferrow start page"
+            setSingleLine()
+        }
+        val box = LinearLayout(this).apply { setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0); addView(input, LinearLayout.LayoutParams(-1, -2)) }
+        ui.dialog().setTitle("Home page").setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val t = input.text.toString().trim()
+                p.homeUrl = when { t.isEmpty() -> ""; t.contains("://") -> t; else -> "https://$t" }
+                rebuild()
+            }
+            .setNeutralButton("Start page") { _, _ -> p.homeUrl = ""; rebuild() }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun editAllowSites() {
+        val sites = p.allowSites.sorted()
+        if (sites.isEmpty()) {
+            ui.dialog().setTitle("Sites with ad blocking off")
+                .setMessage("None. Turn blocking off for a site from the shield in the address bar or the menu.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val checked = BooleanArray(sites.size)
+        ui.dialog().setTitle("Turn blocking back on for").setMultiChoiceItems(sites.toTypedArray(), checked) { _, i, on -> checked[i] = on }
+            .setPositiveButton("Turn on") { _, _ ->
+                p.allowSites = sites.filterIndexed { i, _ -> !checked[i] }.toSet()
+                rebuild()
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun clearData() {
+        val items = arrayOf("Browsing history", "Cookies and site data", "Cached images and files")
+        val checked = booleanArrayOf(true, false, true)
+        ui.dialog().setTitle("Clear browsing data").setMultiChoiceItems(items, checked) { _, i, on -> checked[i] = on }
+            .setPositiveButton("Clear") { _, _ ->
+                if (checked[0]) Store.io.execute { Store.get(this).clearHistory() }
+                if (checked[1]) { CookieManager.getInstance().removeAllCookies(null); WebStorage.getInstance().deleteAllData() }
+                if (checked[2]) WebView(this).apply { clearCache(true); destroy() }
+                toast("Cleared")
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    companion object {
+        private const val LICENSES = "Ferrow is MIT licensed.\n\n" +
+            "adblock-rust (Brave Software) - MPL-2.0\n" +
+            "EasyList, EasyPrivacy (The EasyList authors) - GPLv3 / CC BY-SA 3.0\n" +
+            "uBlock Origin filter lists, uAssets (Raymond Hill and contributors) - GPLv3, downloaded at runtime\n" +
+            "jni-rs - MIT / Apache-2.0\n" +
+            "Material icons (Google) - Apache-2.0\n\n" +
+            "Pages are shown by Android System WebView (Chromium)."
+    }
+}

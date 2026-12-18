@@ -15,6 +15,7 @@ uBlock Origin filter lists, uAssets (Raymond Hill and contributors) - GPLv3
 wry and tao (Tauri Programme) - MIT / Apache-2.0
 webview2-com (Bill Avery) and windows-rs (Microsoft) - MIT / Apache-2.0
 jni (jni-rs contributors) - MIT / Apache-2.0
+Material Design icons (Google) - Apache-2.0, used in the Android app
 
 Microsoft Edge WebView2 Loader (WebView2Loader.dll) - Microsoft, redistributed under the
   WebView2 SDK license: https://www.nuget.org/packages/Microsoft.Web.WebView2/

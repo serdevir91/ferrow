@@ -1,0 +1,108 @@
+package com.erdevirlabs.ferrow
+
+import android.content.Context
+import android.content.SharedPreferences
+import java.net.URLEncoder
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
+
+/** Toolbar actions. Users choose which ones appear in the address row and the bottom bar, and in which order. */
+enum class Action(val label: String, val icon: Int) {
+    ADDRESS("Address bar", R.drawable.ic_search),
+    BACK("Back", R.drawable.ic_back),
+    FORWARD("Forward", R.drawable.ic_forward),
+    RELOAD("Reload", R.drawable.ic_reload),
+    HOME("Home", R.drawable.ic_home),
+    TABS("Tabs", R.drawable.ic_tabs),
+    NEW_TAB("New tab", R.drawable.ic_add),
+    MENU("Menu", R.drawable.ic_more),
+    BOOKMARK("Bookmark", R.drawable.ic_star_border),
+    SHARE("Share", R.drawable.ic_share),
+    FIND("Find in page", R.drawable.ic_find),
+    DESKTOP("Desktop site", R.drawable.ic_desktop),
+    HISTORY("History", R.drawable.ic_history),
+    DOWNLOADS("Downloads", R.drawable.ic_download),
+    SETTINGS("Settings", R.drawable.ic_settings);
+
+    companion object {
+        fun parse(s: String, fallback: List<Action>): List<Action> {
+            val list = s.split(',').mapNotNull { n -> entries.firstOrNull { it.name == n.trim() } }.distinct()
+            return list.ifEmpty { fallback }
+        }
+    }
+}
+
+enum class Engine(val label: String, val template: String) {
+    GOOGLE("Google", "https://www.google.com/search?q=%s"),
+    DUCKDUCKGO("DuckDuckGo", "https://duckduckgo.com/?q=%s"),
+    BING("Bing", "https://www.bing.com/search?q=%s"),
+    BRAVE("Brave Search", "https://search.brave.com/search?q=%s"),
+    STARTPAGE("Startpage", "https://www.startpage.com/do/search?query=%s"),
+    ECOSIA("Ecosia", "https://www.ecosia.org/search?q=%s"),
+    YANDEX("Yandex", "https://yandex.com/search/?text=%s");
+
+    fun url(q: String): String = template.replace("%s", URLEncoder.encode(q, "UTF-8"))
+}
+
+/** All user settings, stored in SharedPreferences "ferrow". */
+class Prefs(ctx: Context) {
+    val sp: SharedPreferences = ctx.getSharedPreferences("ferrow", Context.MODE_PRIVATE)
+
+    var theme by str("theme", "dark")            // system | light | dark | black
+    var accent by str("accent", "orange")
+    var addressTop by bool("addressTop", false)
+    var tabStrip by bool("tabStrip", true)
+    var bottomBar by bool("bottomBar", false)
+    var rowButtonsRaw by str("rowButtons", DEFAULT_ROW.joinToString(",") { it.name })
+    var barButtonsRaw by str("barButtons", DEFAULT_BAR.joinToString(",") { it.name })
+    var swipeTabs by bool("swipeTabs", true)
+    var engineRaw by str("engine", Engine.GOOGLE.name)
+    var homeUrl by str("homeUrl", "")
+    var textZoom by int("textZoom", 100)
+    var darkenPages by bool("darkenPages", false)
+    var desktopDefault by bool("desktopDefault", false)
+    var adblock by bool("adblock", true)
+    var blockThirdPartyCookies by bool("block3pCookies", true)
+    var maxLive by int("maxLive", 3)
+    var restoreTabs by bool("restoreTabs", true)
+    var newTabNext by bool("newTabNext", true)
+    var suggestions by bool("suggestions", true)
+
+    var rowButtons: List<Action>
+        get() = Action.parse(rowButtonsRaw, DEFAULT_ROW).let { if (Action.ADDRESS in it) it else listOf(Action.ADDRESS) + it }
+        set(v) { rowButtonsRaw = v.joinToString(",") { it.name } }
+    var barButtons: List<Action>
+        get() = Action.parse(barButtonsRaw, DEFAULT_BAR).filter { it != Action.ADDRESS }
+        set(v) { barButtonsRaw = v.joinToString(",") { it.name } }
+    val engine: Engine get() = Engine.entries.firstOrNull { it.name == engineRaw } ?: Engine.GOOGLE
+
+    /** Hosts where ad blocking is off (without "www."). */
+    var allowSites: Set<String>
+        get() = sp.getStringSet("allowSites", emptySet())!!.toSet()
+        set(v) { sp.edit().putStringSet("allowSites", v).apply() }
+
+    private fun str(key: String, def: String) = object : ReadWriteProperty<Any?, String> {
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = sp.getString(key, def) ?: def
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: String) = sp.edit().putString(key, value).apply()
+    }
+    private fun bool(key: String, def: Boolean) = object : ReadWriteProperty<Any?, Boolean> {
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = sp.getBoolean(key, def)
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Boolean) = sp.edit().putBoolean(key, value).apply()
+    }
+    private fun int(key: String, def: Int) = object : ReadWriteProperty<Any?, Int> {
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = sp.getInt(key, def)
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Int) = sp.edit().putInt(key, value).apply()
+    }
+
+    companion object {
+        val DEFAULT_ROW = listOf(Action.BACK, Action.ADDRESS, Action.TABS, Action.MENU)
+        val DEFAULT_BAR = listOf(Action.BACK, Action.FORWARD, Action.HOME, Action.TABS, Action.MENU)
+
+        /** Key that changes whenever the browser chrome must be rebuilt. */
+        fun layoutKey(p: Prefs) = listOf(p.theme, p.accent, p.addressTop, p.tabStrip, p.bottomBar, p.rowButtonsRaw, p.barButtonsRaw).joinToString("|")
+
+        fun host(url: String): String = try {
+            (android.net.Uri.parse(url).host ?: "").removePrefix("www.")
+        } catch (e: Exception) { "" }
+    }
+}

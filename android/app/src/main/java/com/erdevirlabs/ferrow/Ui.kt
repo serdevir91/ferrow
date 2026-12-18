@@ -1,0 +1,146 @@
+package com.erdevirlabs.ferrow
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.os.Build
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/** Colors of the browser chrome for the chosen theme and accent. */
+data class Palette(
+    val bar: Int, val pill: Int, val fg: Int, val dim: Int, val bg: Int, val card: Int,
+    val stroke: Int, val accent: Int, val light: Boolean,
+) {
+    companion object {
+        val ACCENTS = linkedMapOf(
+            "orange" to 0xFFFF7A1A.toInt(), "blue" to 0xFF3D8BFF.toInt(), "green" to 0xFF2DBE6C.toInt(),
+            "purple" to 0xFF9B6BFF.toInt(), "red" to 0xFFFF4D5E.toInt(), "teal" to 0xFF14B8A6.toInt(),
+        )
+
+        fun of(ctx: Context, p: Prefs): Palette {
+            val accent = ACCENTS[p.accent] ?: ACCENTS.getValue("orange")
+            val theme = if (p.theme == "system") {
+                val night = ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+                if (night) "dark" else "light"
+            } else p.theme
+            return when (theme) {
+                "light" -> Palette(0xFFF3F4F6.toInt(), 0xFFE4E6EA.toInt(), 0xFF1B1D21.toInt(), 0xFF6B7078.toInt(),
+                    0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xFFD5D8DD.toInt(), accent, true)
+                "black" -> Palette(0xFF000000.toInt(), 0xFF1A1A1A.toInt(), 0xFFEDEDED.toInt(), 0xFF8A8A8A.toInt(),
+                    0xFF000000.toInt(), 0xFF121212.toInt(), 0xFF2A2A2A.toInt(), accent, false)
+                else -> Palette(0xFF15171A.toInt(), 0xFF262A30.toInt(), 0xFFECEEF1.toInt(), 0xFF8A9099.toInt(),
+                    0xFF0F1113.toInt(), 0xFF1E2126.toInt(), 0xFF30353C.toInt(), accent, false)
+            }
+        }
+    }
+}
+
+/** Small view helpers shared by the activities (no androidx). */
+class Ui(val ctx: Activity, val pal: Palette) {
+    fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), ctx.resources.displayMetrics).toInt()
+
+    fun round(color: Int, radius: Int, stroke: Int = 0, strokeColor: Int = 0) = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(radius).toFloat()
+        if (stroke > 0) setStroke(dp(stroke), strokeColor)
+    }
+
+    fun ripple(content: android.graphics.drawable.Drawable? = null, radius: Int = 20): RippleDrawable {
+        val mask = round(Color.WHITE, radius)
+        return RippleDrawable(ColorStateList.valueOf((pal.fg and 0x00FFFFFF) or 0x33000000), content, mask)
+    }
+
+    fun icon(res: Int, sizeDp: Int = 46, padDp: Int = 11, tint: Int = pal.fg, desc: String? = null, onClick: (() -> Unit)? = null) = ImageView(ctx).apply {
+        setImageResource(res)
+        contentDescription = desc
+        imageTintList = ColorStateList.valueOf(tint)
+        setPadding(dp(padDp), dp(padDp), dp(padDp), dp(padDp))
+        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        if (onClick != null) {
+            background = ripple(radius = sizeDp / 2)
+            isClickable = true
+            setOnClickListener { onClick() }
+        }
+    }
+
+    fun text(s: CharSequence, size: Float = 15f, color: Int = pal.fg, bold: Boolean = false) = TextView(ctx).apply {
+        text = s
+        textSize = size
+        setTextColor(color)
+        if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+    }
+
+    fun row(vararg views: View) = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        views.forEach { addView(it) }
+    }
+
+    fun dialog(): AlertDialog.Builder = AlertDialog.Builder(ctx,
+        if (pal.light) android.R.style.Theme_DeviceDefault_Light_Dialog_Alert else android.R.style.Theme_DeviceDefault_Dialog_Alert)
+
+    /** Colors the system bars and pads [root] for them (edge to edge on Android 15+). */
+    fun systemBars(root: View, statusColor: Int = pal.bar, navColor: Int = pal.bar) {
+        @Suppress("DEPRECATION") ctx.window.statusBarColor = statusColor
+        @Suppress("DEPRECATION") ctx.window.navigationBarColor = navColor
+        if (Build.VERSION.SDK_INT >= 30) {
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            ctx.window.insetsController?.setSystemBarsAppearance(if (pal.light) mask else 0, mask)
+        } else {
+            @Suppress("DEPRECATION")
+            ctx.window.decorView.systemUiVisibility = if (pal.light)
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0
+        }
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                v.setPadding(b.left, b.top, b.right, b.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            }
+            insets
+        }
+    }
+
+    companion object {
+        /** Light themes need a light framework theme so dialogs, menus and the page color scheme match. */
+        fun applyTheme(a: Activity, p: Prefs): Palette {
+            val pal = Palette.of(a, p)
+            a.setTheme(if (pal.light) android.R.style.Theme_DeviceDefault_Light_NoActionBar else android.R.style.Theme_DeviceDefault_NoActionBar)
+            return pal
+        }
+    }
+}
+
+/** ImageView that scales its picture to the view width and shows the top part (tab thumbnails). */
+class TopCropImageView(ctx: Context) : ImageView(ctx) {
+    init { scaleType = ScaleType.MATRIX }
+
+    override fun setFrame(l: Int, t: Int, r: Int, b: Int): Boolean {
+        val d = drawable
+        if (d != null && d.intrinsicWidth > 0) {
+            val s = (r - l).toFloat() / d.intrinsicWidth
+            imageMatrix = Matrix().apply { setScale(s, s) }
+        }
+        return super.setFrame(l, t, r, b)
+    }
+
+    fun show(b: Bitmap?) {
+        setImageBitmap(b)
+        requestLayout()
+    }
+}

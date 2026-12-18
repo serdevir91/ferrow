@@ -1,6 +1,6 @@
 [package]
 name = "ferrow-desktop"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 license = "MIT"
 description = "Ferrow browser for Windows: WebView2 (Chromium) shell with a Rust core"

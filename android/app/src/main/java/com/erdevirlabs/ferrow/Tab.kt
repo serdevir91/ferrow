@@ -1,0 +1,40 @@
+package com.erdevirlabs.ferrow
+
+import android.graphics.Bitmap
+import android.os.Bundle
+import android.webkit.WebView
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * One browser tab. [view] is null while the tab sleeps (hibernated): only [state] (navigation
+ * history) is kept, so form text and JS state are lost. [icon] survives sleep and restarts; page
+ * thumbnails live on disk (filesDir/tabs/<id>.jpg) and are in [thumb] only while the tab manager is open.
+ */
+class Tab(var url: String, val id: Long = nextId.incrementAndGet()) {
+    var title = ""
+    var view: WebView? = null
+    var state: Bundle? = null
+    var lastUsed = System.nanoTime()
+    var desktop = false
+    var loading = false
+    var opener = 0L  // id of the tab that opened this one; back on its first page returns there
+
+    var thumb: Bitmap? = null
+    var icon: Bitmap? = null
+    var iconDirty = false
+    val blocked = AtomicInteger()
+
+    fun label(home: String): String = when {
+        title.isNotBlank() -> title
+        url.startsWith(home) || url.isBlank() -> "New tab"
+        else -> Prefs.host(url).ifBlank { url }
+    }
+
+    companion object {
+        val nextId = AtomicLong(System.currentTimeMillis())
+    }
+}
+
+/** A closed tab that can be reopened (undo / recently closed). */
+class ClosedTab(val id: Long, val url: String, val title: String, val state: Bundle?, val index: Int, val icon: Bitmap?)

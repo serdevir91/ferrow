@@ -9,7 +9,7 @@ Ferrow uses the Chromium engine that is already on your device: Android System W
 Android and Microsoft Edge WebView2 on Windows. The browser shell, the tab manager and the
 ad blocker are Ferrow's own code; the blocking engine and list handling run in Rust.
 
-## Features in 0.0.1 beta
+## Features in 0.0.2 beta
 
 ### Both platforms
 - **Ad and tracker blocking** with uBlock Origin filter lists (uBO filters, privacy, badware,
@@ -23,8 +23,18 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 - Update check against GitHub releases.
 
 ### Android (8.0+)
-- Bottom bar made for one hand: back, address pill, tab counter, menu. Swipe the bar left or
-  right to change tabs.
+- **Tab strip** like a desktop browser: favicons and titles, close button on the active tab,
+  `+` for a new tab. Drag a tab to move it; long-press for close, duplicate, reload, copy link,
+  close others or close tabs to the right.
+- **Tab manager**: a grid of tab previews; swipe a card to close it (with undo), drag to sort,
+  recently closed tabs in its menu.
+- **Your own layout**: address bar at the top or at the bottom, tab strip on/off, optional
+  bottom toolbar, and you choose which buttons each bar shows and in which order. The Vivaldi
+  style is: address bar at the top + bottom toolbar on.
+- Themes (system, light, dark, pure black) with accent colours; darken websites.
+- Bookmarks and history with search; address suggestions from history; find in page.
+- Per-site ad-block switch, search engine choice, home page, text size, third-party cookies,
+  clear browsing data.
 - Low memory use: at most 3 live tabs, sleeping tabs are restored on demand, and the shared
   WebView renderer is recycled so memory from closed pages is given back.
   In an emulator test over 30 sites Ferrow averaged 480 MB in total (peak 831 MB) with
@@ -62,9 +72,9 @@ WebView2 is part of Windows 11 and up-to-date Windows 10.
 ## Roadmap
 - Video downloader (not in Play Store builds).
 - Cross-device history and tab sync, end-to-end encrypted.
-- Movable toolbar buttons and layouts; more themes.
-- uBO scriptlet filters (`##+js`), per-site blocking switch, custom lists.
-- Reader mode, tab groups, vertical tabs on desktop.
+- Drag-and-drop layout editor; more themes.
+- uBO scriptlet filters (`##+js`), custom lists.
+- Reader mode, tab groups and stacks, private tabs, download manager, vertical tabs on desktop.
 - Later: a Chromium build of our own for full control of the engine.
 
 ## Build

@@ -112,5 +112,47 @@ pub fn newer_release(current: &str) -> Option<String> {
         .ok()?;
     let v: serde_json::Value = serde_json::from_str(&body).ok()?;
     let tag = v.get(0)?.get("tag_name")?.as_str()?.to_string();
-    (tag.trim_start_matches('v') != current).then_some(tag)
+    is_newer(&tag, current).then_some(tag)
+}
+
+/// True when `tag` ("v1.2.3" or "v1.2.3-beta") is a later version than `current`.
+/// A final release beats its pre-releases.
+pub fn is_newer(tag: &str, current: &str) -> bool {
+    fn parse(v: &str) -> (Vec<u32>, &str) {
+        let s = v.trim().trim_start_matches('v');
+        let (core, pre) = s.split_once('-').unwrap_or((s, ""));
+        let mut n: Vec<u32> = core.split('.').map(|x| x.parse().unwrap_or(0)).collect();
+        n.resize(n.len().max(3), 0);
+        (n, pre)
+    }
+    let (a, ap) = parse(tag);
+    let (b, bp) = parse(current);
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x > y;
+        }
+    }
+    match (ap.is_empty(), bp.is_empty()) {
+        _ if ap == bp => false,
+        (true, _) => true,
+        (_, true) => false,
+        _ => ap > bp,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_newer;
+
+    #[test]
+    fn version_order() {
+        assert!(!is_newer("v0.0.1-beta", "0.0.1-beta"));
+        assert!(!is_newer("v0.0.1-beta", "0.0.2-beta"));
+        assert!(is_newer("v0.0.2-beta", "0.0.1-beta"));
+        assert!(is_newer("v0.0.1", "0.0.1-beta"));
+        assert!(!is_newer("v0.0.1-beta", "0.0.1"));
+        assert!(is_newer("v0.1.0-beta", "0.0.9"));
+        assert!(is_newer("v0.0.1-rc", "0.0.1-beta"));
+    }
 }
