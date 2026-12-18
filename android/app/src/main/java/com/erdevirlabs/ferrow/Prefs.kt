@@ -80,6 +80,14 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
     var edgeForward by bool("edgeForward", true)
     var gestureTipShown by bool("gestureTipShown", false)
     var newTabNext by bool("newTabNext", true)
+    /** Password manager: offer to save logins, show the fill bar on login fields. */
+    var savePasswords by bool("savePasswords", true)
+    /** Hosts where Ferrow never offers to save a password. */
+    var neverSaveSites: Set<String>
+        get() = sp.getStringSet("neverSaveSites", emptySet())!!.toSet()
+        set(v) { sp.edit().putStringSet("neverSaveSites", v).apply() }
+    /** Download manager: parallel connections per file (1..8) when the server supports ranges. */
+    var dlConnections by int("dlConnections", 4)
     var suggestions by bool("suggestions", true)
     var remoteSuggestions by bool("remoteSuggestions", true)
     var incognitoScreenshots by bool("incognitoScreenshots", false)
