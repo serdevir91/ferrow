@@ -1,0 +1,969 @@
+package com.erdevirlabs.ferrow
+
+import android.Manifest
+import android.app.Activity
+import android.app.Application
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.util.Base64
+import android.util.Log
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
+import android.webkit.URLUtil
+import android.webkit.WebView
+import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLDecoder
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.security.SecureRandom
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+/**
+ * Ferrow's own download manager.
+ *
+ * Every download is a `.part` file plus a JSON state file in `filesDir/dl`. The state holds the
+ * validators (ETag, Last-Modified), the total length and the offset of every segment, written only
+ * after the bytes before those offsets are flushed to disk, so a download continues by HTTP Range
+ * after a pause, a network loss, a killed process or a reboot. When the server supports ranges and
+ * the file is 2 MB or more, the file is split into [Prefs.dlConnections] parallel segments.
+ * A finished file is copied to the public Downloads folder (MediaStore on Android 10+).
+ *
+ * Downloads run inside one JobScheduler job ([DownloadJob]): a user-initiated data transfer job on
+ * Android 14+, a normal network job below (it is stopped after some minutes and continues by Range).
+ * Engine and state live in the main process; the incognito process hands its downloads over with an
+ * explicit broadcast to [DownloadReceiver].
+ */
+object Downloads {
+    const val QUEUED = 0
+    const val RUNNING = 1
+    const val PAUSED = 2
+    const val DONE = 3
+    const val FAILED = 4
+
+    internal const val ACTION_ADD = "com.erdevirlabs.ferrow.DOWNLOAD_ADD"
+    internal const val ACTION_ADOPT = "com.erdevirlabs.ferrow.DOWNLOAD_ADOPT"
+    internal const val JOB_ID = 7301
+    private const val TAG = "FerrowDl"
+    private const val MAX_FILES = 3
+    private const val SPLIT_MIN = 2L shl 20
+    internal const val BLOB_MAX = 100L shl 20
+    private const val REQ_PERMISSION = 9301
+
+    /** A download as the UI sees it (a snapshot). */
+    data class Item(
+        val id: Long, val name: String, val url: String, val status: Int, val done: Long, val total: Long,
+        val time: Long, val finished: Long, val speed: Long, val error: String, val mime: String,
+        val uri: String, val path: String, val insecure: Boolean,
+    ) {
+        val host: String get() = Prefs.host(url)
+        /** Seconds left, or -1 when unknown. */
+        val eta: Long get() = if (status == RUNNING && speed > 0 && total > 0) (total - done) / speed else -1
+    }
+
+    // ------------------------------------------------------------------ state
+
+    internal class Seg(val start: Long, @Volatile var end: Long, @Volatile var pos: Long) {
+        /** [end] is inclusive; -1 = length unknown (read to the end of the stream). */
+        val done: Boolean get() = end >= 0 && pos > end
+    }
+
+    internal class Dl(val id: Long, val url: String) {
+        @Volatile var ua = ""
+        @Volatile var cookie = ""
+        @Volatile var referer = ""
+        @Volatile var mime = ""
+        @Volatile var name = "download"
+        @Volatile var total = -1L
+        @Volatile var etag = ""
+        @Volatile var lastMod = ""
+        @Volatile var ranges = false
+        @Volatile var planned = false
+        @Volatile var status = QUEUED
+        @Volatile var error = ""
+        @Volatile var created = 0L
+        @Volatile var finished = 0L
+        @Volatile var uri = ""
+        @Volatile var path = ""
+        @Volatile var insecure = false
+        @Volatile var restarts = 0
+        @Volatile var speed = 0L
+        val segs = ArrayList<Seg>()
+
+        fun done(): Long = if (status == DONE) total.coerceAtLeast(0) else synchronized(segs) { segs.sumOf { it.pos - it.start } }
+
+        fun item() = Item(id, name, url, status, done(), total, created, finished, speed, error, mime, uri, path, insecure)
+
+        fun toJson(positions: LongArray? = null): JSONObject = JSONObject().apply {
+            put("id", id); put("url", url); put("ua", ua); put("cookie", cookie); put("referer", referer)
+            put("mime", mime); put("name", name); put("total", total); put("etag", etag); put("lastMod", lastMod)
+            put("ranges", ranges); put("planned", planned); put("status", status); put("error", error)
+            put("created", created); put("finished", finished); put("uri", uri); put("path", path)
+            put("insecure", insecure); put("restarts", restarts)
+            val arr = JSONArray()
+            synchronized(segs) {
+                segs.forEachIndexed { i, s ->
+                    arr.put(JSONArray().put(s.start).put(s.end).put(positions?.getOrNull(i) ?: s.pos))
+                }
+            }
+            put("segs", arr)
+        }
+
+        companion object {
+            fun fromJson(o: JSONObject) = Dl(o.getLong("id"), o.getString("url")).apply {
+                ua = o.optString("ua"); cookie = o.optString("cookie"); referer = o.optString("referer")
+                mime = o.optString("mime"); name = o.optString("name", "download"); total = o.optLong("total", -1)
+                etag = o.optString("etag"); lastMod = o.optString("lastMod"); ranges = o.optBoolean("ranges")
+                planned = o.optBoolean("planned"); status = o.optInt("status"); error = o.optString("error")
+                created = o.optLong("created"); finished = o.optLong("finished"); uri = o.optString("uri")
+                path = o.optString("path"); insecure = o.optBoolean("insecure"); restarts = o.optInt("restarts")
+                val arr = o.optJSONArray("segs") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val s = arr.getJSONArray(i)
+                    segs.add(Seg(s.getLong(0), s.getLong(1), s.getLong(2)))
+                }
+            }
+        }
+    }
+
+    private val items = ConcurrentHashMap<Long, Dl>()
+    @Volatile private var loaded = false
+    @Volatile internal lateinit var app: Context
+    private val main = Handler(Looper.getMainLooper())
+    internal val io = Executors.newSingleThreadExecutor { r -> Thread(r, "dl-io").apply { isDaemon = true } }
+    private val rnd = SecureRandom()
+
+    internal fun dir(ctx: Context) = File(ctx.filesDir, "dl").apply { mkdirs() }
+    internal fun partFile(ctx: Context, id: Long) = File(dir(ctx), "$id.part")
+    private fun stateFile(ctx: Context, id: Long) = File(dir(ctx), "$id.json")
+
+    internal fun newId(): Long = (System.currentTimeMillis() shl 8) or rnd.nextInt(256).toLong()
+
+    fun isMainProcess(ctx: Context): Boolean {
+        val name = if (Build.VERSION.SDK_INT >= 28) Application.getProcessName()
+        else try { File("/proc/self/cmdline").readText().trim('\u0000', ' ', '\n') } catch (e: Exception) { ctx.packageName }
+        return name == ctx.packageName
+    }
+
+    /** Loads the state files once in the main process; other processes read them fresh every time. */
+    private fun ensure(ctx: Context) {
+        app = ctx.applicationContext
+        val isMain = isMainProcess(ctx)
+        if (loaded && isMain) return
+        synchronized(this) {
+            if (loaded && isMain) return
+            val found = HashMap<Long, Dl>()
+            dir(ctx).listFiles()?.forEach { f ->
+                if (f.name.endsWith(".json")) {
+                    try { val d = Dl.fromJson(JSONObject(f.readText())); found[d.id] = d } catch (e: Exception) { f.delete() }
+                }
+            }
+            if (isMain) {
+                // A download that was running when the process died continues.
+                found.values.forEach { if (it.status == RUNNING) it.status = QUEUED }
+                // .part files without state belong to nothing.
+                dir(ctx).listFiles()?.forEach { f ->
+                    val id = f.name.substringBefore('.').toLongOrNull()
+                    if (f.name.endsWith(".part") && (id == null || id !in found) && System.currentTimeMillis() - f.lastModified() > 60_000) f.delete()
+                }
+                items.clear(); items.putAll(found)
+                loaded = true
+            } else {
+                items.clear(); items.putAll(found)
+            }
+        }
+    }
+
+    internal fun get(ctx: Context, id: Long): Dl? { ensure(ctx); return items[id] }
+
+    /** Writes the state atomically; [positions] = segment offsets known to be on disk. */
+    internal fun save(ctx: Context, d: Dl, positions: LongArray? = null) {
+        synchronized(d) {
+            val f = stateFile(ctx, d.id)
+            val tmp = File(f.path + ".tmp")
+            try {
+                FileOutputStream(tmp).use { o -> o.write(d.toJson(positions).toString().toByteArray()); o.fd.sync() }
+                if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+            } catch (e: Exception) { Log.w(TAG, "save ${d.id}: $e") }
+        }
+    }
+
+    private fun forget(ctx: Context, d: Dl) {
+        items.remove(d.id)
+        stateFile(ctx, d.id).delete()
+        partFile(ctx, d.id).delete()
+    }
+
+    // ------------------------------------------------------------------ public API
+
+    /**
+     * Starts a download from the browser. http(s) goes to the engine (through the main process when
+     * called from incognito), `data:` is decoded here, `blob:` is read from the page through [attach].
+     */
+    fun start(act: Activity, view: WebView?, url: String, ua: String, disposition: String?, mime: String?, referer: String?) {
+        app = act.applicationContext
+        askPermissions(act)
+        val name = fileName(url, disposition, mime)
+        when {
+            url.startsWith("blob:") -> {
+                if (view == null) { toast(act, "This download needs the page"); return }
+                val token = java.lang.Long.toHexString(rnd.nextLong())
+                blobTokens[token] = url
+                view.evaluateJavascript(blobJs(url, token, name, mime ?: ""), null)
+                toast(act, "Downloading $name")
+            }
+            url.startsWith("data:") -> {
+                toast(act, "Downloading $name")
+                thread(name = "dl-data", isDaemon = true) {
+                    try { saveData(act.applicationContext, url, name) } catch (e: Exception) { toast(act, "Download failed: ${e.message}") }
+                }
+            }
+            url.startsWith("http://") || url.startsWith("https://") -> {
+                val cookie = try { CookieManager.getInstance().getCookie(url) ?: "" } catch (e: Exception) { "" }
+                if (isMainProcess(act)) enqueue(act.applicationContext, url, ua, cookie, referer ?: "", name, mime ?: "")
+                else act.sendBroadcast(Intent(act, DownloadReceiver::class.java).setAction(ACTION_ADD)
+                    .putExtra("url", url).putExtra("ua", ua).putExtra("cookie", cookie).putExtra("referer", referer ?: "")
+                    .putExtra("name", name).putExtra("mime", mime ?: ""))
+                toast(act, "Downloading $name")
+            }
+            else -> toast(act, "Cannot download this link")
+        }
+    }
+
+    /** Call at app start (main process): unfinished downloads continue. */
+    fun resumeAll(ctx: Context) {
+        val c = ctx.applicationContext
+        if (!isMainProcess(c)) return
+        // Later than onCreate: a user-initiated job can only be scheduled while the app is visible.
+        main.postDelayed({
+            io.execute {
+                ensure(c)
+                if (items.values.none { it.status == QUEUED }) return@execute
+                if (Build.VERSION.SDK_INT >= 34 && Engine.job == null) {
+                    val js = c.getSystemService(JobScheduler::class.java)
+                    val pending = js.getPendingJob(JOB_ID)
+                    // Upgrade a plain job left from the background to a user-initiated one.
+                    if (pending != null && !pending.isUserInitiated) js.cancel(JOB_ID)
+                }
+                schedule(c)
+            }
+        }, 1500)
+    }
+
+    /** Adds the `__ferrowDl` bridge used for `blob:` downloads. */
+    fun attach(view: WebView) = view.addJavascriptInterface(BlobBridge(view.context.applicationContext), "__ferrowDl")
+
+    fun recent(ctx: Context, n: Int): List<Item> = list(ctx).take(n)
+
+    fun list(ctx: Context): List<Item> {
+        ensure(ctx)
+        return items.values.map { it.item() }.sortedByDescending { it.time }
+    }
+
+    fun open(ctx: Context, item: Item) {
+        val uri = uriFor(ctx, item) ?: run { toast(ctx, "File not found"); return }
+        try {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeOf(item.name, item.mime))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) { toast(ctx, "No app can open this file") }
+    }
+
+    fun share(ctx: Context, item: Item) {
+        val uri = uriFor(ctx, item) ?: run { toast(ctx, "File not found"); return }
+        val send = Intent(Intent.ACTION_SEND).setType(mimeOf(item.name, item.mime)).putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try { ctx.startActivity(Intent.createChooser(send, item.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) { toast(ctx, "Cannot share") }
+    }
+
+    /** content:// address of a finished file (MediaStore on Android 10+, [DownloadFiles] below). */
+    fun uriFor(ctx: Context, item: Item): Uri? = when {
+        item.status != DONE -> null
+        item.uri.isNotEmpty() -> Uri.parse(item.uri)
+        item.path.isNotEmpty() && File(item.path).isFile -> DownloadFiles.uri(ctx, item.id)
+        else -> null
+    }
+
+    fun openStream(ctx: Context, item: Item): InputStream? = try {
+        if (item.uri.isNotEmpty()) ctx.contentResolver.openInputStream(Uri.parse(item.uri)) else File(item.path).inputStream()
+    } catch (e: Exception) { null }
+
+    fun pause(ctx: Context, id: Long) = io.execute {
+        val d = get(ctx, id) ?: return@execute
+        val w = Engine.worker(id)
+        if (w != null) w.halt(Worker.PAUSE)
+        else if (d.status == QUEUED) { d.status = PAUSED; save(ctx, d) }
+    }
+
+    fun resume(ctx: Context, id: Long) = io.execute {
+        val d = get(ctx, id) ?: return@execute
+        if (d.status != PAUSED && d.status != FAILED) return@execute
+        d.status = QUEUED; d.error = ""; d.restarts = 0
+        save(ctx, d)
+        Engine.suppressSchedule = false
+        schedule(ctx.applicationContext)
+    }
+
+    /** Stops the download and deletes the partial file. */
+    fun cancel(ctx: Context, id: Long) = io.execute {
+        val d = get(ctx, id) ?: return@execute
+        val w = Engine.worker(id)
+        if (w != null) w.halt(Worker.CANCEL) else forget(ctx, d)
+    }
+
+    /** Removes a download from the list; [deleteFile] also deletes the saved file. */
+    fun remove(ctx: Context, id: Long, deleteFile: Boolean) = io.execute {
+        val d = get(ctx, id) ?: return@execute
+        Engine.worker(id)?.let { it.halt(Worker.CANCEL); return@execute }
+        if (deleteFile && d.status == DONE) {
+            try {
+                if (d.uri.isNotEmpty()) ctx.contentResolver.delete(Uri.parse(d.uri), null, null)
+                else if (d.path.isNotEmpty()) File(d.path).delete()
+            } catch (e: Exception) { Log.w(TAG, "delete file: $e") }
+        }
+        forget(ctx, d)
+    }
+
+    fun clearFinished(ctx: Context) = io.execute {
+        ensure(ctx)
+        items.values.filter { it.status == DONE }.forEach { forget(ctx, it) }
+    }
+
+    // ------------------------------------------------------------------ queue
+
+    internal fun enqueue(ctx: Context, url: String, ua: String, cookie: String, referer: String, name: String, mime: String) = io.execute {
+        ensure(ctx)
+        val d = Dl(newId(), url).apply {
+            this.ua = ua; this.cookie = cookie; this.referer = referer; this.name = sanitize(name); this.mime = mime
+            created = System.currentTimeMillis(); insecure = url.startsWith("http://")
+        }
+        items[d.id] = d
+        save(ctx, d)
+        Engine.suppressSchedule = false
+        schedule(ctx)
+    }
+
+    /** Starts the job, or feeds the running one. */
+    internal fun schedule(ctx: Context) {
+        val c = ctx.applicationContext
+        if (Engine.job != null) { Engine.pump(c); return }
+        val js = c.getSystemService(JobScheduler::class.java) ?: return
+        if (js.getPendingJob(JOB_ID) != null) return
+        val remaining = items.values.filter { it.status == QUEUED }.sumOf { if (it.total > 0) it.total - it.done() else 0L }
+        fun builder() = JobInfo.Builder(JOB_ID, ComponentName(c, DownloadJob::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).apply {
+                if (Build.VERSION.SDK_INT >= 28) setEstimatedNetworkBytes(if (remaining > 0) remaining else JobInfo.NETWORK_BYTES_UNKNOWN.toLong(), 0L)
+            }
+        if (Build.VERSION.SDK_INT >= 34) {
+            try { if (js.schedule(builder().setUserInitiated(true).build()) == JobScheduler.RESULT_SUCCESS) return }
+            catch (e: Exception) { Log.i(TAG, "user-initiated job not allowed now: $e") }
+        }
+        try { js.schedule(builder().setBackoffCriteria(10_000, JobInfo.BACKOFF_POLICY_LINEAR).build()) }
+        catch (e: Exception) { Log.w(TAG, "schedule: $e") }
+    }
+
+    internal fun queued(): List<Dl> = items.values.filter { it.status == QUEUED }.sortedBy { it.created }
+    internal fun active(): List<Dl> = items.values.filter { it.status == RUNNING }
+
+    // ------------------------------------------------------------------ engine
+
+    /** Runs up to [MAX_FILES] workers while the job is alive. */
+    internal object Engine {
+        @Volatile var job: DownloadJob? = null
+        @Volatile var params: android.app.job.JobParameters? = null
+        @Volatile var suppressSchedule = false
+        private val workers = HashMap<Long, Worker>()
+        private var ticker: Handler? = null
+
+        fun worker(id: Long): Worker? = synchronized(workers) { workers[id] }
+
+        fun started(svc: DownloadJob, p: android.app.job.JobParameters) {
+            job = svc; params = p; suppressSchedule = false
+            app = svc.applicationContext
+            DlNotify.progress(svc, emptyList(), p)
+            io.execute { ensure(app); pump(app) }
+            val h = ticker ?: Handler(android.os.HandlerThread("dl-tick").apply { start() }.looper).also { ticker = it }
+            h.removeCallbacksAndMessages(null)
+            h.postDelayed(object : Runnable {
+                override fun run() {
+                    if (job == null) return
+                    tick()
+                    h.postDelayed(this, 1000)
+                }
+            }, 1000)
+        }
+
+        /** The system stops the job: everything pauses and continues when the job runs again. */
+        fun stopped() {
+            job = null; params = null; suppressSchedule = true
+            ticker?.removeCallbacksAndMessages(null)
+            synchronized(workers) { workers.values.toList() }.forEach { it.halt(Worker.SYSTEM) }
+            DlNotify.cancelProgress(app)
+        }
+
+        fun pump(ctx: Context) = synchronized(workers) {
+            val j = job
+            if (j == null) {
+                if (!suppressSchedule && queued().isNotEmpty()) schedule(ctx)
+                return@synchronized
+            }
+            for (d in queued()) {
+                if (workers.size >= MAX_FILES) break
+                if (d.id in workers) continue
+                val w = Worker(ctx, d)
+                workers[d.id] = w
+                d.status = RUNNING
+                w.start()
+            }
+            if (workers.isEmpty()) {
+                job = null
+                val p = params; params = null
+                ticker?.removeCallbacksAndMessages(null)
+                DlNotify.cancelProgress(ctx)
+                if (p != null) j.jobFinished(p, false)
+            }
+        }
+
+        fun ended(w: Worker) {
+            synchronized(workers) { if (workers[w.d.id] === w) workers.remove(w.d.id) }
+            io.execute { pump(w.ctx) }
+        }
+
+        private fun tick() {
+            val list = synchronized(workers) { workers.values.toList() }
+            list.forEach { it.checkpoint(); it.measure() }
+            val j = job ?: return
+            DlNotify.progress(j, list.map { it.d }, params)
+        }
+    }
+
+    // ------------------------------------------------------------------ one download
+
+    internal class Worker(val ctx: Context, val d: Dl) : Thread("dl-${d.id}") {
+        companion object {
+            const val PAUSE = 1
+            const val SYSTEM = 2
+            const val CANCEL = 3
+            private const val OK = 0
+            private const val RESTART = 1
+            private const val FALLBACK = 2
+            private const val FATAL = 3
+        }
+
+        @Volatile var stopReason = 0
+        @Volatile private var channel: FileChannel? = null
+        private val conns = Collections.synchronizedSet(HashSet<HttpURLConnection>())
+        private var lastBytes = d.done()
+        private var lastAt = SystemClock.elapsedRealtime()
+
+        private class Halt : Exception()
+        private class HttpError(val code: Int) : IOException("Server error $code")
+        private class Round { val state = AtomicInteger(OK); @Volatile var error: Exception? = null }
+
+        fun halt(reason: Int) {
+            stopReason = reason
+            synchronized(conns) { conns.toList() }.forEach { try { it.disconnect() } catch (e: Exception) {} }
+            interrupt()
+        }
+
+        /** Flush, then record only offsets whose bytes are on disk. */
+        fun checkpoint() {
+            val ch = channel ?: return
+            val positions = synchronized(d.segs) { LongArray(d.segs.size) { d.segs[it].pos } }
+            try { ch.force(false) } catch (e: Exception) { return }
+            save(ctx, d, positions)
+        }
+
+        fun measure() {
+            val now = SystemClock.elapsedRealtime()
+            val b = d.done()
+            val dt = (now - lastAt).coerceAtLeast(1)
+            val inst = (b - lastBytes).coerceAtLeast(0) * 1000 / dt
+            d.speed = if (d.speed == 0L) inst else (d.speed * 6 + inst * 4) / 10
+            lastBytes = b; lastAt = now
+        }
+
+        override fun run() {
+            d.error = ""
+            try {
+                download()
+                if (stopReason == 0) {
+                    publish(ctx, d)
+                    d.status = DONE; d.finished = System.currentTimeMillis(); d.speed = 0; d.cookie = ""
+                    save(ctx, d)
+                    DlNotify.done(ctx, d)
+                }
+            } catch (e: Exception) {
+                if (stopReason == 0) {
+                    Log.w(TAG, "download ${d.id} failed: $e")
+                    checkpoint()
+                    d.status = FAILED; d.speed = 0
+                    d.error = when (e) {
+                        is HttpError -> "Server error ${e.code}"
+                        is java.net.UnknownHostException -> "No connection"
+                        is java.net.SocketTimeoutException -> "Connection timed out"
+                        else -> e.message ?: "Download failed"
+                    }
+                    save(ctx, d)
+                    DlNotify.failed(ctx, d)
+                }
+            } finally {
+                try { channel?.close() } catch (e: Exception) {}
+                channel = null
+                when (stopReason) {
+                    PAUSE -> { d.status = PAUSED; d.speed = 0; checkpoint(); save(ctx, d) }
+                    SYSTEM -> { d.status = QUEUED; d.speed = 0; save(ctx, d) }
+                    CANCEL -> forget(ctx, d)
+                }
+                Engine.ended(this)
+            }
+        }
+
+        private fun download() {
+            val part = partFile(ctx, d.id)
+            RandomAccessFile(part, "rw").use { raf ->
+                channel = raf.channel
+                try { body(raf) } finally { checkpoint() }
+            }
+            channel = null
+        }
+
+        private fun body(raf: RandomAccessFile) {
+                if (!d.planned) raf.setLength(0)
+                var fallback = false
+                while (true) {
+                    if (stopReason != 0) return
+                    var first: HttpURLConnection? = null
+                    if (!d.planned) first = probe()
+                    val pending = synchronized(d.segs) { d.segs.filter { !it.done } }
+                    if (pending.isEmpty()) { first?.disconnect(); break }
+                    val r = round(pending, first, fallback)
+                    if (stopReason != 0) return
+                    when (r.state.get()) {
+                        RESTART -> {
+                            d.restarts++
+                            if (d.restarts > 3) throw IOException("The file changed on the server")
+                            synchronized(d.segs) { d.segs.clear() }
+                            d.planned = false
+                            raf.setLength(0)
+                            save(ctx, d)
+                        }
+                        FALLBACK -> fallback = true
+                        FATAL -> throw r.error ?: IOException("Download failed")
+                    }
+                }
+                if (d.total >= 0 && raf.length() < d.total) throw IOException("Incomplete file")
+                if (d.total < 0) d.total = raf.length()
+        }
+
+        /** First request: learns length, range support, validators and the file name. */
+        private fun probe(): HttpURLConnection {
+            val c = connect("bytes=0-", null)
+            val code = c.responseCode
+            when (code) {
+                206 -> {
+                    d.ranges = true
+                    d.total = contentRange(c)?.third ?: -1
+                }
+                200 -> { d.ranges = false; d.total = c.contentLengthLong }
+                else -> { c.disconnect(); throw HttpError(code) }
+            }
+            d.etag = c.getHeaderField("ETag") ?: ""
+            d.lastMod = c.getHeaderField("Last-Modified") ?: ""
+            d.insecure = d.insecure || c.url.protocol == "http"
+            dispositionName(c.getHeaderField("Content-Disposition"))?.let { d.name = sanitize(it) }
+            val type = c.contentType?.substringBefore(';')?.trim() ?: ""
+            if (d.mime.isBlank() || d.mime == "application/octet-stream") if (type.isNotBlank()) d.mime = type
+            if (!d.name.contains('.')) MimeTypeMap.getSingleton().getExtensionFromMimeType(d.mime)?.let { d.name = sanitize("${d.name}.$it") }
+            val n = if (d.ranges && d.total >= SPLIT_MIN) Prefs(ctx).dlConnections.coerceIn(1, 8) else 1
+            synchronized(d.segs) {
+                d.segs.clear()
+                when {
+                    d.total < 0 -> d.segs.add(Seg(0, -1, 0))
+                    d.total == 0L -> {}
+                    else -> {
+                        val size = d.total / n
+                        for (i in 0 until n) {
+                            val s = i * size
+                            val e = if (i == n - 1) d.total - 1 else s + size - 1
+                            d.segs.add(Seg(s, e, s))
+                        }
+                    }
+                }
+            }
+            d.planned = true
+            save(ctx, d)
+            return c
+        }
+
+        private fun round(pending: List<Seg>, first: HttpURLConnection?, fallback: Boolean): Round {
+            val r = Round()
+            val firstSeg = if (first != null) pending.firstOrNull { it.start == 0L && it.pos == 0L } else null
+            if (first != null && firstSeg == null) first.disconnect()
+            if (fallback || pending.size == 1) {
+                for (s in pending) {
+                    if (r.state.get() != OK || stopReason != 0) break
+                    seg(s, if (s === firstSeg) first else null, extra = false, r = r)
+                }
+            } else {
+                val threads = pending.map { s ->
+                    thread(name = "dl-${d.id}-${s.start}") { seg(s, if (s === firstSeg) first else null, extra = s.start > 0, r = r) }
+                }
+                threads.forEach { t -> while (t.isAlive) try { t.join() } catch (e: InterruptedException) { /* halt() interrupts this thread */ } }
+            }
+            return r
+        }
+
+        private fun signal(r: Round, state: Int, e: Exception? = null) {
+            if (r.state.compareAndSet(OK, state)) {
+                r.error = e
+                synchronized(conns) { conns.toList() }.forEach { try { it.disconnect() } catch (x: Exception) {} }
+            }
+        }
+
+        private fun seg(s: Seg, conn0: HttpURLConnection?, extra: Boolean, r: Round) {
+            var attempts = 0
+            var conn = conn0
+            while (!s.done && r.state.get() == OK && stopReason == 0) {
+                val before = s.pos
+                try {
+                    val checked = conn != null
+                    val c = conn ?: connect("bytes=${s.pos}-" + (if (s.end >= 0) "${s.end}" else ""), ifRange())
+                    conn = null
+                    conns.add(c)
+                    try {
+                        if (!checked) {
+                            val code = c.responseCode
+                            when {
+                                code == 206 -> {
+                                    val cr = contentRange(c)
+                                    if (cr == null || cr.first != s.pos || (d.total >= 0 && cr.third >= 0 && cr.third != d.total)) { signal(r, RESTART); return }
+                                }
+                                code == 200 -> if (!(s.pos == 0L && synchronized(d.segs) { d.segs.size } == 1)) { signal(r, RESTART); return }
+                                code == 416 -> { signal(r, RESTART); return }
+                                extra && (code == 403 || code == 429 || code == 503) -> { signal(r, FALLBACK); return }
+                                else -> throw HttpError(code)
+                            }
+                        }
+                        pump(c.inputStream, s, r)
+                        if (stopReason != 0 || r.state.get() != OK) return
+                        if (!s.done) {
+                            if (s.end < 0) { s.end = s.pos - 1; d.total = s.pos }
+                            else throw IOException("Connection closed early")
+                        }
+                    } finally {
+                        conns.remove(c)
+                        try { c.disconnect() } catch (e: Exception) {}
+                    }
+                } catch (e: HttpError) {
+                    if (stopReason == 0) signal(r, FATAL, e)
+                    return
+                } catch (e: Exception) {
+                    if (stopReason != 0 || r.state.get() != OK) return
+                    if (s.pos > before) attempts = 0
+                    attempts++
+                    if (attempts > 3) { signal(r, FATAL, e); return }
+                    try { Thread.sleep(longArrayOf(1000, 3000, 8000)[attempts - 1]) } catch (x: InterruptedException) { return }
+                }
+            }
+        }
+
+        private fun pump(input: InputStream, s: Seg, r: Round) {
+            val ch = channel ?: throw IOException("closed")
+            val buf = ByteArray(64 * 1024)
+            input.use { ins ->
+                while (stopReason == 0 && r.state.get() == OK) {
+                    val want = if (s.end >= 0) minOf(buf.size.toLong(), s.end - s.pos + 1).toInt() else buf.size
+                    if (want <= 0) return
+                    val n = ins.read(buf, 0, want)
+                    if (n < 0) return
+                    val bb = ByteBuffer.wrap(buf, 0, n)
+                    var p = s.pos
+                    while (bb.hasRemaining()) p += ch.write(bb, p)
+                    s.pos += n
+                }
+            }
+        }
+
+        private fun ifRange(): String? = when {
+            d.etag.isNotEmpty() && !d.etag.startsWith("W/") -> d.etag
+            d.lastMod.isNotEmpty() -> d.lastMod
+            else -> null
+        }
+
+        /** Opens [d.url] following up to 8 redirects (also between http and https). */
+        private fun connect(range: String?, ifRange: String?): HttpURLConnection {
+            var u = URL(d.url)
+            val firstHost = u.host
+            var hops = 0
+            while (true) {
+                val c = (u.openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 20_000
+                    readTimeout = 30_000
+                    setRequestProperty("User-Agent", d.ua)
+                    setRequestProperty("Accept-Encoding", "identity")
+                    if (d.cookie.isNotEmpty() && u.host == firstHost) setRequestProperty("Cookie", d.cookie)
+                    if (d.referer.isNotEmpty()) setRequestProperty("Referer", d.referer)
+                    if (range != null) setRequestProperty("Range", range)
+                    if (ifRange != null) setRequestProperty("If-Range", ifRange)
+                }
+                conns.add(c)
+                val code = try { c.responseCode } catch (e: Exception) { conns.remove(c); c.disconnect(); throw e }
+                conns.remove(c)
+                if (code in 300..399 && code != 304) {
+                    val loc = c.getHeaderField("Location") ?: return c
+                    c.disconnect()
+                    if (++hops > 8) throw IOException("Too many redirects")
+                    u = URL(u, loc)
+                    if (u.protocol != "http" && u.protocol != "https") throw IOException("Bad redirect")
+                    if (stopReason != 0) throw Halt()
+                    continue
+                }
+                return c
+            }
+        }
+
+        /** start, end, total (-1 when "*") from Content-Range. */
+        private fun contentRange(c: HttpURLConnection): Triple<Long, Long, Long>? {
+            val m = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""").find(c.getHeaderField("Content-Range") ?: return null) ?: return null
+            return Triple(m.groupValues[1].toLong(), m.groupValues[2].toLong(), m.groupValues[3].toLongOrNull() ?: -1)
+        }
+    }
+
+    // ------------------------------------------------------------------ finishing
+
+    /** Copies the finished `.part` into the public Downloads folder, then deletes it. */
+    internal fun publish(ctx: Context, d: Dl) {
+        val part = partFile(ctx, d.id)
+        val mime = mimeOf(d.name, d.mime)
+        if (Build.VERSION.SDK_INT >= 29) {
+            val cr = ctx.contentResolver
+            val cv = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, d.name)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: throw IOException("Cannot save to Downloads")
+            try {
+                (cr.openOutputStream(uri) ?: throw IOException("Cannot write to Downloads")).use { o -> part.inputStream().use { it.copyTo(o, 256 * 1024) } }
+                cr.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            } catch (e: Exception) {
+                try { cr.delete(uri, null, null) } catch (x: Exception) {}
+                throw e
+            }
+            try {
+                cr.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0)?.let { d.name = it } }
+            } catch (e: Exception) {}
+            d.uri = uri.toString()
+        } else {
+            val granted = ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            @Suppress("DEPRECATION")
+            val dir = (if (granted) Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                else ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)) ?: File(ctx.filesDir, "downloads")
+            dir.mkdirs()
+            val f = unique(dir, d.name)
+            if (!part.renameTo(f)) part.inputStream().use { i -> f.outputStream().use { o -> i.copyTo(o, 256 * 1024) } }
+            d.name = f.name
+            d.path = f.path
+            MediaScannerConnection.scanFile(ctx, arrayOf(f.path), arrayOf(mime), null)
+        }
+        part.delete()
+    }
+
+    private fun unique(dir: File, name: String): File {
+        var f = File(dir, name)
+        if (!f.exists()) return f
+        val base = name.substringBeforeLast('.', name)
+        val ext = if (name.contains('.')) "." + name.substringAfterLast('.') else ""
+        var i = 1
+        while (f.exists()) f = File(dir, "$base ($i)$ext").also { i++ }
+        return f
+    }
+
+    /** A file written by this or the incognito process (data: or blob:) becomes a finished download. */
+    internal fun adopt(ctx: Context, id: Long, name: String, mime: String, url: String) {
+        if (!isMainProcess(ctx)) {
+            ctx.sendBroadcast(Intent(ctx, DownloadReceiver::class.java).setAction(ACTION_ADOPT)
+                .putExtra("id", id).putExtra("name", name).putExtra("mime", mime).putExtra("url", url))
+            return
+        }
+        io.execute {
+            ensure(ctx)
+            val part = partFile(ctx, id)
+            if (!part.isFile) return@execute
+            val d = Dl(id, url).apply {
+                this.name = sanitize(name); this.mime = mime; total = part.length(); planned = true
+                created = System.currentTimeMillis(); status = RUNNING
+            }
+            items[id] = d
+            try {
+                publish(ctx, d)
+                d.status = DONE; d.finished = System.currentTimeMillis()
+                save(ctx, d)
+                DlNotify.done(ctx, d)
+            } catch (e: Exception) {
+                d.status = FAILED; d.error = e.message ?: "Cannot save"
+                forget(ctx, d)
+                toast(ctx, "Download failed: ${d.error}")
+            }
+        }
+    }
+
+    private fun saveData(ctx: Context, url: String, name: String) {
+        val comma = url.indexOf(',')
+        if (comma < 0) throw IOException("Bad data link")
+        val meta = url.substring(5, comma)
+        val payload = url.substring(comma + 1)
+        val bytes = if (meta.endsWith(";base64", true)) Base64.decode(payload, Base64.DEFAULT)
+            else URLDecoder.decode(payload.replace("+", "%2B"), "UTF-8").toByteArray()
+        val mime = meta.substringBefore(';').ifBlank { "text/plain" }
+        val id = newId()
+        partFile(ctx, id).writeBytes(bytes)
+        adopt(ctx, id, name, mime, "data:$mime")
+    }
+
+    // ------------------------------------------------------------------ blob: downloads
+
+    private val blobTokens = ConcurrentHashMap<String, String>()
+
+    private fun blobJs(url: String, token: String, name: String, mime: String): String {
+        fun q(s: String) = JSONObject.quote(s)
+        // Chunks of 3 * 174762 bytes: a multiple of 3, so every chunk is valid base64 on its own.
+        return """(function(u,t,n,m){var B=window.__ferrowDl;if(!B)return;
+fetch(u).then(function(r){return r.blob()}).then(function(b){
+var id=B.begin(t,n,m||b.type||'',b.size);if(id<0)return;var CH=524286,off=0;
+function next(){if(off>=b.size){B.end(id);return;}var fr=new FileReader();
+fr.onload=function(){var s=fr.result;B.chunk(id,s.substring(s.indexOf(',')+1));off+=CH;next();};
+fr.onerror=function(){B.fail(id,'read error')};fr.readAsDataURL(b.slice(off,off+CH));}
+next();}).catch(function(e){B.fail(-1,String(e))});})(${q(url)},${q(token)},${q(name)},${q(mime)});"""
+    }
+
+    /** Page side of a `blob:` download. Accepts data only for a token Ferrow issued for that download. */
+    private class BlobBridge(private val ctx: Context) {
+        private class Open(val id: Long, val name: String, val mime: String, val url: String, val out: FileOutputStream) { var size = 0L }
+        private val open = ConcurrentHashMap<Long, Open>()
+
+        @JavascriptInterface
+        fun begin(token: String, name: String, mime: String, size: Double): Long {
+            val url = blobTokens.remove(token) ?: return -1
+            if (size > BLOB_MAX) { toast(ctx, "File is too big (more than 100 MB)"); return -1 }
+            val id = newId()
+            open[id] = Open(id, name, mime, url, FileOutputStream(partFile(ctx, id)))
+            return id
+        }
+
+        @JavascriptInterface
+        fun chunk(id: Double, b64: String) {
+            val o = open[id.toLong()] ?: return
+            try {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                o.size += bytes.size
+                if (o.size > BLOB_MAX) { abort(o, "File is too big (more than 100 MB)"); return }
+                o.out.write(bytes)
+            } catch (e: Exception) { abort(o, "Download failed") }
+        }
+
+        @JavascriptInterface
+        fun end(id: Double) {
+            val o = open.remove(id.toLong()) ?: return
+            try { o.out.fd.sync(); o.out.close() } catch (e: Exception) {}
+            adopt(ctx, o.id, o.name, o.mime, o.url)
+        }
+
+        @JavascriptInterface
+        fun fail(id: Double, msg: String) {
+            open[id.toLong()]?.let { abort(it, "Download failed") } ?: toast(ctx, "Download failed")
+        }
+
+        private fun abort(o: Open, msg: String) {
+            open.remove(o.id)
+            try { o.out.close() } catch (e: Exception) {}
+            partFile(ctx, o.id).delete()
+            toast(ctx, msg)
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private fun askPermissions(act: Activity) {
+        val sp = act.getSharedPreferences("downloads", Context.MODE_PRIVATE)
+        val want = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= 33 && act.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            && !sp.getBoolean("askedNotify", false)) {
+            want.add(Manifest.permission.POST_NOTIFICATIONS); sp.edit().putBoolean("askedNotify", true).apply()
+        }
+        if (Build.VERSION.SDK_INT < 29 && act.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+            && !sp.getBoolean("askedStorage", false)) {
+            want.add(Manifest.permission.WRITE_EXTERNAL_STORAGE); sp.edit().putBoolean("askedStorage", true).apply()
+        }
+        if (want.isNotEmpty()) try { act.requestPermissions(want.toTypedArray(), REQ_PERMISSION) } catch (e: Exception) {}
+    }
+
+    internal fun toast(ctx: Context, msg: String) = main.post { Toast.makeText(ctx.applicationContext, msg, Toast.LENGTH_SHORT).show() }
+
+    fun mimeOf(name: String, mime: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: mime.ifBlank { "application/octet-stream" }
+    }
+
+    fun fileName(url: String, disposition: String?, mime: String?): String {
+        dispositionName(disposition)?.let { return sanitize(it) }
+        if (url.startsWith("data:") || url.startsWith("blob:")) {
+            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime ?: "") ?: "bin"
+            return "download.$ext"
+        }
+        return sanitize(URLUtil.guessFileName(url, disposition, mime))
+    }
+
+    /** File name from Content-Disposition; `filename*` (RFC 5987) wins over `filename`. */
+    fun dispositionName(cd: String?): String? {
+        if (cd.isNullOrBlank()) return null
+        Regex("""filename\*\s*=\s*([^']*)'[^']*'([^;]+)""", RegexOption.IGNORE_CASE).find(cd)?.let {
+            val cs = it.groupValues[1].trim().ifBlank { "UTF-8" }
+            try { return URLDecoder.decode(it.groupValues[2].trim().trim('"').replace("+", "%2B"), cs) } catch (e: Exception) {}
+        }
+        Regex("""filename\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE).find(cd)?.let { return it.groupValues[1].takeIf { n -> n.isNotBlank() } }
+        Regex("""filename\s*=\s*([^;]+)""", RegexOption.IGNORE_CASE).find(cd)?.let { return it.groupValues[1].trim().takeIf { n -> n.isNotBlank() } }
+        return null
+    }
+
+    /** No folders, no `..`, no control or reserved characters, at most 120 characters. */
+    fun sanitize(raw: String): String {
+        var n = raw.substringAfterLast('/').substringAfterLast('\\')
+        n = n.filter { it >= ' ' && it != '\u007f' && it !in "<>:\"|?*" }
+        n = n.replace("..", ".").trim().trim('.', ' ')
+        if (n.isBlank()) n = "download"
+        if (n.length > 120) {
+            val ext = n.substringAfterLast('.', "").take(10)
+            n = if (ext.isNotEmpty() && ext.length < n.length) n.take(119 - ext.length) + "." + ext else n.take(120)
+        }
+        return n
+    }
+}

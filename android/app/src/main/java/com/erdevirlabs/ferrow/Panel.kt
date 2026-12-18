@@ -1,8 +1,6 @@
 package com.erdevirlabs.ferrow
 
-import android.app.DownloadManager
 import android.content.Context
-import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -11,7 +9,6 @@ import android.view.Gravity
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -176,40 +173,23 @@ class Panel(private val ui: Ui, private val host: PanelHost) {
     }
 
     private fun downloads() {
-        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        class D(val id: Long, val title: String, val status: Int, val size: Long, val done: Long, val time: Long)
         Thread {
-            val out = ArrayList<D>()
-            try {
-                dm.query(DownloadManager.Query()).use { c ->
-                    while (c.moveToNext()) out.add(D(
-                        c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)),
-                        c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)) ?: "",
-                        c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
-                        c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)),
-                        c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
-                        c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP))))
-                }
-            } catch (e: Exception) { /* no downloads app */ }
-            val list = out.sortedByDescending { it.time }.take(25)
+            val list = try { Downloads.recent(ctx, 25) } catch (e: Exception) { emptyList() }
             main.post {
                 if (last != DOWNLOADS) return@post
                 content.removeAllViews()
                 if (list.isEmpty()) empty("No downloads yet.")
                 list.forEach { d ->
                     val status = when (d.status) {
-                        DownloadManager.STATUS_SUCCESSFUL -> Stats.bytes(d.size) + " · " + DateUtils.getRelativeTimeSpanString(d.time)
-                        DownloadManager.STATUS_FAILED -> "Failed"
-                        DownloadManager.STATUS_PAUSED -> "Paused"
-                        else -> if (d.size > 0) "Downloading… ${d.done * 100 / d.size} %" else "Downloading…"
+                        Downloads.DONE -> Stats.bytes(d.total) + " · " + DateUtils.getRelativeTimeSpanString(if (d.finished > 0) d.finished else d.time)
+                        Downloads.FAILED -> "Failed"
+                        Downloads.PAUSED -> "Paused"
+                        Downloads.QUEUED -> "Waiting…"
+                        else -> if (d.total > 0) "Downloading… ${d.done * 100 / d.total} %" else "Downloading…"
                     }
-                    sheet.item(R.drawable.ic_download, d.title, status, parent = content) {
-                        if (d.status != DownloadManager.STATUS_SUCCESSFUL) return@item
-                        try {
-                            val uri = dm.getUriForDownloadedFile(d.id) ?: return@item
-                            ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, dm.getMimeTypeForDownloadedFile(d.id))
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
-                        } catch (e: Exception) { Toast.makeText(ctx, "No app can open this file", Toast.LENGTH_SHORT).show() }
+                    sheet.item(if (d.status == Downloads.DONE) R.drawable.ic_dl_file else R.drawable.ic_download, d.name, status, parent = content) {
+                        if (d.status == Downloads.DONE) Downloads.open(ctx, d)
+                        else { sheet.dismiss(); host.runAction(Action.DOWNLOADS) }
                     }
                 }
                 sheet.item(0, "All downloads", null, parent = content) { sheet.dismiss(); host.runAction(Action.DOWNLOADS) }
