@@ -14,6 +14,8 @@ use ferrow_core::lists::{BUNDLED_LISTS, REFRESH_HOURS, REMOTE_LISTS};
 static ENGINE: RwLock<Option<Arc<Blocker>>> = RwLock::new(None);
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static INFO: RwLock<String> = RwLock::new(String::new());
+/// Extra engine details shown after [`info`] (Mac: compiled WebKit rule lists).
+static EXTRA: RwLock<String> = RwLock::new(String::new());
 
 pub fn current() -> Option<Arc<Blocker>> {
     ENGINE.read().ok().and_then(|g| g.clone())
@@ -28,7 +30,18 @@ pub fn set_enabled(on: bool) {
 }
 
 pub fn info() -> String {
-    INFO.read().map(|s| s.clone()).unwrap_or_default()
+    let info = INFO.read().map(|s| s.clone()).unwrap_or_default();
+    match EXTRA.read().map(|s| s.clone()) {
+        Ok(extra) if !extra.is_empty() => format!("{info}; {extra}"),
+        _ => info,
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn set_extra_info(s: &str) {
+    if let Ok(mut e) = EXTRA.write() {
+        *e = s.to_string();
+    }
 }
 
 fn lists_dir(data: &Path) -> PathBuf {
@@ -38,12 +51,17 @@ fn lists_dir(data: &Path) -> PathBuf {
 }
 
 fn bundled_dir() -> Option<PathBuf> {
-    std::env::current_exe().ok()?.parent().map(|p| p.join("lists"))
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    // Ferrow.app keeps them in Contents/Resources/lists (Contents/MacOS is for code only).
+    #[cfg(target_os = "macos")]
+    if let Some(res) = exe_dir.parent().map(|c| c.join("Resources/lists")).filter(|d| d.is_dir()) {
+        return Some(res);
+    }
+    Some(exe_dir.join("lists"))
 }
 
-/// Builds the engine from downloaded lists, falling back to the bundled copies.
-pub fn build(data: &Path) {
-    let start = std::time::Instant::now();
+/// Texts of every list Ferrow uses: downloaded copies, falling back to the bundled ones.
+pub fn list_texts(data: &Path) -> Vec<String> {
     let dir = lists_dir(data);
     let bundled = bundled_dir();
     let mut texts = Vec::new();
@@ -60,6 +78,14 @@ pub fn build(data: &Path) {
             texts.push(t);
         }
     }
+    texts
+}
+
+/// Builds the engine from downloaded lists, falling back to the bundled copies. Returns the list
+/// texts it was built from.
+pub fn build(data: &Path) -> Vec<String> {
+    let start = std::time::Instant::now();
+    let texts = list_texts(data);
     let blocker = Blocker::new(texts.iter().map(String::as_str), None);
     let msg = format!("{} lists, {} rules, {} ms", texts.len(), blocker.rule_count, start.elapsed().as_millis());
     if let Ok(mut g) = ENGINE.write() {
@@ -68,6 +94,7 @@ pub fn build(data: &Path) {
     if let Ok(mut i) = INFO.write() {
         *i = msg;
     }
+    texts
 }
 
 /// Downloads stale (or all, with `force`) lists. Returns true when anything changed.

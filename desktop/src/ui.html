@@ -80,6 +80,7 @@ window.F = {
     $('site').innerHTML = `<title>${!s.url ? '' : secure ? 'Secure connection' : 'Not secure'}</title><path d="${$('sitepath').getAttribute('d')}"/>`;
     $('site').querySelector('path').id = 'sitepath';
     $('store').style.display = s.store ? 'flex' : 'none';
+    $('ext').style.display = s.mac ? 'none' : '';
     $('count').textContent = s.blocked;
     $('shield').classList.toggle('disabled', !s.adblock);
     const u = $('update');

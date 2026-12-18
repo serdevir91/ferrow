@@ -1,0 +1,762 @@
+//! Ferrow for Mac (WKWebView). wry has no request interception on macOS, so ad blocking is done
+//! by WebKit itself: the filter lists are converted to content-blocker JSON (`ferrow_core::webkit`),
+//! compiled into `WKContentRuleList`s (cached in `<data>/ContentRules`, recompiled when the lists
+//! change) and added to every tab's `WKUserContentController`. Cosmetic filtering is the same
+//! `page_script` as on Windows. Also here: the menu bar (muda), the find bar, zoom, reopening
+//! closed tabs and the blocked-request estimate.
+//!
+//! Blocked-request statistics: WebKit does not report what a content rule list blocked. A
+//! document-start script reports `error` events of script, image, frame, style and media elements;
+//! a request counts as blocked when the Rust engine also says it should be. fetch, XHR, beacons,
+//! CSS-loaded resources and requests of subframes are not counted.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use block2::RcBlock;
+use ferrow_core::webkit::{self, WebKitRules};
+use muda::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use objc2::rc::Retained;
+use objc2::MainThreadMarker;
+use objc2_foundation::{NSArray, NSError, NSString, NSURL};
+use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore};
+use sha2::{Digest, Sha256};
+use tao::event_loop::EventLoopProxy;
+use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
+
+use crate::{blocking, stats, update, App, Ev, HOME, HOME_PRIVATE, SETTINGS, STATS, VERSION};
+
+/// WebKit compiles one rule list in one go; big lists take long and may hit its rule limit, so
+/// the rules are split into lists of at most this many rules.
+const MAX_RULES: usize = 50_000;
+/// Bump when the conversion changes, so cached rule lists are rebuilt.
+const CONVERTER: &str = "1";
+/// Most blocked requests counted per page (a page could post anything over IPC).
+const MAX_COUNT_PER_PAGE: u32 = 2000;
+
+/// Reports failed element loads to the shell (see the module doc). Main frame only.
+const REPORT_JS: &str = r#"(function(){if(window.__ferrowReq)return;window.__ferrowReq=1;var q=[],t=0,n=0,
+K={SCRIPT:'script',IMG:'image',IFRAME:'sub_frame',FRAME:'sub_frame',LINK:'stylesheet',VIDEO:'media',AUDIO:'media',SOURCE:'media',EMBED:'object',OBJECT:'object',INPUT:'image'};
+function send(){t=0;if(q.length&&window.ipc)window.ipc.postMessage(JSON.stringify({t:'req',data:JSON.stringify(q)}));q=[]}
+window.addEventListener('error',function(e){var el=e.target,k=el&&K[el.tagName];if(!k||n>2000)return;
+var u=el.currentSrc||el.src||el.href||el.data;if(typeof u!=='string'||!/^https?:/.test(u))return;n++;q.push([u,k]);if(!t)t=setTimeout(send,300)},true);})();"#;
+
+/// Find bar inside the page (shadow DOM, CSS Custom Highlights; window.find on older WebKit).
+const FIND_JS: &str = r#"(function(){var F=window.__ferrowFind;if(!F){
+var h=document.createElement('div');h.style.cssText='all:initial;position:fixed;top:10px;right:18px;z-index:2147483647';
+var r=h.attachShadow({mode:'closed'});
+r.innerHTML='<style>div{display:flex;gap:4px;align-items:center;background:#1f2226;color:#eceef1;font:13px -apple-system,system-ui,sans-serif;padding:6px 8px;border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.35)}input{width:220px;height:26px;border:1px solid #38bdf8;border-radius:7px;background:#15171a;color:#eceef1;padding:0 8px;outline:none;font:inherit}button{all:unset;cursor:default;width:24px;height:24px;display:grid;place-items:center;border-radius:6px;color:#eceef1}button:hover{background:#2b2f35}span{color:#8a9099;min-width:70px;text-align:center}</style><div><input placeholder="Find in page" spellcheck="false"><span></span><button title="Previous (Shift+Cmd+G)">&#9650;</button><button title="Next (Cmd+G)">&#9660;</button><button title="Close (Esc)">&#10005;</button></div>';
+var st=document.createElement('style');st.textContent='::highlight(ferrow-find){background:#fde68a;color:#111}::highlight(ferrow-find-cur){background:#fb923c;color:#111}';
+var i=r.querySelector('input'),s=r.querySelector('span'),b=r.querySelectorAll('button'),R=[],cur=-1,HL=!!(window.Highlight&&window.CSS&&CSS.highlights);
+function clear(){R=[];cur=-1;if(HL){CSS.highlights.delete('ferrow-find');CSS.highlights.delete('ferrow-find-cur')}}
+function search(){clear();var t=i.value.toLowerCase();if(!t){s.textContent='';return}
+var w=document.createTreeWalker(document.body||document.documentElement,NodeFilter.SHOW_TEXT,{acceptNode:function(n){var p=n.parentElement;return !p||/^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|TEMPLATE)$/.test(p.tagName)?2:1}}),n;
+while((n=w.nextNode())&&R.length<2000){var v=n.data.toLowerCase(),k=0;while((k=v.indexOf(t,k))>=0){var g=document.createRange();g.setStart(n,k);g.setEnd(n,k+t.length);if(g.getClientRects().length)R.push(g);k+=t.length}}
+cur=R.length?0:-1;show()}
+function show(){if(HL){if(R.length)CSS.highlights.set('ferrow-find',new Highlight(...R));else CSS.highlights.delete('ferrow-find');if(cur>=0)CSS.highlights.set('ferrow-find-cur',new Highlight(R[cur]))}
+else if(cur>=0){var sel=getSelection();sel.removeAllRanges();sel.addRange(R[cur])}
+if(cur>=0){var e=R[cur].startContainer.parentElement;if(e)e.scrollIntoView({block:'center',inline:'nearest'})}
+s.textContent=i.value?(R.length?(cur+1)+' of '+R.length:'Not found'):''}
+F=window.__ferrowFind={open:function(){if(!h.isConnected){document.documentElement.appendChild(h);(document.head||document.documentElement).appendChild(st)}i.focus();i.select();if(i.value)search()},
+step:function(d){if(!h.isConnected){F.open();return}if(!R.length){search();return}cur=(cur+d+R.length)%R.length;show()},
+close:function(){clear();h.remove();st.remove()}};
+i.addEventListener('input',search);
+i.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();F.step(e.shiftKey?-1:1)}else if(e.key==='Escape'){e.preventDefault();F.close()}e.stopPropagation()});
+b[0].onclick=function(){F.step(-1)};b[1].onclick=function(){F.step(1)};b[2].onclick=function(){F.close()};}
+F.open();})();"#;
+
+const SMOKE_PROBE_JS: &str =
+    "JSON.stringify({cos:!!window.__ferrowCosDone,probe:window.__ferrowProbe||null,title:document.title})";
+
+pub const EXTENSIONS_NOTE: &str = "Extensions are not available in Ferrow for Mac. They run on Microsoft Edge WebView2, which exists only on Windows; Apple's WebKit gives apps no extension API. Ad blocking and cosmetic filtering work without them.";
+
+/// Events from Mac-only code to the event loop.
+#[derive(Debug)]
+pub enum MacEv {
+    /// Lists converted (or found unchanged) off the main thread; compile or load them.
+    Rules(Prepared),
+    /// Cached rule lists were missing: convert again.
+    Reconvert,
+    /// Rule lists compiled and ready; attach them to every tab.
+    RulesReady,
+    /// A menu item was chosen.
+    Menu(String),
+    /// Smoke test: page state after loading.
+    Probe(String),
+}
+
+pub struct Prepared {
+    hash: String,
+    /// `None` when a cached compile of the same lists exists.
+    rules: Option<WebKitRules>,
+}
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = self.rules.as_ref().map(|r| r.blocks.len() + r.tail.len());
+        write!(f, "Prepared({}, {n:?} rules)", self.hash)
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Manifest {
+    hash: String,
+    ids: Vec<String>,
+    rules: usize,
+    dropped: usize,
+}
+
+/// One compile: some rules, either exceptions being checked on their own (`tail`) or a slice of
+/// block rules that is compiled together with all good exceptions.
+struct Job {
+    rules: Vec<String>,
+    tail: bool,
+}
+
+struct Compile {
+    store: Retained<WKContentRuleListStore>,
+    hash: String,
+    jobs: VecDeque<Job>,
+    blocks: Vec<String>,
+    good_tail: Vec<String>,
+    done: Vec<(String, Retained<WKContentRuleList>, usize)>,
+    n: usize,
+    dropped: usize,
+    started: std::time::Instant,
+}
+
+#[derive(Default)]
+struct State {
+    lists: Vec<Retained<WKContentRuleList>>,
+    rules: usize,
+    ready: bool,
+    compile: Option<Compile>,
+    proxy: Option<EventLoopProxy<Ev>>,
+    data: PathBuf,
+    closed: Vec<String>,
+    zoom: HashMap<u32, f64>,
+    probe: Option<String>,
+    menu: Option<Menu>,
+}
+
+thread_local! {
+    static ST: RefCell<State> = RefCell::new(State::default());
+}
+
+fn send(ev: MacEv) {
+    let p = ST.with(|s| s.borrow().proxy.clone());
+    if let Some(p) = p {
+        let _ = p.send_event(Ev::Mac(ev));
+    }
+}
+
+fn manifest_path(data: &Path) -> PathBuf {
+    data.join("content-rules.json")
+}
+
+fn store_dir(data: &Path) -> PathBuf {
+    let d = data.join("ContentRules");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// Hash of the converter version and the list texts.
+fn hash_lists(texts: &[String]) -> String {
+    let mut h = Sha256::new();
+    h.update(CONVERTER.as_bytes());
+    for t in texts {
+        h.update((t.len() as u64).to_le_bytes());
+        h.update(t.as_bytes());
+    }
+    format!("{:x}", h.finalize())[..16].to_string()
+}
+
+/// Off the main thread: converts the lists unless a compile of the same lists is cached.
+pub fn prepare(data: &Path, texts: &[String], force: bool) -> Prepared {
+    let hash = hash_lists(texts);
+    let cached = !force
+        && std::fs::read_to_string(manifest_path(data))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Manifest>(&s).ok())
+            .is_some_and(|m| m.hash == hash && !m.ids.is_empty());
+    let rules = (!cached).then(|| webkit::convert(texts.iter().map(String::as_str)));
+    if let Some(r) = &rules {
+        eprintln!("ferrow: lists converted to {} block rules and {} exceptions", r.blocks.len(), r.tail.len());
+    }
+    Prepared { hash, rules }
+}
+
+/// Converts the current lists on a worker thread and hands them to the main thread.
+pub fn prepare_async(data: PathBuf, force: bool) {
+    let proxy = ST.with(|s| s.borrow().proxy.clone());
+    std::thread::spawn(move || {
+        let texts = blocking::list_texts(&data);
+        let p = prepare(&data, &texts, force);
+        if let Some(proxy) = proxy {
+            let _ = proxy.send_event(Ev::Mac(MacEv::Rules(p)));
+        }
+    });
+}
+
+fn ns(s: &str) -> Retained<NSString> {
+    NSString::from_str(s)
+}
+
+fn rule_store(data: &Path) -> Option<Retained<WKContentRuleListStore>> {
+    let mtm = MainThreadMarker::new()?;
+    let url = NSURL::fileURLWithPath(&ns(&store_dir(data).to_string_lossy()));
+    unsafe { WKContentRuleListStore::storeWithURL(Some(&url), mtm) }
+}
+
+fn error_text(err: *mut NSError) -> String {
+    unsafe { Retained::retain(err) }.map(|e| e.localizedDescription().to_string()).unwrap_or_else(|| "unknown error".into())
+}
+
+/// Main thread: loads cached rule lists or starts compiling new ones.
+fn install(p: Prepared) {
+    let data = ST.with(|s| s.borrow().data.clone());
+    let Some(store) = rule_store(&data) else { return };
+    match p.rules {
+        None => {
+            let m: Manifest =
+                std::fs::read_to_string(manifest_path(&data)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            look_up(store, m);
+        }
+        Some(rules) => {
+            let jobs = if rules.tail.is_empty() { VecDeque::new() } else { VecDeque::from([Job { rules: rules.tail, tail: true }]) };
+            let c = Compile {
+                store,
+                hash: p.hash,
+                jobs,
+                blocks: rules.blocks,
+                good_tail: Vec::new(),
+                done: Vec::new(),
+                n: 0,
+                dropped: 0,
+                started: std::time::Instant::now(),
+            };
+            ST.with(|s| s.borrow_mut().compile = Some(c));
+            step();
+        }
+    }
+}
+
+/// Loads every cached list; any missing one means converting again.
+fn look_up(store: Retained<WKContentRuleListStore>, m: Manifest) {
+    let total = m.ids.len();
+    let found: Rc<RefCell<Vec<Option<Retained<WKContentRuleList>>>>> = Rc::new(RefCell::new(Vec::new()));
+    for id in &m.ids {
+        let found = found.clone();
+        let rules = m.rules;
+        let block = RcBlock::new(move |list: *mut WKContentRuleList, _err: *mut NSError| {
+            let mut f = found.borrow_mut();
+            f.push(unsafe { Retained::retain(list) });
+            if f.len() == total {
+                if f.iter().all(Option::is_some) {
+                    let lists: Vec<_> = f.drain(..).flatten().collect();
+                    let info = format!("WebKit: {} rules in {} lists (cached)", rules, lists.len());
+                    ST.with(|s| {
+                        let mut s = s.borrow_mut();
+                        s.lists = lists;
+                        s.rules = rules;
+                        s.ready = true;
+                    });
+                    blocking::set_extra_info(&info);
+                    send(MacEv::RulesReady);
+                } else {
+                    send(MacEv::Reconvert);
+                }
+            }
+        });
+        unsafe { store.lookUpContentRuleListForIdentifier_completionHandler(Some(&ns(id)), Some(&block)) };
+    }
+}
+
+/// Starts the next compile job, or finishes.
+fn step() {
+    enum Next {
+        Compile(Retained<WKContentRuleListStore>, String, String, Job),
+        Finish,
+        Idle,
+    }
+    let next = ST.with(|s| {
+        let mut s = s.borrow_mut();
+        let Some(c) = s.compile.as_mut() else { return Next::Idle };
+        // Exceptions checked: split the block rules into lists that each end with them.
+        if !c.jobs.iter().any(|j| j.tail) && !c.blocks.is_empty() && c.jobs.is_empty() {
+            let room = MAX_RULES.saturating_sub(c.good_tail.len()).max(1);
+            let blocks = std::mem::take(&mut c.blocks);
+            for chunk in blocks.chunks(room) {
+                c.jobs.push_back(Job { rules: chunk.to_vec(), tail: false });
+            }
+        }
+        let Some(job) = c.jobs.pop_front() else { return Next::Finish };
+        let (id, json) = if job.tail {
+            ("ferrow-check".to_string(), webkit::rule_list(&job.rules))
+        } else {
+            (format!("ferrow-{}-{}", c.hash, c.n), webkit::rule_list(job.rules.iter().chain(&c.good_tail)))
+        };
+        c.n += 1;
+        Next::Compile(c.store.clone(), id, json, job)
+    });
+    match next {
+        Next::Idle => {}
+        Next::Finish => finish(),
+        Next::Compile(store, id, json, job) => {
+            let cell = RefCell::new(Some((job, id.clone())));
+            let block = RcBlock::new(move |list: *mut WKContentRuleList, err: *mut NSError| {
+                let Some((job, id)) = cell.borrow_mut().take() else { return };
+                let res = unsafe { Retained::retain(list) }.ok_or_else(|| error_text(err));
+                done(job, id, res);
+            });
+            unsafe {
+                store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                    Some(&ns(&id)),
+                    Some(&ns(&json)),
+                    Some(&block),
+                )
+            };
+        }
+    }
+}
+
+fn done(job: Job, id: String, res: Result<Retained<WKContentRuleList>, String>) {
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        let Some(c) = s.compile.as_mut() else { return };
+        match res {
+            Ok(_) if job.tail => c.good_tail.extend(job.rules),
+            Ok(list) => {
+                let n = job.rules.len() + c.good_tail.len();
+                c.done.push((id, list, n));
+            }
+            Err(e) if job.rules.len() > 1 => {
+                // One bad rule fails the whole list: split and try both halves.
+                let mut a = job.rules;
+                let b = a.split_off(a.len() / 2);
+                if a.len() + b.len() > 5000 {
+                    eprintln!("ferrow: rule list {id} failed ({e}), splitting");
+                }
+                c.jobs.push_front(Job { rules: b, tail: job.tail });
+                c.jobs.push_front(Job { rules: a, tail: job.tail });
+            }
+            Err(e) => {
+                c.dropped += 1;
+                eprintln!("ferrow: dropped a rule WebKit rejects ({e}): {}", job.rules.first().map(String::as_str).unwrap_or(""));
+            }
+        }
+    });
+    step();
+}
+
+fn finish() {
+    let Some(c) = ST.with(|s| s.borrow_mut().compile.take()) else { return };
+    let rules: usize = c.done.iter().map(|d| d.2).sum();
+    let ids: Vec<String> = c.done.iter().map(|d| d.0.clone()).collect();
+    let data = ST.with(|s| s.borrow().data.clone());
+    let m = Manifest { hash: c.hash.clone(), ids: ids.clone(), rules, dropped: c.dropped };
+    if let Ok(j) = serde_json::to_string(&m) {
+        let _ = std::fs::write(manifest_path(&data), j);
+    }
+    let info = format!(
+        "WebKit: {} rules in {} lists, {} dropped, compiled in {} s",
+        rules,
+        c.done.len(),
+        c.dropped,
+        c.started.elapsed().as_secs()
+    );
+    eprintln!("ferrow: {info}");
+    blocking::set_extra_info(&info);
+    // Remove rule lists of older list versions.
+    let store = c.store.clone();
+    let keep = ids;
+    let block = RcBlock::new(move |arr: *mut NSArray<NSString>| {
+        let Some(arr) = (unsafe { Retained::retain(arr) }) else { return };
+        for id in arr.iter() {
+            let id = id.to_string();
+            if !keep.contains(&id) {
+                // WebKit calls the handler without a nil check: always pass one.
+                let noop = RcBlock::new(|_: *mut NSError| {});
+                unsafe { store.removeContentRuleListForIdentifier_completionHandler(Some(&ns(&id)), Some(&noop)) };
+            }
+        }
+    });
+    unsafe { c.store.getAvailableContentRuleListIdentifiers(Some(&block)) };
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        s.lists = c.done.into_iter().map(|d| d.1).collect();
+        s.rules = rules;
+        s.ready = true;
+    });
+    send(MacEv::RulesReady);
+}
+
+/// Puts the compiled rule lists on a webview (or takes them off while ad blocking is off).
+pub fn attach_rules(view: &WebView) {
+    let manager = view.manager();
+    unsafe { manager.removeAllContentRuleLists() };
+    if !blocking::enabled() {
+        return;
+    }
+    ST.with(|s| {
+        for l in &s.borrow().lists {
+            unsafe { manager.addContentRuleList(l) };
+        }
+    });
+}
+
+/// Adds the Mac page scripts to a tab's builder.
+pub fn tab_builder(b: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
+    b.with_initialization_script(REPORT_JS)
+}
+
+/// Called before the event loop runs: event proxy, data dir and menu events.
+pub fn init(proxy: EventLoopProxy<Ev>, data: &Path) {
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        s.proxy = Some(proxy.clone());
+        s.data = data.to_path_buf();
+    });
+    let p = Mutex::new(proxy);
+    muda::MenuEvent::set_event_handler(Some(Arc::new(move |e: muda::MenuEvent| {
+        if let Ok(p) = p.lock() {
+            let _ = p.send_event(Ev::Mac(MacEv::Menu(e.id.0)));
+        }
+    })));
+}
+
+fn item(id: &str, text: &str, accel: Option<&str>) -> MenuItem {
+    MenuItem::with_id(id, text, true, accel.and_then(|a| a.parse().ok()))
+}
+
+/// Builds the menu bar. Must run after NSApp is set up (tao's `StartCause::Init`).
+pub fn build_menu() {
+    let about = AboutMetadata {
+        name: Some("Ferrow".into()),
+        version: Some(VERSION.into()),
+        copyright: Some("Erdevir Labs. MIT License. No ads, ever.".into()),
+        ..Default::default()
+    };
+    let sep = PredefinedMenuItem::separator;
+    let app = Submenu::with_items(
+        "Ferrow",
+        true,
+        &[
+            &PredefinedMenuItem::about(Some("About Ferrow"), Some(about)),
+            &item("check_update", "Check for Updates…", None),
+            &sep(),
+            &item("settings", "Settings…", Some("Cmd+Comma")),
+            &sep(),
+            &PredefinedMenuItem::services(None),
+            &sep(),
+            &PredefinedMenuItem::hide(Some("Hide Ferrow")),
+            &PredefinedMenuItem::hide_others(None),
+            &PredefinedMenuItem::show_all(None),
+            &sep(),
+            &item("quit", "Quit Ferrow", Some("Cmd+Q")),
+        ],
+    );
+    let file = Submenu::with_items(
+        "File",
+        true,
+        &[
+            &item("new_tab", "New Tab", Some("Cmd+T")),
+            &item("new_private", "New Incognito Tab", Some("Cmd+Shift+N")),
+            &item("open_location", "Open Location…", Some("Cmd+L")),
+            &sep(),
+            &item("close_tab", "Close Tab", Some("Cmd+W")),
+            &item("close_window", "Close Window", Some("Cmd+Shift+W")),
+            &item("reopen", "Reopen Closed Tab", Some("Cmd+Shift+T")),
+        ],
+    );
+    let edit = Submenu::with_items(
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(None),
+            &PredefinedMenuItem::redo(None),
+            &sep(),
+            &PredefinedMenuItem::cut(None),
+            &PredefinedMenuItem::copy(None),
+            &PredefinedMenuItem::paste(None),
+            &PredefinedMenuItem::paste_and_match_style(None),
+            &PredefinedMenuItem::select_all(None),
+            &sep(),
+            &item("find", "Find…", Some("Cmd+F")),
+            &item("find_next", "Find Next", Some("Cmd+G")),
+            &item("find_prev", "Find Previous", Some("Cmd+Shift+G")),
+            &sep(),
+            &PredefinedMenuItem::emoji_and_symbols(None),
+        ],
+    );
+    let view = Submenu::with_items(
+        "View",
+        true,
+        &[
+            &item("reload", "Reload Page", Some("Cmd+R")),
+            &item("stop", "Stop", Some("Cmd+Period")),
+            &sep(),
+            &item("zoom_reset", "Actual Size", Some("Cmd+0")),
+            &item("zoom_in", "Zoom In", Some("Cmd+Equal")),
+            &item("zoom_out", "Zoom Out", Some("Cmd+Minus")),
+            &sep(),
+            &item("adblock", "Turn Ad Blocking On/Off", None),
+            &item("stats", "Blocking Statistics", Some("Cmd+Shift+B")),
+            &sep(),
+            &PredefinedMenuItem::fullscreen(None),
+        ],
+    );
+    let history = Submenu::with_items(
+        "History",
+        true,
+        &[
+            &item("back", "Back", Some("Cmd+BracketLeft")),
+            &item("fwd", "Forward", Some("Cmd+BracketRight")),
+            &item("home", "Home", Some("Cmd+Shift+H")),
+        ],
+    );
+    let mut tab_items: Vec<MenuItem> = (1..=8).map(|n| item(&format!("tab{n}"), &format!("Tab {n}"), Some(&format!("Cmd+Digit{n}")))).collect();
+    tab_items.push(item("tab9", "Last Tab", Some("Cmd+Digit9")));
+    let window = Submenu::with_items(
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(None),
+            &PredefinedMenuItem::zoom(None),
+            &sep(),
+            &item("next_tab", "Show Next Tab", Some("Ctrl+Tab")),
+            &item("prev_tab", "Show Previous Tab", Some("Ctrl+Shift+Tab")),
+            &item("next_tab2", "Next Tab", Some("Cmd+Shift+BracketRight")),
+            &item("prev_tab2", "Previous Tab", Some("Cmd+Shift+BracketLeft")),
+            &sep(),
+        ],
+    );
+    if let Ok(w) = window.as_ref() {
+        for t in &tab_items {
+            let _ = w.append(t);
+        }
+        let _ = w.append(&sep());
+        let _ = w.append(&PredefinedMenuItem::bring_all_to_front(None));
+    }
+    let help = Submenu::with_items("Help", true, &[&item("help", "Ferrow on GitHub", None)]);
+    let (Ok(app), Ok(file), Ok(edit), Ok(view), Ok(history), Ok(window), Ok(help)) = (app, file, edit, view, history, window, help)
+    else {
+        eprintln!("ferrow: menu could not be built");
+        return;
+    };
+    let Ok(menu) = Menu::with_items(&[&app, &file, &edit, &view, &history, &window, &help]) else { return };
+    menu.init_for_nsapp();
+    window.set_as_windows_menu_for_nsapp();
+    help.set_as_help_menu_for_nsapp();
+    ST.with(|s| s.borrow_mut().menu = Some(menu));
+}
+
+/// `--update-marker <path>`: tell the updating Ferrow that this one started.
+pub fn startup_marker(args: &[String]) {
+    if let Some(p) = args.iter().position(|a| a == "--update-marker").and_then(|i| args.get(i + 1)) {
+        let _ = std::fs::write(p, "started");
+    }
+}
+
+/// Remembers a closed tab for Cmd+Shift+T (never incognito tabs).
+pub fn remember_closed(url: &str, private: bool) {
+    if private || url.is_empty() {
+        return;
+    }
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        s.closed.push(url.to_string());
+        if s.closed.len() > 25 {
+            s.closed.remove(0);
+        }
+    });
+}
+
+impl App {
+    /// Handles a Mac event. Returns an exit code when Ferrow should quit.
+    pub(crate) fn mac_event(&mut self, ev: MacEv) -> Option<i32> {
+        match ev {
+            MacEv::Rules(p) => install(p),
+            MacEv::Reconvert => prepare_async(self.data.clone(), true),
+            MacEv::RulesReady => {
+                for t in &self.tabs {
+                    if let Some(v) = &t.view {
+                        attach_rules(v);
+                    }
+                }
+                self.render_settings();
+                if let Some(s) = self.smoke.as_mut() {
+                    if s.tab == 0 {
+                        // Rules are on: the smoke test page may open now.
+                        s.started = std::time::Instant::now();
+                        let _ = self.proxy.send_event(Ev::SmokeExt(Err("extensions need Windows".into())));
+                    }
+                }
+            }
+            MacEv::Probe(p) => {
+                ST.with(|s| s.borrow_mut().probe = Some(p));
+                let _ = self.proxy.send_event(Ev::SmokeExtRan(false));
+            }
+            MacEv::Menu(id) => return self.menu(&id),
+        }
+        None
+    }
+
+    fn menu(&mut self, id: &str) -> Option<i32> {
+        match id {
+            "quit" | "close_window" => {
+                self.save_session();
+                stats::save();
+                return Some(self.exit_code);
+            }
+            "new_tab" => self.key("t"),
+            "new_private" => self.key("n"),
+            "open_location" => self.key("l"),
+            "close_tab" => self.key("w"),
+            "reopen" => {
+                if let Some(u) = ST.with(|s| s.borrow_mut().closed.pop()) {
+                    self.new_tab(&u);
+                }
+            }
+            "reload" => self.key("r"),
+            "stop" => self.eval_active("window.stop()"),
+            "back" => self.key("back"),
+            "fwd" => self.key("fwd"),
+            "home" => {
+                let h = if self.active_private() { HOME_PRIVATE } else { HOME };
+                self.load_in_active(h)
+            }
+            "find" => self.eval_active(FIND_JS),
+            "find_next" => self.eval_active("window.__ferrowFind?__ferrowFind.step(1):0"),
+            "find_prev" => self.eval_active("window.__ferrowFind?__ferrowFind.step(-1):0"),
+            "zoom_in" | "zoom_out" | "zoom_reset" => self.zoom(id),
+            "settings" => self.open_page(SETTINGS),
+            "check_update" => {
+                self.status = "Checking for updates…".into();
+                self.open_page(SETTINGS);
+                self.render_settings();
+                let p = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let _ = p.send_event(Ev::Update(update::newer_release(VERSION), true));
+                });
+            }
+            "adblock" => self.toggle_adblock(),
+            "stats" => self.open_page(STATS),
+            "next_tab" | "next_tab2" => self.key("tab"),
+            "prev_tab" | "prev_tab2" => self.key("stab"),
+            "help" => self.new_tab("https://github.com/serdevir91/ferrow"),
+            t if t.starts_with("tab") => {
+                if let Ok(n) = t[3..].parse::<usize>() {
+                    let i = if n == 9 { self.tabs.len().saturating_sub(1) } else { n - 1 };
+                    if i < self.tabs.len() {
+                        self.switch_to(i);
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn zoom(&mut self, how: &str) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let id = t.id;
+        let z = ST.with(|s| {
+            let mut s = s.borrow_mut();
+            let z = s.zoom.entry(id).or_insert(1.0);
+            *z = match how {
+                "zoom_in" => (*z * 1.1).min(5.0),
+                "zoom_out" => (*z / 1.1).max(0.3),
+                _ => 1.0,
+            };
+            *z
+        });
+        if let Some(v) = &t.view {
+            let _ = v.zoom(z);
+        }
+    }
+
+    /// Ad blocking switched: put the rule lists on or take them off every tab.
+    pub(crate) fn mac_apply_rules(&self) {
+        for t in &self.tabs {
+            if let Some(v) = &t.view {
+                attach_rules(v);
+            }
+        }
+    }
+
+    /// Failed element loads reported by a tab (see the module doc): counts the blocked ones.
+    pub(crate) fn mac_requests(&mut self, tab: u32, data: &str) {
+        if !blocking::enabled() {
+            return;
+        }
+        let Some(engine) = blocking::current() else { return };
+        let Some(i) = self.index_of(tab) else { return };
+        let page = self.tabs[i].url.clone();
+        let private = self.tabs[i].private;
+        let list: Vec<(String, String)> = serde_json::from_str(data).unwrap_or_default();
+        for (url, kind) in list {
+            if self.tabs[i].blocked.load(Ordering::Relaxed) >= MAX_COUNT_PER_PAGE {
+                break;
+            }
+            if engine.should_block(&url, &page, &kind) {
+                self.tabs[i].blocked.fetch_add(1, Ordering::Relaxed);
+                if !private {
+                    stats::record(stat_kind(&kind), host(&url));
+                }
+            }
+        }
+    }
+
+    /// Smoke test: reads the page state, then continues like the Windows extension check.
+    pub(crate) fn mac_smoke_probe(&self) {
+        let p = self.proxy.clone();
+        let tab = self.smoke.as_ref().map(|s| s.tab).and_then(|id| self.index_of(id));
+        match tab.and_then(|i| self.tabs[i].view.as_ref()) {
+            Some(v) => {
+                let p = Arc::new(Mutex::new(p));
+                let _ = v.evaluate_script_with_callback(SMOKE_PROBE_JS, move |r| {
+                    if let Ok(p) = p.lock() {
+                        let _ = p.send_event(Ev::Mac(MacEv::Probe(r)));
+                    }
+                });
+            }
+            None => {
+                let _ = p.send_event(Ev::Mac(MacEv::Probe(String::new())));
+            }
+        }
+    }
+}
+
+/// Smoke report part: rule count and page probe.
+pub fn smoke_report() -> String {
+    ST.with(|s| {
+        let s = s.borrow();
+        format!(" webkit_rules={} webkit_lists={} probe={}", s.rules, s.lists.len(), s.probe.clone().unwrap_or_default())
+    })
+}
+
+/// True when the smoke test page reported that its ad script did not run.
+pub fn smoke_probe_blocked() -> bool {
+    ST.with(|s| s.borrow().probe.as_deref().is_some_and(|p| p.contains(r#"\"ad\":0"#) || p.contains(r#""ad":0"#)))
+}
+
+fn stat_kind(kind: &str) -> usize {
+    match kind {
+        "script" => 1,
+        "image" | "media" => 2,
+        "sub_frame" => 3,
+        "xmlhttprequest" | "ping" | "websocket" => 4,
+        _ => 5,
+    }
+}
+
+fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let h = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    h.rsplit_once('@').map(|(_, h)| h).unwrap_or(h).split(':').next().unwrap_or_default()
+}

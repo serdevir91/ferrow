@@ -1,0 +1,23 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Ferrow blocking smoke test</title>
+<script>
+// Each script below writes into this probe. The page reports it in its title as well.
+window.__ferrowProbe = {ok: 0, ad: 0, gtm: 'pending', cdn: 'pending'};
+</script>
+<!-- Control: same host, never blocked. Must run. -->
+<script src="/ok.js"></script>
+<!-- Matches EasyList's generic rule "/ads?zone=" (third party: localhost vs 127.0.0.1). Must NOT run. -->
+<script src="http://localhost:__PORT__/ads?zone=7"></script>
+<!-- Real tracker domain from EasyPrivacy (||googletagmanager.com^). Must fail to load. -->
+<script src="https://www.googletagmanager.com/gtag/js?id=G-FERROWTEST" onload="__ferrowProbe.gtm='load'" onerror="__ferrowProbe.gtm='error'"></script>
+<!-- Real, unlisted CDN: shows that the network works. -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/lodash.js/4.17.21/lodash.min.js" onload="__ferrowProbe.cdn='load'" onerror="__ferrowProbe.cdn='error'"></script>
+</head>
+<body style="font:16px -apple-system,sans-serif;padding:24px">
+<h1>Ferrow blocking smoke test</h1>
+<p id="out">running…</p>
+<p>Find bar test words: ferrow ferrow ferrow.</p>
+<script>
+addEventListener('load', () => { document.getElementById('out').textContent = JSON.stringify(__ferrowProbe); });
+</script>
+</body></html>

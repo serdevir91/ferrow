@@ -77,8 +77,8 @@ function fromFile(input) {
 $('url').addEventListener('keydown', e => { if (e.key === 'Enter') install(); });
 window.F = {
   state(s) {
-    $('install').disabled = s.busy;
-    $('status').textContent = s.status || (s.supported ? '' : 'This WebView2 version has no extension support. Update Microsoft Edge WebView2 Runtime.');
+    $('install').disabled = s.busy || !!s.note;
+    $('status').textContent = s.status || (s.note || (s.supported ? '' : 'This WebView2 version has no extension support. Update Microsoft Edge WebView2 Runtime.'));
     $('list').innerHTML = s.list.filter(e => e.folder !== 'smoke-test').map(e => `
       <div class="ext">
         <div class="ic">${esc((e.name || '?').trim()[0] || '?').toUpperCase()}</div>

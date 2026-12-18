@@ -3,3 +3,6 @@
 pub mod blocker;
 pub mod crx;
 pub mod lists;
+/// WebKit content-blocker rules (Ferrow for Mac).
+#[cfg(feature = "content-blocking")]
+pub mod webkit;
