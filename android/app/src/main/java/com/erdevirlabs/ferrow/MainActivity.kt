@@ -1464,8 +1464,15 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 pageUrl[view] = url
-                val oldHost = Uri.parse(tab.url).host
-                if (oldHost != Uri.parse(url).host) { tab.icon = favicon?.let { Bitmap.createScaledBitmap(it, 48, 48, true) }; tab.iconDirty = true }
+                // tab.url may already hold the new address (typed or loaded by Ferrow), so compare with the last started page.
+                val host = Uri.parse(url).host
+                if (tab.pageHost != null && tab.pageHost != host) {
+                    // Not the `favicon` argument: WebView passes the previous page's icon there.
+                    tab.icon = null
+                    tab.iconDirty = true
+                    strip?.refresh()
+                }
+                tab.pageHost = host
                 tab.url = url
                 tab.loading = true
                 tab.resetBlocked()

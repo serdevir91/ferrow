@@ -621,7 +621,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "ferrow-android"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "ferrow-core",
  "jni",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "ferrow-core"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "adblock",
  "base64 0.22.1",
@@ -640,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "ferrow-desktop"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "ferrow-core",

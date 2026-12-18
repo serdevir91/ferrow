@@ -57,17 +57,7 @@ impl Blocker {
             .map(String::as_str)
             .collect();
         selectors.sort_unstable();
-        let css = if selectors.is_empty() {
-            String::new()
-        } else {
-            // Chunk so one invalid selector only disables its own group.
-            selectors
-                .chunks(100)
-                .map(|c| format!("{}{{display:none!important}}", c.join(",")))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        Cosmetics { css, script: r.injected_script }
+        Cosmetics { css: hide_css(&selectors), script: r.injected_script }
     }
 
     /// JavaScript for the page: scriptlets, a style element with the site's hiding rules, procedural
@@ -113,11 +103,31 @@ impl Blocker {
         if sel.is_empty() {
             return String::new();
         }
-        sel.chunks(100)
-            .map(|c| format!("{}{{display:none!important}}", c.join(",")))
-            .collect::<Vec<_>>()
-            .join("\n")
+        hide_css(&sel)
     }
+}
+
+/// uBlock Origin pseudo-classes that are not CSS. Selectors with them are skipped in style rules
+/// (procedural ones reach the page through `procedural_actions` instead).
+const NOT_CSS: [&str; 11] = [
+    ":has-text(", ":upward(", ":xpath(", ":matches-css", ":min-text-length(", ":-abp-", ":remove(", ":style(", ":matches-path(",
+    ":watch-attr(", ":others(",
+];
+
+/// One `display:none` rule per selector. A selector list is dropped whole by the browser when any
+/// selector in it is invalid, so grouping lets one bad entry disable every other rule of the page
+/// (this hid nothing on Google search before 0.0.5).
+fn hide_css<S: AsRef<str>>(selectors: &[S]) -> String {
+    let mut css = String::new();
+    for s in selectors {
+        let s = s.as_ref();
+        if s.is_empty() || NOT_CSS.iter().any(|p| s.contains(p)) {
+            continue;
+        }
+        css.push_str(s);
+        css.push_str("{display:none!important}\n");
+    }
+    css
 }
 
 /// Page side of [`Blocker::page_script`]: needs `CSS` (string), `P` (procedural filters) and `G`
@@ -200,6 +210,12 @@ mod tests {
         assert_eq!(guess_type("https://a.com/api", "*/*", false), "xmlhttprequest");
     }
 
+    #[test]
+    fn one_bad_selector_does_not_disable_the_rest() {
+        let css = hide_css(&["#ad", "div:has-text(/promo/)", "span:upward(2)", ".x:has(> .y)"]);
+        assert_eq!(css, "#ad{display:none!important}\n.x:has(> .y){display:none!important}\n");
+    }
+
     /// Real lists: `FERROW_LISTS=<dir with *.txt> cargo test -p ferrow-core -- --ignored google`.
     /// Google's sponsored-results blocks must be hidden on google.com and country domains.
     #[test]
@@ -213,11 +229,17 @@ mod tests {
             .map(|e| std::fs::read_to_string(e.path()).unwrap())
             .collect();
         let b = Blocker::new(texts.iter().map(String::as_str), None);
+        if let Ok(out) = std::env::var("FERROW_SCRIPT_OUT") {
+            std::fs::write(out, b.page_script("https://www.google.com/search?q=kredi+karti")).unwrap();
+        }
         for url in ["https://www.google.com/search?q=hotel", "https://www.google.com.tr/search?q=otel"] {
             let js = b.page_script(url);
-            for sel in ["#tads", "#tadsb"] {
-                assert!(js.contains(sel), "{url}: {sel} missing");
+            let css = b.cosmetics(url).css;
+            for rule in ["#tads[aria-label]{display:none!important}", "#tadsb[aria-label]{display:none!important}", "div[data-text-ad]{display:none!important}"] {
+                assert!(css.contains(rule), "{url}: {rule} missing");
             }
+            assert!(!css.contains(":has-text(") && !css.contains(":upward("), "{url}: uBO-only selector in CSS");
+            assert!(js.contains("#tads"));
         }
     }
 }

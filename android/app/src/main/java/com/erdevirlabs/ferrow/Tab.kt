@@ -25,6 +25,8 @@ class Tab(var url: String, val id: Long = nextId.incrementAndGet()) {
     var thumb: Bitmap? = null
     var icon: Bitmap? = null
     var iconDirty = false
+    /** Host of the last page that started loading here; the icon is dropped when it changes. */
+    var pageHost: String? = null
     // Blocked on the current page: total, per kind (Native.KINDS) and per blocked host.
     val blocked = AtomicInteger()
     val blockedKinds = AtomicIntegerArray(Native.KINDS.size)
