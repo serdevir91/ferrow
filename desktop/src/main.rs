@@ -6,6 +6,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod blocking;
+mod layout;
+mod look;
+mod shell;
+mod sidebar;
 mod stats;
 mod update;
 #[cfg(windows)]
@@ -22,12 +26,10 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
-use wry::dpi::{LogicalPosition, LogicalSize as WryLogicalSize};
 use wry::http::{Request, Response};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 const VERSION: &str = "0.0.9-beta";
-const UI_HEIGHT: f64 = 88.0;
 const MAX_LIVE: usize = 6;
 const HOME: &str = "ferrow://home/";
 const HOME_PRIVATE: &str = "ferrow://home/?incognito";
@@ -67,6 +69,8 @@ enum Ev {
     SmokeExt(Result<String, String>),
     /// Smoke test: whether the test extension's content script ran on the page.
     SmokeExtRan(bool),
+    /// Message from the sidebar panel webview: (body, page URL).
+    Panel(String, String),
     Lists(bool),
     Update(Option<update::Release>, bool),
     UpdateReady(Result<PathBuf, String>, String),
@@ -96,6 +100,9 @@ struct Msg {
 struct Session {
     tabs: Vec<String>,
     active: usize,
+    /// Lock flag per entry of `tabs` (missing in older files).
+    #[serde(default)]
+    locked: Vec<bool>,
 }
 
 struct Tab {
@@ -109,6 +116,8 @@ struct Tab {
     page: Arc<Mutex<String>>,
     /// Incognito (WebView2 InPrivate): no session, history or stats; data gone with the last such tab.
     private: bool,
+    /// Locked tabs cannot be closed until unlocked.
+    locked: bool,
 }
 
 impl Tab {
@@ -122,6 +131,7 @@ impl Tab {
             blocked: Arc::new(AtomicU32::new(0)),
             page: Arc::new(Mutex::new(String::new())),
             private,
+            locked: false,
         }
     }
 }
@@ -156,6 +166,9 @@ struct App {
     ext_status: String,
     ext_busy: bool,
     stats_saved: Instant,
+    look: look::Prefs,
+    views: shell::Views,
+    stores: sidebar::Stores,
 }
 
 fn data_dir() -> PathBuf {
@@ -192,7 +205,9 @@ fn is_internal(url: &str) -> bool {
 
 fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let uri = req.uri().to_string();
-    let body = if uri.contains("settings") {
+    let body = if let Some(page) = sidebar::page(&uri) {
+        page
+    } else if uri.contains("settings") {
         SETTINGS_HTML
     } else if uri.contains("stats") {
         STATS_HTML
@@ -203,7 +218,7 @@ fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]
     };
     Response::builder()
         .header("Content-Type", "text/html; charset=utf-8")
-        .body(Cow::Borrowed(body.as_bytes()))
+        .body(Cow::Owned(look::inject(body).into_bytes()))
         .unwrap()
 }
 
@@ -230,22 +245,8 @@ fn normalize(input: &str) -> Option<String> {
 }
 
 impl App {
-    fn size(&self) -> (f64, f64) {
-        let s = self.window.inner_size().to_logical::<f64>(self.window.scale_factor());
-        (s.width, s.height)
-    }
-
-    fn ui_rect(&self) -> Rect {
-        let (w, _) = self.size();
-        Rect { position: LogicalPosition::new(0.0, 0.0).into(), size: WryLogicalSize::new(w, UI_HEIGHT).into() }
-    }
-
     fn content_rect(&self) -> Rect {
-        let (w, h) = self.size();
-        Rect {
-            position: LogicalPosition::new(0.0, UI_HEIGHT).into(),
-            size: WryLogicalSize::new(w, (h - UI_HEIGHT).max(1.0)).into(),
-        }
+        shell::to_rect(self.layout().page)
     }
 
     fn build_view(&mut self, idx: usize) -> wry::Result<WebView> {
@@ -355,7 +356,7 @@ impl App {
     }
 
     fn close_tab(&mut self, idx: usize) {
-        if idx >= self.tabs.len() {
+        if idx >= self.tabs.len() || self.tabs[idx].locked {
             return;
         }
         self.tabs.remove(idx);
@@ -393,7 +394,7 @@ impl App {
                 } else {
                     t.url.clone()
                 };
-                serde_json::json!({"id": t.id, "title": title, "active": i == self.active, "sleeping": t.view.is_none(), "private": t.private})
+                serde_json::json!({"id": t.id, "title": title, "active": i == self.active, "sleeping": t.view.is_none(), "private": t.private, "locked": t.locked})
             })
             .collect();
         let (url, blocked) = self
@@ -402,11 +403,12 @@ impl App {
             .map(|t| (if is_internal(&t.url) { String::new() } else { t.url.clone() }, t.blocked.load(Ordering::Relaxed)))
             .unwrap_or_default();
         let store = ferrow_core::crx::store_id(&url).is_some();
-        let state = serde_json::json!({
+        let mut state = serde_json::json!({
             "tabs": tabs, "url": url, "blocked": blocked, "private": self.active_private(), "store": store && !self.ext_busy,
             "adblock": blocking::enabled(), "update": self.update.as_ref().map(|r| r.tag.clone()), "updating": self.updating,
         });
-        let _ = self.ui.evaluate_script(&format!("window.F&&F.render({state})"));
+        self.extend_state(&mut state);
+        self.send_chrome(&format!("window.F&&F.render({state})"));
         self.window.set_title(&match self.tabs.get(self.active) {
             Some(t) if !t.title.is_empty() => format!("{} - Ferrow", t.title),
             _ => "Ferrow".into(),
@@ -417,6 +419,7 @@ impl App {
     fn render_settings(&self) {
         let settings = serde_json::json!({
             "version": VERSION, "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
+            "look": self.look.json(),
         });
         let stats = serde_json::json!({
             "stats": stats::snapshot(), "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
@@ -593,6 +596,9 @@ impl App {
 
     fn on_ui(&mut self, body: &str) {
         let Ok(m) = serde_json::from_str::<Msg>(body) else { return };
+        if self.on_shell_ui(&m) {
+            return;
+        }
         match m.t.as_str() {
             "ready" => self.render(),
             "new" => self.new_tab(HOME),
@@ -675,6 +681,7 @@ impl App {
                 }
             }
             "openExtensions" => self.open_page(EXTENSIONS),
+            "look" | "webPanelAdd" | "webPanelRemove" => self.on_look_msg(&m),
             "extInstall" => self.install_extension(&m.url, None),
             "extFile" => {
                 use base64::Engine as _;
@@ -761,7 +768,7 @@ impl App {
         // Incognito tabs are never saved.
         let normal: Vec<&Tab> = self.tabs.iter().filter(|t| !t.private).collect();
         let active = self.tabs.get(self.active).and_then(|a| normal.iter().position(|t| t.id == a.id)).unwrap_or(0);
-        let s = Session { tabs: normal.iter().map(|t| t.url.clone()).collect(), active };
+        let s = Session { tabs: normal.iter().map(|t| t.url.clone()).collect(), active, locked: normal.iter().map(|t| t.locked).collect() };
         if let Ok(json) = serde_json::to_string(&s) {
             let _ = std::fs::write(self.data.join("session.json"), json);
         }
@@ -861,25 +868,9 @@ fn main() {
         .expect("window");
 
     let mut ctx = WebContext::new(Some(data.join("WebView2")));
-    let p = proxy.clone();
-    let (w, _) = {
-        let s = window.inner_size().to_logical::<f64>(window.scale_factor());
-        (s.width, s.height)
-    };
-    let ui = WebViewBuilder::new_with_web_context(&mut ctx);
-    #[cfg(windows)]
-    let ui = {
-        use wry::WebViewBuilderExtWindows;
-        ui.with_browser_extensions_enabled(true)
-    };
-    let ui = ui
-        .with_bounds(Rect { position: LogicalPosition::new(0.0, 0.0).into(), size: WryLogicalSize::new(w, UI_HEIGHT).into() })
-        .with_html(UI_HTML)
-        .with_ipc_handler(move |req: Request<String>| {
-            let _ = p.send_event(Ev::Ui(req.body().clone()));
-        })
-        .build_as_child(&window)
-        .expect("ui webview");
+    let look = look::Prefs::load(&data.join("ui.json"));
+    look::set_current(&look);
+    let ui = shell::chrome_view(&window, &mut ctx, &proxy, "bar", shell::to_rect(layout::Px { x: 0, y: 0, w: 1, h: 1 })).expect("ui webview");
 
     let mut app = App {
         window,
@@ -899,7 +890,11 @@ fn main() {
         ext_status: String::new(),
         ext_busy: false,
         stats_saved: Instant::now(),
+        look,
+        views: shell::Views::default(),
+        stores: sidebar::Stores::load(&data),
     };
+    app.relayout();
 
     let mut smoke_url = smoke_url;
     if smoke_url.is_some() {
@@ -911,10 +906,11 @@ fn main() {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        for url in &session.tabs {
+        for (i, url) in session.tabs.iter().enumerate() {
             let id = app.next_id;
             app.next_id += 1;
             app.tabs.push(Tab::new(id, url, false));
+            app.tabs[i].locked = session.locked.get(i).copied().unwrap_or(false);
         }
         if app.tabs.is_empty() {
             app.new_tab(HOME);
@@ -954,18 +950,14 @@ fn main() {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 app.save_session();
                 stats::save();
+                app.stores.flush(true);
                 *control_flow = ControlFlow::ExitWithCode(app.exit_code);
             }
-            Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
-                let _ = app.ui.set_bounds(app.ui_rect());
-                let r = app.content_rect();
-                if let Some(v) = app.active_view() {
-                    let _ = v.set_bounds(r);
-                }
-            }
+            Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => app.relayout(),
             Event::UserEvent(ev) => match ev {
                 Ev::Ui(body) => app.on_ui(&body),
                 Ev::TabIpc(body, uri) => app.on_tab_ipc(&body, &uri),
+                Ev::Panel(body, uri) => app.on_panel_ipc(&body, &uri),
                 Ev::Load(id, finished, url) => {
                     if let Some(i) = app.index_of(id) {
                         app.tabs[i].url = logical_url(&url);
@@ -978,6 +970,7 @@ fn main() {
                             }
                         }
                         if finished {
+                            app.record_visit(i);
                             if let Some(s) = app.smoke.as_mut() {
                                 if s.tab == id && !s.loaded {
                                     s.loaded = true;
@@ -999,6 +992,7 @@ fn main() {
                 Ev::Title(id, title) => {
                     if let Some(i) = app.index_of(id) {
                         app.tabs[i].title = title;
+                        app.record_title(i);
                         app.render();
                     }
                 }
@@ -1107,6 +1101,7 @@ fn main() {
                 }
                 Ev::Tick => {
                     app.render();
+                    app.stores.flush(false);
                     if app.stats_saved.elapsed() > Duration::from_secs(30) {
                         app.stats_saved = Instant::now();
                         stats::save();

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Panel</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--on-accent:#0b1220;--soft:#38bdf822;--line:#e3ded6}
+@media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34}}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--card);color:var(--fg);font:13px "Segoe UI",-apple-system,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+header{display:flex;align-items:center;gap:8px;padding:12px 12px 8px;flex:none}
+h1{font-size:15px;margin:0;flex:1;font-weight:600}
+.ghost{font:inherit;font-size:12px;border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:7px;padding:4px 9px;cursor:pointer}
+.ghost:hover{color:var(--fg);border-color:var(--muted)}
+.search{margin:0 12px 8px;flex:none}
+input,textarea{width:100%;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;outline:none}
+input:focus,textarea:focus{border-color:var(--accent)}
+textarea{resize:none;line-height:1.45;min-height:34px;display:block}
+main{flex:1;overflow-y:auto;padding:0 6px 12px;scrollbar-width:thin}
+.day{color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;padding:10px 8px 4px}
+.row{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;cursor:pointer;min-width:0}
+.row:hover{background:var(--soft)}
+.row .ic{width:16px;height:16px;border-radius:4px;flex:none;background:var(--soft);display:grid;place-items:center;color:var(--accent);font-size:10px;font-weight:700;overflow:hidden}
+.row .ic img{width:16px;height:16px}
+.row .t{flex:1;min-width:0}
+.row .t div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .t small{display:block;color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .x{opacity:0;width:22px;height:22px;border-radius:6px;display:grid;place-items:center;color:var(--muted);flex:none;border:0;background:transparent;font:inherit;cursor:pointer}
+.row:hover .x{opacity:1}
+.row .x:hover{background:var(--line);color:var(--fg)}
+.empty{color:var(--muted);text-align:center;padding:36px 16px;line-height:1.5}
+.compose{padding:0 12px 10px;flex:none;display:flex;flex-direction:column;gap:8px}
+button.primary{font:inherit;font-weight:600;border:0;border-radius:8px;padding:7px 14px;background:var(--accent);color:var(--on-accent);cursor:pointer;align-self:flex-end}
+.note{position:relative;background:var(--bg);border:1px solid var(--line);border-radius:8px;margin:0 6px 8px}
+.note textarea{border:0;background:transparent;padding:9px 30px 4px 10px}
+.note small{display:block;color:var(--muted);font-size:11px;padding:0 10px 8px}
+.note .x{position:absolute;top:5px;right:5px;opacity:.6}
+.note:hover .x{opacity:1}
+.hint{color:var(--muted);font-size:12px;line-height:1.45;padding:0 12px 10px}
+</style></head>
+<body>
+<header><h1 id="title"></h1><span id="tools"></span></header>
+<div class="search" id="searchwrap"><input id="q" placeholder="Search" spellcheck="false"></div>
+<div class="compose" id="compose"></div>
+<main id="list"></main>
+<script>
+const send = o => window.ipc.postMessage(JSON.stringify(o));
+const $ = id => document.getElementById(id);
+const kind = location.pathname.replace(/^\/+|\/+$/g, '') || 'bookmarks';
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const TITLES = {bookmarks: 'Bookmarks', history: 'History', notes: 'Notes', add: 'Web panels'};
+$('title').textContent = TITLES[kind] || 'Panel';
+document.title = TITLES[kind] || 'Panel';
+$('searchwrap').style.display = kind === 'bookmarks' || kind === 'history' ? '' : 'none';
+if (kind === 'history') $('tools').innerHTML = '<button class="ghost" id="clear">Clear all</button>';
+if (kind === 'notes') {
+  $('compose').innerHTML = '<textarea id="new" rows="3" placeholder="Write a note… (Ctrl+Enter to save)"></textarea><button class="primary" id="add">Add note</button>';
+  const add = () => { const v = $('new').value; if (v.trim()) { send({t: 'noteAdd', data: v}); $('new').value = ''; } };
+  $('add').onclick = add;
+  $('new').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); add(); } });
+}
+if (kind === 'add') {
+  $('compose').innerHTML = '<input id="url" placeholder="Address, e.g. chat.example.com" spellcheck="false"><input id="name" placeholder="Name (optional)" spellcheck="false"><button class="primary" id="add">Add panel</button>';
+  const add = () => { const v = $('url').value.trim(); if (v) { send({t: 'webPanelAdd', url: v, data: $('name').value.trim()}); $('url').value = ''; $('name').value = ''; } };
+  $('add').onclick = add;
+  ['url', 'name'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter') add(); }));
+}
+document.addEventListener('click', e => { if (e.target.id === 'clear') send({t: 'histClear'}); });
+let timer = 0;
+$('q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => send({t: 'panelQuery', k: $('q').value}), 120); });
+
+const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } };
+const icon = u => { let o = ''; try { o = new URL(u).origin; } catch (e) {} const l = esc((host(u)[0] || '?').toUpperCase());
+  return `<span class="ic"><img src="${esc(o)}/favicon.ico" alt="" onerror="this.outerHTML='${l}'"></span>`; };
+const dayName = t => {
+  const d = new Date(t * 1000), today = new Date(); today.setHours(0, 0, 0, 0);
+  const diff = Math.round((today - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  return diff <= 0 ? 'Today' : diff === 1 ? 'Yesterday' : d.toLocaleDateString(undefined, {weekday: 'long', month: 'short', day: 'numeric'});
+};
+const timeOf = t => new Date(t * 1000).toLocaleTimeString(undefined, {hour: '2-digit', minute: '2-digit'});
+const row = (e, sub, rm) => `<div class="row" data-url="${esc(e.url)}" title="${esc(e.url)}">${icon(e.url)}<div class="t"><div>${esc(e.title || host(e.url))}</div><small>${esc(sub)}</small></div><button class="x" data-rm="${esc(rm)}" title="Remove">✕</button></div>`;
+
+window.F = {
+  state(s) {
+    const list = $('list');
+    if (kind === 'bookmarks') {
+      list.innerHTML = s.items.length ? s.items.map(e => row(e, host(e.url), e.url)).join('')
+        : `<div class="empty">${$('q').value ? 'No matching bookmarks.' : 'No bookmarks yet.<br>Click the star in the address bar to add one.'}</div>`;
+    } else if (kind === 'history') {
+      let day = '', h = '';
+      for (const e of s.items) {
+        const d = dayName(e.time);
+        if (d !== day) { day = d; h += `<div class="day">${esc(d)}</div>`; }
+        h += row(e, `${timeOf(e.time)} · ${host(e.url)}`, e.url);
+      }
+      list.innerHTML = h || `<div class="empty">${$('q').value ? 'Nothing found.' : 'No history yet.'}</div>`;
+    } else if (kind === 'notes') {
+      if (document.activeElement && document.activeElement.closest('.note')) return; // do not disturb typing
+      list.innerHTML = s.notes.length ? s.notes.map(n => `<div class="note" data-id="${n.id}"><textarea rows="1">${esc(n.text)}</textarea><small>${new Date(n.time * 1000).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'})}</small><button class="x" data-note="${n.id}" title="Delete note">✕</button></div>`).join('')
+        : '<div class="empty">No notes yet.</div>';
+      list.querySelectorAll('.note textarea').forEach(fit);
+    } else if (kind === 'add') {
+      const p = s.webPanels || [];
+      list.innerHTML = '<div class="hint">A web panel shows any site in the sidebar, for example a chat or a music player. Click its icon in the sidebar to open or close it.</div>' +
+        (p.length ? p.map(w => row({url: w.url, title: w.title}, w.url, 'web:' + w.id)).join('') : '');
+    }
+  }
+};
+function fit(t) { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }
+$('list').addEventListener('input', e => { if (e.target.matches('.note textarea')) fit(e.target); });
+$('list').addEventListener('focusout', e => {
+  const n = e.target.closest('.note');
+  if (n && e.target.matches('textarea')) send({t: 'noteSave', id: +n.dataset.id, data: e.target.value});
+});
+$('list').addEventListener('click', e => {
+  const note = e.target.closest('[data-note]');
+  if (note) { send({t: 'noteDelete', id: +note.dataset.note}); return; }
+  const rm = e.target.closest('[data-rm]');
+  if (rm) {
+    const v = rm.dataset.rm;
+    send(v.startsWith('web:') ? {t: 'webPanelRemove', id: +v.slice(4)} : {t: kind === 'history' ? 'histRemove' : 'bmRemove', url: v});
+    return;
+  }
+  const r = e.target.closest('.row');
+  if (r && kind !== 'add') send({t: 'panelOpen', url: r.dataset.url, on: e.ctrlKey || e.metaKey});
+});
+$('list').addEventListener('auxclick', e => {
+  const r = e.target.closest('.row');
+  if (r && e.button === 1 && kind !== 'add') send({t: 'panelOpen', url: r.dataset.url, on: true});
+});
+send({t: 'panelReady'});
+</script>
+</body></html>

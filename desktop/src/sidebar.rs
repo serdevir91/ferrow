@@ -1,0 +1,270 @@
+//! Sidebar data: bookmarks, history and notes as small JSON files in the data folder, plus the
+//! `ferrow://panel/<kind>` page that shows them in the sidebar panel.
+
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+pub const PANEL_HTML: &str = include_str!("panel.html");
+/// Shown at `ferrow://downloads/` until the download manager page exists.
+pub const DOWNLOADS_PLACEHOLDER: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Downloads</title>
+<style>:root{--bg:#f4f1ec;--fg:#1d2024}@media (prefers-color-scheme:dark){:root{--bg:#101215;--fg:#eceef1}}
+body{margin:0;height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:15px "Segoe UI",-apple-system,system-ui,sans-serif}</style>
+</head><body>Downloads</body></html>"#;
+
+const HISTORY_MAX: usize = 3000;
+/// Entries sent to the history panel at once.
+const HISTORY_SHOWN: usize = 400;
+
+/// Internal page for a `ferrow://` request URI, if it belongs to the sidebar.
+pub fn page(uri: &str) -> Option<&'static str> {
+    let u = crate::logical_url(uri);
+    if u.starts_with("ferrow://panel") {
+        Some(PANEL_HTML)
+    } else if u.starts_with("ferrow://downloads") {
+        Some(DOWNLOADS_PLACEHOLDER)
+    } else {
+        None
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub time: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub id: u32,
+    pub text: String,
+    #[serde(default)]
+    pub time: u64,
+}
+
+pub struct Stores {
+    dir: PathBuf,
+    pub bookmarks: Vec<Entry>,
+    /// Newest first, one entry per URL.
+    pub history: Vec<Entry>,
+    pub notes: Vec<Note>,
+    history_dirty: bool,
+    history_saved: Instant,
+}
+
+fn read<T: for<'de> Deserialize<'de> + Default>(p: &Path) -> T {
+    std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn write<T: Serialize>(p: &Path, v: &T) {
+    if let Ok(j) = serde_json::to_string(v) {
+        let tmp = p.with_extension("tmp");
+        if std::fs::write(&tmp, j).is_ok() {
+            let _ = std::fs::rename(&tmp, p);
+        }
+    }
+}
+
+impl Stores {
+    pub fn load(dir: &Path) -> Stores {
+        Stores {
+            dir: dir.to_path_buf(),
+            bookmarks: read(&dir.join("bookmarks.json")),
+            history: read(&dir.join("history.json")),
+            notes: read(&dir.join("notes.json")),
+            history_dirty: false,
+            history_saved: Instant::now(),
+        }
+    }
+
+    /// Records a finished page load (callers skip incognito and internal pages).
+    pub fn visit(&mut self, url: &str, title: &str) {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return;
+        }
+        let title = match self.history.iter().position(|e| e.url == url) {
+            Some(i) => {
+                let old = self.history.remove(i);
+                if title.is_empty() { old.title } else { title.to_string() }
+            }
+            None => title.to_string(),
+        };
+        self.history.insert(0, Entry { url: url.to_string(), title, time: now() });
+        self.history.truncate(HISTORY_MAX);
+        self.history_dirty = true;
+    }
+
+    /// A page title arrived after its load event.
+    pub fn title(&mut self, url: &str, title: &str) {
+        if let Some(e) = self.history.iter_mut().take(20).find(|e| e.url == url) {
+            if e.title != title {
+                e.title = title.to_string();
+                self.history_dirty = true;
+            }
+        }
+        if let Some(b) = self.bookmarks.iter_mut().find(|b| b.url == url && b.title.is_empty()) {
+            b.title = title.to_string();
+            self.save_bookmarks();
+        }
+    }
+
+    /// History is written at most every 10 s (`force` on exit).
+    pub fn flush(&mut self, force: bool) {
+        if self.history_dirty && (force || self.history_saved.elapsed().as_secs() >= 10) {
+            write(&self.dir.join("history.json"), &self.history);
+            self.history_dirty = false;
+            self.history_saved = Instant::now();
+        }
+    }
+
+    pub fn is_bookmarked(&self, url: &str) -> bool {
+        !url.is_empty() && self.bookmarks.iter().any(|b| b.url == url)
+    }
+
+    /// Adds or removes a bookmark; returns true when the page is bookmarked afterwards.
+    pub fn toggle_bookmark(&mut self, url: &str, title: &str) -> bool {
+        if url.is_empty() {
+            return false;
+        }
+        let on = if self.is_bookmarked(url) {
+            self.bookmarks.retain(|b| b.url != url);
+            false
+        } else {
+            self.bookmarks.insert(0, Entry { url: url.to_string(), title: title.to_string(), time: now() });
+            true
+        };
+        self.save_bookmarks();
+        on
+    }
+
+    pub fn remove_bookmark(&mut self, url: &str) {
+        self.bookmarks.retain(|b| b.url != url);
+        self.save_bookmarks();
+    }
+
+    fn save_bookmarks(&self) {
+        write(&self.dir.join("bookmarks.json"), &self.bookmarks);
+    }
+
+    pub fn remove_history(&mut self, url: &str) {
+        self.history.retain(|e| e.url != url);
+        self.history_dirty = true;
+        self.flush(true);
+    }
+
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+        self.history_dirty = true;
+        self.flush(true);
+    }
+
+    pub fn add_note(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let id = self.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        self.notes.insert(0, Note { id, text: text.to_string(), time: now() });
+        self.save_notes();
+    }
+
+    pub fn edit_note(&mut self, id: u32, text: &str) {
+        if text.trim().is_empty() {
+            return self.delete_note(id);
+        }
+        if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) {
+            if n.text != text {
+                n.text = text.to_string();
+                n.time = now();
+                self.save_notes();
+            }
+        }
+    }
+
+    pub fn delete_note(&mut self, id: u32) {
+        self.notes.retain(|n| n.id != id);
+        self.save_notes();
+    }
+
+    fn save_notes(&self) {
+        write(&self.dir.join("notes.json"), &self.notes);
+    }
+
+    /// Panel page state for `kind`; `query` filters bookmarks and history.
+    pub fn panel_state(&self, kind: &str, query: &str) -> serde_json::Value {
+        let q = query.trim().to_lowercase();
+        let hit = |e: &&Entry| q.is_empty() || e.url.to_lowercase().contains(&q) || e.title.to_lowercase().contains(&q);
+        match kind {
+            "bookmarks" => serde_json::json!({ "items": self.bookmarks.iter().filter(hit).collect::<Vec<_>>() }),
+            "history" => serde_json::json!({ "items": self.history.iter().filter(hit).take(HISTORY_SHOWN).collect::<Vec<_>>() }),
+            "notes" => serde_json::json!({ "notes": self.notes }),
+            _ => serde_json::json!({}),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ferrow-sidebar-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn history_dedupes_and_persists() {
+        let d = tmp("hist");
+        let mut s = Stores::load(&d);
+        s.visit("https://a.example/", "A");
+        s.visit("https://b.example/", "B");
+        s.visit("https://a.example/", "");
+        s.visit("ferrow://settings/", "Settings");
+        assert_eq!(s.history.iter().map(|e| e.url.as_str()).collect::<Vec<_>>(), ["https://a.example/", "https://b.example/"]);
+        assert_eq!(s.history[0].title, "A");
+        s.flush(true);
+        let s2 = Stores::load(&d);
+        assert_eq!(s2.history.len(), 2);
+        let st = s2.panel_state("history", "b.ex");
+        assert_eq!(st["items"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn bookmarks_and_notes() {
+        let d = tmp("bm");
+        let mut s = Stores::load(&d);
+        assert!(s.toggle_bookmark("https://a.example/", "A"));
+        assert!(s.is_bookmarked("https://a.example/"));
+        assert!(!s.toggle_bookmark("https://a.example/", "A"));
+        assert!(s.bookmarks.is_empty());
+        s.toggle_bookmark("https://c.example/", "");
+        s.title("https://c.example/", "C");
+        s.add_note("  first  ");
+        s.add_note("second");
+        s.edit_note(1, "first edited");
+        let s2 = Stores::load(&d);
+        assert_eq!(s2.bookmarks[0].title, "C");
+        assert_eq!(s2.notes.len(), 2);
+        assert_eq!(s2.notes[1].text, "first edited");
+        s.edit_note(2, "  ");
+        assert_eq!(Stores::load(&d).notes.len(), 1);
+    }
+
+    #[test]
+    fn panel_and_downloads_pages() {
+        assert!(page("ferrow://panel/notes").is_some());
+        assert!(page("http://ferrow.panel/history").is_some());
+        assert_eq!(page("ferrow://downloads/"), Some(DOWNLOADS_PLACEHOLDER));
+        assert!(page("ferrow://settings/").is_none());
+    }
+}

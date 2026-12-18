@@ -1,0 +1,245 @@
+//! Customizable desktop look: tab bar side, sidebar, panel, theme and colours.
+//! Saved as `ui.json` in the data folder. The current theme style is kept in a static so the
+//! `ferrow://` protocol handler can inject it into every internal page it serves.
+
+use std::path::Path;
+use std::sync::RwLock;
+
+use serde::{Deserialize, Serialize};
+
+use crate::layout::{Edge, TabSide};
+
+pub const DEFAULT_ACCENT: &str = "#38BDF8";
+/// Accent presets, same set as Android `Palette.ACCENTS`.
+pub const PRESETS: [(&str, &str); 7] = [
+    ("Sky", "#38BDF8"),
+    ("Orange", "#FF7A1A"),
+    ("Blue", "#3D8BFF"),
+    ("Green", "#2DBE6C"),
+    ("Purple", "#9B6BFF"),
+    ("Red", "#FF4D5E"),
+    ("Teal", "#14B8A6"),
+];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WebPanel {
+    pub id: u32,
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub tabs: TabSide,
+    /// Sidebar strip edge; `None` = off.
+    pub sidebar: Option<Edge>,
+    /// Open panel ("bookmarks", "history", "downloads", "notes", "add", "web:<id>"); empty = closed.
+    pub panel: String,
+    pub panel_width: f64,
+    pub tab_width: f64,
+    /// "system", "light" or "dark".
+    pub theme: String,
+    /// `#RRGGBB`.
+    pub accent: String,
+    /// Optional chrome background `#RRGGBB`; empty = theme default.
+    pub chrome_bg: String,
+    pub web_panels: Vec<WebPanel>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            tabs: TabSide::Top,
+            sidebar: Some(Edge::Left),
+            panel: String::new(),
+            panel_width: 320.0,
+            tab_width: crate::layout::VTABS,
+            theme: "system".into(),
+            accent: DEFAULT_ACCENT.into(),
+            chrome_bg: String::new(),
+            web_panels: Vec::new(),
+        }
+    }
+}
+
+impl Prefs {
+    pub fn load(path: &Path) -> Prefs {
+        let mut p: Prefs = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        p.sanitize();
+        p
+    }
+
+    pub fn save(&self, path: &Path) {
+        if let Ok(j) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(path, j);
+        }
+    }
+
+    /// Repairs values a hand-edited or older file may carry.
+    pub fn sanitize(&mut self) {
+        self.accent = parse_hex(&self.accent).map(hex).unwrap_or_else(|| DEFAULT_ACCENT.into());
+        self.chrome_bg = parse_hex(&self.chrome_bg).map(hex).unwrap_or_default();
+        if !matches!(self.theme.as_str(), "system" | "light" | "dark") {
+            self.theme = "system".into();
+        }
+        self.panel_width = if self.panel_width.is_finite() { self.panel_width.clamp(crate::layout::PANEL_MIN, crate::layout::PANEL_MAX) } else { 320.0 };
+        self.tab_width = if self.tab_width.is_finite() { self.tab_width.clamp(crate::layout::VTABS_MIN, crate::layout::VTABS_MAX) } else { crate::layout::VTABS };
+        if self.sidebar.is_none() {
+            self.panel.clear();
+        }
+    }
+
+    /// Applies one setting from the settings page (`key`, `value` strings). Returns false for an unknown key.
+    pub fn set(&mut self, key: &str, value: &str) -> bool {
+        match key {
+            "tabs" => match serde_json::from_value::<TabSide>(serde_json::Value::String(value.into())) {
+                Ok(t) => self.tabs = t,
+                Err(_) => return false,
+            },
+            "sidebar" => {
+                self.sidebar = match value {
+                    "left" => Some(Edge::Left),
+                    "right" => Some(Edge::Right),
+                    _ => None,
+                }
+            }
+            "theme" => self.theme = value.into(),
+            "accent" => self.accent = value.into(),
+            "chromeBg" => self.chrome_bg = value.into(),
+            _ => return false,
+        }
+        self.sanitize();
+        true
+    }
+
+    /// State sent to the chrome and the internal pages.
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "tabs": self.tabs, "sidebar": self.sidebar, "panel": self.panel, "theme": self.theme,
+            "accent": self.accent, "onAccent": on_accent(&self.accent), "chromeBg": self.chrome_bg,
+            "chromeFg": if self.chrome_bg.is_empty() { "" } else { on_background(&self.chrome_bg) },
+            "webPanels": self.web_panels, "presets": PRESETS.iter().map(|(n, c)| serde_json::json!({"name": n, "color": c})).collect::<Vec<_>>(),
+        })
+    }
+}
+
+pub fn parse_hex(s: &str) -> Option<(u8, u8, u8)> {
+    let h = s.trim().strip_prefix('#')?;
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+fn hex((r, g, b): (u8, u8, u8)) -> String {
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+/// Text colour on an accent fill, the exact Android `Palette.onAccent` rule (YIQ brightness).
+pub fn on_accent(accent: &str) -> &'static str {
+    let (r, g, b) = parse_hex(accent).unwrap_or((0x38, 0xBD, 0xF8));
+    if r as u32 * 299 + g as u32 * 587 + b as u32 * 114 > 153_000 { "#0B1220" } else { "#FFFFFF" }
+}
+
+/// Main text colour on a custom chrome background (same rule, softer near-white).
+pub fn on_background(bg: &str) -> &'static str {
+    if on_accent(bg) == "#FFFFFF" { "#ECEEF1" } else { "#1B1D21" }
+}
+
+static STYLE: RwLock<String> = RwLock::new(String::new());
+
+/// CSS for the internal pages (settings, stats, extensions, home, panels): accent, text on accent
+/// and, for a fixed theme, the full palette (overrides the pages' own `prefers-color-scheme` rules).
+pub fn page_css(p: &Prefs) -> String {
+    let (r, g, b) = parse_hex(&p.accent).unwrap_or((0x38, 0xBD, 0xF8));
+    let mut css = format!(
+        ":root{{--accent:{};--on-accent:{};--soft:rgba({r},{g},{b},.14)}}",
+        p.accent,
+        on_accent(&p.accent)
+    );
+    match p.theme.as_str() {
+        "light" => css.push_str(":root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--line:#e3ded6;--track:#ece7df;color-scheme:light}"),
+        "dark" => css.push_str(":root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34;--track:#262a30;color-scheme:dark}"),
+        _ => css.push_str(":root{color-scheme:light dark}"),
+    }
+    css
+}
+
+/// Makes `p` the look the protocol handler injects into internal pages from now on.
+pub fn set_current(p: &Prefs) {
+    if let Ok(mut s) = STYLE.write() {
+        *s = page_css(p);
+    }
+}
+
+/// Inserts the current theme style right before `</head>` (after the page's own styles, so it wins).
+pub fn inject(html: &str) -> String {
+    let css = STYLE.read().map(|s| s.clone()).unwrap_or_default();
+    let tag = format!("<style id=\"ferrow-theme\">{css}</style>");
+    match html.find("</head>") {
+        Some(i) => format!("{}{tag}{}", &html[..i], &html[i..]),
+        None => format!("{tag}{html}"),
+    }
+}
+
+/// Script that swaps the theme style of an already open internal page.
+pub fn apply_script() -> String {
+    let css = STYLE.read().map(|s| s.clone()).unwrap_or_default();
+    format!(
+        "(function(){{let s=document.getElementById('ferrow-theme');if(!s){{s=document.createElement('style');s.id='ferrow-theme';document.head.appendChild(s)}}s.textContent={}}})()",
+        serde_json::Value::String(css)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn on_accent_matches_android_rule() {
+        assert_eq!(on_accent("#38BDF8"), "#0B1220"); // sky: dark text
+        assert_eq!(on_accent("#FFFFFF"), "#0B1220");
+        assert_eq!(on_accent("#3D8BFF"), "#FFFFFF"); // blue: 61*299+139*587+255*114 = 128,902
+        assert_eq!(on_accent("#9B6BFF"), "#FFFFFF");
+        assert_eq!(on_accent("#000000"), "#FFFFFF");
+        assert_eq!(on_accent("#FF7A1A"), "#FFFFFF"); // orange: 150,823, just under the line
+        assert_eq!(on_accent("#FACC15"), "#0B1220"); // yellow
+    }
+
+    #[test]
+    fn sanitize_repairs_bad_values() {
+        let mut p = Prefs { accent: "red".into(), chrome_bg: "#12".into(), theme: "neon".into(), panel_width: f64::NAN, sidebar: None, panel: "notes".into(), ..Prefs::default() };
+        p.sanitize();
+        assert_eq!(p.accent, DEFAULT_ACCENT);
+        assert_eq!(p.chrome_bg, "");
+        assert_eq!(p.theme, "system");
+        assert_eq!(p.panel_width, 320.0);
+        assert!(p.panel.is_empty());
+        assert!(p.set("accent", "#ff4d5e"));
+        assert_eq!(p.accent, "#FF4D5E");
+        assert!(p.set("tabs", "left"));
+        assert_eq!(p.tabs, TabSide::Left);
+        assert!(!p.set("tabs", "middle"));
+        assert!(p.set("sidebar", "off"));
+        assert_eq!(p.sidebar, None);
+    }
+
+    #[test]
+    fn inject_goes_before_head_end() {
+        set_current(&Prefs { accent: "#3D8BFF".into(), theme: "dark".into(), ..Prefs::default() });
+        let out = inject("<html><head><style>a{}</style></head><body></body></html>");
+        let i = out.find("ferrow-theme").unwrap();
+        assert!(i > out.find("a{}").unwrap() && i < out.find("</head>").unwrap());
+        assert!(out.contains("--on-accent:#FFFFFF") && out.contains("color-scheme:dark"));
+    }
+
+    #[test]
+    fn old_file_without_new_fields_loads() {
+        let p: Prefs = serde_json::from_str(r#"{"tabs":"right"}"#).unwrap();
+        assert_eq!(p.tabs, TabSide::Right);
+        assert_eq!(p.accent, DEFAULT_ACCENT);
+    }
+}
