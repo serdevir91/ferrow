@@ -1567,6 +1567,9 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             v.settings.forceDark = if (p.darkenPages && !pal.light) WebSettings.FORCE_DARK_ON else WebSettings.FORCE_DARK_OFF
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(v, !p.blockThirdPartyCookies)
+        // Ferrow's password manager on: keep Android autofill (Google, Bitwarden...) out so only one asks.
+        v.importantForAutofill = if (p.savePasswords) View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS else View.IMPORTANT_FOR_AUTOFILL_AUTO
+        @Suppress("DEPRECATION") v.settings.saveFormData = !p.savePasswords // WebView gates its autofill provider on this
     }
 
     private fun blockingOn(pageUrl: String?) = adblock && Filters.ready && (pageUrl == null || Prefs.host(pageUrl) !in allowSites)

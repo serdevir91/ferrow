@@ -81,7 +81,7 @@ class SettingsActivity : Activity() {
 
         section("Passwords and data")
         action("Passwords", "Saved logins, locked with your screen lock") { startActivity(Intent(this, PasswordsActivity::class.java)) }
-        toggle("Offer to save passwords", "Ask after you sign in; fill bar on login fields", { p.savePasswords }) { p.savePasswords = it }
+        toggle("Offer to save passwords", "Off: Android autofill (Google, Bitwarden …) fills instead", { p.savePasswords }) { p.savePasswords = it }
         action("Import and export", "Bookmarks, history and passwords from other browsers; Ferrow backup") {
             startActivity(Intent(this, ImportExportActivity::class.java))
         }
