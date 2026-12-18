@@ -1,0 +1,195 @@
+package com.erdevirlabs.ferrow
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.net.Uri
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Log
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.util.concurrent.Executors
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Saved logins in their own database (`passwords.db`). Origin and username are plain text; the
+ * password is AES-256-GCM encrypted with a key that never leaves the Android Keystore.
+ * All calls block: run them on [io].
+ */
+class Passwords private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "passwords.db", null, 1) {
+    data class Login(val id: Long, val origin: String, val username: String, val password: String, val created: Long, val used: Long)
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE logins(id INTEGER PRIMARY KEY AUTOINCREMENT, origin TEXT NOT NULL, username TEXT NOT NULL, " +
+            "secret BLOB NOT NULL, created INTEGER, used INTEGER, changed INTEGER, UNIQUE(origin, username))")
+        db.execSQL("CREATE INDEX logins_origin ON logins(origin)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {}
+
+    fun all(): List<Login> = query("SELECT id,origin,username,secret,created,used FROM logins ORDER BY origin, username COLLATE NOCASE", emptyArray())
+
+    /** Logins for [origin]; also the www / bare host twin and the http version of an https page. */
+    fun forOrigin(origin: String): List<Login> {
+        val o = origin(origin) ?: return emptyList()
+        val u = Uri.parse(o)
+        val host = u.host ?: return emptyList()
+        val port = if (u.port > 0) ":${u.port}" else ""
+        val twin = if (host.startsWith("www.")) host.removePrefix("www.") else "www.$host"
+        val schemes = if (u.scheme == "https") listOf("https", "http") else listOf("http")
+        val origins = schemes.flatMap { s -> listOf("$s://$host$port", "$s://$twin$port") }
+        val marks = origins.joinToString(",") { "?" }
+        return query("SELECT id,origin,username,secret,created,used FROM logins WHERE origin IN ($marks) ORDER BY used DESC", origins.toTypedArray())
+            .sortedBy { if (it.origin == o) 0 else 1 }
+    }
+
+    /** Insert or update; returns the row id (-1 when [origin] is not a web address or the password is empty). */
+    fun save(origin: String, username: String, password: String): Long {
+        val o = origin(origin) ?: return -1
+        if (password.isEmpty()) return -1
+        return put(writableDatabase, o, username, password).first
+    }
+
+    fun delete(id: Long) { writableDatabase.delete("logins", "id=?", arrayOf(id.toString())) }
+
+    fun markUsed(id: Long) {
+        writableDatabase.update("logins", ContentValues().apply { put("used", System.currentTimeMillis()) }, "id=?", arrayOf(id.toString()))
+    }
+
+    /** Changes the username and password of row [id]; false if another login already has that username. */
+    fun update(id: Long, username: String, password: String): Boolean = try {
+        writableDatabase.update("logins", ContentValues().apply {
+            put("username", username); put("secret", Crypto.encrypt(password)); put("changed", System.currentTimeMillis())
+        }, "id=?", arrayOf(id.toString())) > 0
+    } catch (e: android.database.sqlite.SQLiteConstraintException) { false }
+
+    /** Imports (origin-or-url, username, password) triples; returns how many were added or changed. */
+    fun importMany(list: List<Triple<String, String, String>>): Int {
+        val db = writableDatabase
+        var n = 0
+        db.beginTransaction()
+        try {
+            for ((site, user, pass) in list) {
+                val o = origin(site) ?: continue
+                if (pass.isEmpty()) continue
+                if (put(db, o, user, pass).second) n++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return n
+    }
+
+    /** No UPSERT (old SQLite): update when the username exists, else insert. Returns id and whether anything changed. */
+    private fun put(db: SQLiteDatabase, origin: String, username: String, password: String): Pair<Long, Boolean> {
+        val now = System.currentTimeMillis()
+        db.rawQuery("SELECT id,secret FROM logins WHERE origin=? AND username=?", arrayOf(origin, username)).use { c ->
+            if (c.moveToFirst()) {
+                val id = c.getLong(0)
+                val same = try { Crypto.decrypt(c.getBlob(1)) == password } catch (e: Exception) { false }
+                if (same) return id to false
+                db.update("logins", ContentValues().apply { put("secret", Crypto.encrypt(password)); put("changed", now) }, "id=?", arrayOf(id.toString()))
+                return id to true
+            }
+        }
+        val id = db.insertWithOnConflict("logins", null, ContentValues().apply {
+            put("origin", origin); put("username", username); put("secret", Crypto.encrypt(password))
+            put("created", now); put("used", now); put("changed", now)
+        }, SQLiteDatabase.CONFLICT_IGNORE)
+        return id to (id != -1L)
+    }
+
+    private fun query(sql: String, args: Array<String>): List<Login> {
+        val out = ArrayList<Login>()
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                // A row the key cannot open (key lost after a restore) is skipped, never shown empty.
+                val pw = try { Crypto.decrypt(c.getBlob(3)) } catch (e: Exception) { Log.w(TAG, "cannot decrypt login ${c.getLong(0)}"); continue }
+                out.add(Login(c.getLong(0), c.getString(1), c.getString(2) ?: "", pw, c.getLong(4), c.getLong(5)))
+            }
+        }
+        return out
+    }
+
+    companion object {
+        private const val TAG = "FerrowPasswords"
+        @Volatile private var instance: Passwords? = null
+        fun get(ctx: Context): Passwords = instance ?: synchronized(this) { instance ?: Passwords(ctx.applicationContext).also { instance = it } }
+
+        /** Single background thread for password database work. */
+        val io = Executors.newSingleThreadExecutor { r -> Thread(r, "passwords").apply { isDaemon = true } }
+
+        /** scheme://host[:port], lowercase; a bare host gets https. Null for anything that is not http(s). */
+        fun origin(url: String?): String? {
+            var s = url?.trim() ?: return null
+            if (s.isEmpty()) return null
+            if (!s.contains("://")) s = "https://$s"
+            val u = try { Uri.parse(s) } catch (e: Exception) { return null }
+            val scheme = u.scheme?.lowercase() ?: return null
+            if (scheme != "http" && scheme != "https") return null
+            val host = u.host?.lowercase()?.trimEnd('.')?.takeIf { it.isNotEmpty() } ?: return null
+            val port = u.port
+            val keep = port > 0 && !(scheme == "http" && port == 80) && !(scheme == "https" && port == 443)
+            return "$scheme://$host" + (if (keep) ":$port" else "")
+        }
+
+        private const val LOWER = "abcdefghijkmnopqrstuvwxyz"
+        private const val UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+        private const val DIGITS = "23456789"
+        private const val SYMBOLS = "!@#$%^&*-_=+?"
+
+        /** Strong random password: [length] chars with at least one lower, upper, digit and symbol. */
+        fun generate(length: Int = 16): String {
+            val r = SecureRandom()
+            val all = LOWER + UPPER + DIGITS + SYMBOLS
+            val chars = mutableListOf(LOWER[r.nextInt(LOWER.length)], UPPER[r.nextInt(UPPER.length)],
+                DIGITS[r.nextInt(DIGITS.length)], SYMBOLS[r.nextInt(SYMBOLS.length)])
+            while (chars.size < length) chars.add(all[r.nextInt(all.length)])
+            for (i in chars.indices.reversed()) { val j = r.nextInt(i + 1); val t = chars[i]; chars[i] = chars[j]; chars[j] = t }
+            return chars.joinToString("")
+        }
+    }
+}
+
+/** AES-256-GCM with a non-exportable Android Keystore key. Blob = iv length, iv, ciphertext+tag. */
+private object Crypto {
+    private const val ALIAS = "ferrow_passwords"
+    @Volatile private var cached: SecretKey? = null
+
+    @Synchronized private fun key(): SecretKey {
+        cached?.let { return it }
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val k = (ks.getKey(ALIAS, null) as? SecretKey) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build())
+            generateKey()
+        }
+        cached = k
+        return k
+    }
+
+    fun encrypt(plain: String): ByteArray {
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, key())
+        val iv = c.iv
+        val ct = c.doFinal(plain.toByteArray(Charsets.UTF_8))
+        return byteArrayOf(iv.size.toByte()) + iv + ct
+    }
+
+    fun decrypt(blob: ByteArray): String {
+        val n = blob[0].toInt()
+        require(n in 12..16 && blob.size > 1 + n)
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, blob, 1, n))
+        return String(c.doFinal(blob, 1 + n, blob.size - 1 - n), Charsets.UTF_8)
+    }
+}
