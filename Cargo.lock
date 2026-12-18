@@ -644,6 +644,7 @@ name = "ferrow-desktop"
 version = "0.0.9"
 dependencies = [
  "base64 0.22.1",
+ "dirs",
  "ferrow-core",
  "serde",
  "serde_json",

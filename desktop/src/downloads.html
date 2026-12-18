@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Downloads</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--soft:#38bdf822;--line:#e3ded6;--track:#ece7df;--bad:#d9534f;--ok:#2e9d62}
+@media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34;--track:#262a30;--bad:#f07a76;--ok:#4caf7a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px "Segoe UI",system-ui,sans-serif;padding:40px 16px}
+main{max-width:760px;margin:0 auto}
+header{display:flex;align-items:center;gap:14px;margin-bottom:18px}
+header .ic{width:48px;height:48px;border-radius:12px;background:linear-gradient(135deg,#38bdf8,#3b82f6);display:grid;place-items:center;flex:none}
+header h1{font-size:26px;margin:0}
+header p{margin:2px 0 0;color:var(--muted);font-size:14px}
+header .grow{flex:1}
+button{font:inherit;border:0;border-radius:10px;padding:7px 14px;background:var(--accent);color:#111;font-weight:600;cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--fg);font-weight:500}
+button.ghost:hover{background:var(--soft)}
+button.danger{color:var(--bad)}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin-bottom:14px}
+.empty{color:var(--muted);text-align:center;padding:36px 0}
+.item{display:flex;gap:14px;padding:14px 0;border-top:1px solid var(--line)}
+.item:first-child{border-top:0;padding-top:4px}
+.item:last-child{padding-bottom:4px}
+.file{width:40px;height:40px;border-radius:10px;background:var(--soft);color:var(--accent);display:grid;place-items:center;font-size:11px;font-weight:700;flex:none;text-transform:uppercase;overflow:hidden}
+.body{flex:1;min-width:0}
+.name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.name.gone{text-decoration:line-through;color:var(--muted)}
+.meta{color:var(--muted);font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta .err{color:var(--bad)}
+.meta .okc{color:var(--ok)}
+.bar{height:6px;border-radius:3px;background:var(--track);margin:8px 0 2px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:3px;background:var(--accent);transition:width .4s}
+.bar.paused i{background:var(--muted)}
+.bar.unknown i{width:30%!important;animation:slide 1.2s linear infinite}
+@keyframes slide{from{margin-left:-30%}to{margin-left:100%}}
+.acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.acts button{padding:5px 11px;font-size:13px}
+.details{margin-top:10px;font-size:13px;color:var(--muted);display:grid;grid-template-columns:auto 1fr;gap:3px 12px}
+.details b{font-weight:500;color:var(--fg);word-break:break-all;user-select:text}
+.tag{display:inline-block;font-size:11px;padding:1px 6px;border-radius:6px;background:#a78bfa33;color:#8b6fe0;margin-left:6px;vertical-align:1px}
+h2{font-size:15px;margin:0 0 12px}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.row label{min-width:190px}
+.row:last-child{margin-bottom:0}
+select,input[type=text]{font:inherit;border:1px solid var(--line);border-radius:10px;padding:7px 10px;background:var(--bg);color:var(--fg)}
+input[type=text]{flex:1;min-width:200px}
+#note{color:var(--muted);font-size:14px;min-height:1.2em;margin-top:8px}
+</style></head>
+<body><main>
+<header>
+  <div class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="#fff"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg></div>
+  <div class="grow"><h1>Downloads</h1><p id="summary">No downloads yet</p></div>
+  <button class="ghost" id="clear">Clear finished</button>
+</header>
+<section id="list"><div class="empty">Files you download appear here. Unfinished downloads continue after a restart.</div></section>
+<section>
+  <h2>Settings</h2>
+  <div class="row">
+    <label for="conn">Connections per download</label>
+    <select id="conn"><option>1</option><option>2</option><option>4</option><option>8</option></select>
+  </div>
+  <div class="row">
+    <label for="dir">Download folder</label>
+    <input type="text" id="dir" spellcheck="false">
+  </div>
+  <div class="row">
+    <label></label>
+    <button id="saveDir">Save folder</button>
+    <button class="ghost" id="defDir">Use system Downloads</button>
+    <button class="ghost" id="openDir">Open folder</button>
+  </div>
+  <div id="note"></div>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const send = (k, data) => window.ipc.postMessage(JSON.stringify({t: 'dl', k, data: String(data ?? '')}));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const open = new Set();
+let sure = ''; // id whose "Delete file" was clicked once
+let last = null;
+
+function size(b) {
+  if (b < 0) return '?';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return (i ? b.toFixed(b < 10 ? 1 : 0) : b) + ' ' + u[i];
+}
+function dur(s) {
+  if (s < 0) return '';
+  if (s < 60) return s + ' s left';
+  if (s < 3600) return Math.round(s / 60) + ' min left';
+  return Math.floor(s / 3600) + ' h ' + Math.round(s % 3600 / 60) + ' min left';
+}
+function ext(n) { const m = /\.([a-z0-9]{1,4})$/i.exec(n); return m ? m[1] : 'file'; }
+function when(ms) { return ms ? new Date(ms).toLocaleString() : ''; }
+
+function line(d) {
+  const of = d.total > 0 ? `${size(d.done)} of ${size(d.total)}` : size(d.done);
+  switch (d.status) {
+    case 'running': return [of, d.speed > 0 ? size(d.speed) + '/s' : 'Connecting…', dur(d.eta)].filter(Boolean).join(' · ');
+    case 'queued': return `Waiting · ${of}`;
+    case 'paused': return `Paused · ${of}` + (d.resumable || d.done === 0 ? '' : ' · will start again (server cannot resume)');
+    case 'failed': return `<span class="err">Failed: ${esc(d.error || 'unknown error')}</span> · ${of}`;
+    case 'done': return d.exists ? `<span class="okc">Done</span> · ${size(d.total)} · ${esc(d.host)}` : 'File deleted or moved';
+  }
+  return '';
+}
+
+function actions(d) {
+  const b = (k, label, cls = 'ghost') => `<button class="${cls}" data-k="${k}" data-id="${d.id}">${label}</button>`;
+  switch (d.status) {
+    case 'running': case 'queued': return b('pause', 'Pause') + b('cancel', 'Cancel', 'ghost danger');
+    case 'paused': return b('resume', 'Resume', '') + b('cancel', 'Cancel', 'ghost danger');
+    case 'failed': return b('retry', 'Retry', '') + b('cancel', 'Remove', 'ghost danger');
+    case 'done': return (d.exists ? b('open', 'Open', '') + b('reveal', 'Show in folder') : '') + b('remove', 'Remove from list') + (d.exists ? b('delete', sure === d.id ? 'Click again to delete' : 'Delete file', 'ghost danger') : '');
+  }
+  return '';
+}
+
+function details(d) {
+  const sha = d.sha256 ? `<b>${d.sha256}</b>` : (d.status === 'done' && d.exists ? `<span><button class="ghost" data-k="hash" data-id="${d.id}">Compute</button></span>` : '<span>—</span>');
+  return `<div class="details">
+    <span>Address</span><b>${esc(d.url)}</b>
+    <span>Saved to</span><b>${esc(d.path || '—')}</b>
+    <span>Started</span><b>${esc(when(d.created))}</b>
+    ${d.finished ? `<span>Finished</span><b>${esc(when(d.finished))}</b>` : ''}
+    <span>Resume</span><b>${d.resumable ? 'Supported (Range)' : 'Not supported by the server'}</b>
+    ${d.status === 'running' ? `<span>Connections</span><b>${d.connections}</b>` : ''}
+    <span>SHA-256</span>${sha}
+  </div>`;
+}
+
+function render(s) {
+  if (!s.ready) return;
+  const items = s.items;
+  const active = items.filter(d => d.status === 'running' || d.status === 'queued');
+  const speed = active.reduce((a, d) => a + d.speed, 0);
+  $('summary').textContent = !items.length ? 'No downloads yet'
+    : active.length ? `${active.length} active · ${size(speed)}/s` : `${items.length} download${items.length > 1 ? 's' : ''}`;
+  $('clear').style.display = items.some(d => d.status === 'done') ? '' : 'none';
+  if (!items.length) {
+    $('list').innerHTML = '<div class="empty">Files you download appear here. Unfinished downloads continue after a restart.</div>';
+  } else {
+    $('list').innerHTML = items.map(d => {
+      const pct = d.total > 0 ? Math.min(100, d.done * 100 / d.total) : 0;
+      const showBar = d.status !== 'done' && d.status !== 'failed';
+      const barCls = d.status === 'paused' || d.status === 'queued' ? 'paused' : (d.total <= 0 ? 'unknown' : '');
+      return `<div class="item">
+        <div class="file">${esc(ext(d.name))}</div>
+        <div class="body">
+          <div class="name${d.status === 'done' && !d.exists ? ' gone' : ''}" title="${esc(d.name)}">${esc(d.name)}${d.incognito ? '<span class="tag">Incognito</span>' : ''}</div>
+          <div class="meta">${line(d)}</div>
+          ${showBar ? `<div class="bar ${barCls}"><i style="width:${pct.toFixed(1)}%"></i></div>` : ''}
+          <div class="acts">${actions(d)}<button class="ghost" data-k="details" data-id="${d.id}">${open.has(d.id) ? 'Hide details' : 'Details'}</button></div>
+          ${open.has(d.id) ? details(d) : ''}
+        </div>
+      </div>`;
+    }).join('');
+  }
+  $('conn').value = String(s.connections);
+  if (document.activeElement !== $('dir') && $('dir').dataset.v !== s.dir) { $('dir').value = s.dir; $('dir').dataset.v = s.dir; }
+  $('note').textContent = s.note || '';
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('state.json', {cache: 'no-store'});
+    last = await r.json();
+    render(last);
+  } catch (e) { /* the shell may also push state through F.state */ }
+}
+
+window.F = { state(s) { last = s; render(s); } };
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('button[data-k]');
+  if (!b) return;
+  const {k, id} = b.dataset;
+  if (k === 'details') {
+    open.has(id) ? open.delete(id) : open.add(id);
+    if (last) render(last);
+    return;
+  }
+  if (k === 'delete' && sure !== id) {
+    sure = id;
+    if (last) render(last);
+    setTimeout(() => { if (sure === id) { sure = ''; if (last) render(last); } }, 4000);
+    return;
+  }
+  sure = '';
+  send(k, id);
+  setTimeout(refresh, 150);
+});
+$('clear').onclick = () => { send('clear'); setTimeout(refresh, 150); };
+$('conn').onchange = () => { send('connections', $('conn').value); setTimeout(refresh, 150); };
+$('saveDir').onclick = () => { send('folder', $('dir').value); $('dir').dataset.v = ''; setTimeout(refresh, 150); };
+$('dir').addEventListener('keydown', e => { if (e.key === 'Enter') $('saveDir').click(); });
+$('defDir').onclick = () => { send('folderDefault'); $('dir').dataset.v = ''; $('dir').blur(); setTimeout(refresh, 150); };
+$('openDir').onclick = () => send('openFolder');
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body></html>

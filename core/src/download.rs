@@ -1531,7 +1531,7 @@ pub fn join_url(base: &str, loc: &str) -> Option<String> {
 pub struct CookieInfo {
     pub name: String,
     pub value: String,
-    /// Empty = host-only cookie of `url`'s host.
+    /// Cookie domain (a leading dot is ignored); a cookie without one never matches.
     pub domain: String,
     pub path: String,
     pub secure: bool,
@@ -1549,7 +1549,8 @@ pub fn cookie_header(cookies: &[CookieInfo], url: &str) -> String {
     let mut out: Vec<(usize, String)> = Vec::new();
     for c in cookies {
         let d = c.domain.trim().trim_start_matches('.').to_ascii_lowercase();
-        let domain_ok = d.is_empty() || host == d || (host.ends_with(&d) && host.as_bytes().get(host.len() - d.len() - 1) == Some(&b'.'));
+        let domain_ok = !d.is_empty()
+            && (host == d || (host.len() > d.len() && host.ends_with(&d) && host.as_bytes()[host.len() - d.len() - 1] == b'.'));
         let cp = if c.path.is_empty() { "/" } else { c.path.as_str() };
         let path_ok = path == cp || (path.starts_with(cp) && (cp.ends_with('/') || path.as_bytes().get(cp.len()) == Some(&b'/')));
         let secure_ok = !c.secure || https || local;
@@ -1727,5 +1728,6 @@ mod tests {
         assert_eq!(h, "dot=1; host=1");
         let h = cookie_header(&[c("s", "localhost", "/", true)], "http://localhost:8080/f");
         assert_eq!(h, "s=1");
+        assert_eq!(cookie_header(&[c("nodomain", "", "/", false)], "https://x.org/"), "");
     }
 }
