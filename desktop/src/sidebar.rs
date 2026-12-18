@@ -8,10 +8,6 @@ use serde::{Deserialize, Serialize};
 
 pub const PANEL_HTML: &str = include_str!("panel.html");
 /// Shown at `ferrow://downloads/` until the download manager page exists.
-pub const DOWNLOADS_PLACEHOLDER: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Downloads</title>
-<style>:root{--bg:#f4f1ec;--fg:#1d2024}@media (prefers-color-scheme:dark){:root{--bg:#101215;--fg:#eceef1}}
-body{margin:0;height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:15px "Segoe UI",-apple-system,system-ui,sans-serif}</style>
-</head><body>Downloads</body></html>"#;
 
 const HISTORY_MAX: usize = 3000;
 /// Entries sent to the history panel at once.
@@ -20,11 +16,6 @@ const HISTORY_SHOWN: usize = 400;
 /// Sidebar panel page (`ferrow://panel/<kind>`) for a request URI.
 pub fn page(uri: &str) -> Option<&'static str> {
     crate::logical_url(uri).starts_with("ferrow://panel").then_some(PANEL_HTML)
-}
-
-/// Placeholder for `ferrow://downloads/`; `serve` asks this last, so a real downloads page wins.
-pub fn downloads_placeholder(uri: &str) -> Option<&'static str> {
-    crate::logical_url(uri).starts_with("ferrow://downloads").then_some(DOWNLOADS_PLACEHOLDER)
 }
 
 fn now() -> u64 {
@@ -263,7 +254,6 @@ mod tests {
         assert!(page("ferrow://panel/notes").is_some());
         assert!(page("http://ferrow.panel/history").is_some());
         assert!(page("ferrow://downloads/").is_none());
-        assert_eq!(downloads_placeholder("ferrow://downloads/"), Some(DOWNLOADS_PLACEHOLDER));
         assert!(page("ferrow://settings/").is_none());
     }
 }

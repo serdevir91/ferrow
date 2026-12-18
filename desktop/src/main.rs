@@ -10,6 +10,7 @@ mod layout;
 mod look;
 mod shell;
 mod sidebar;
+mod downloads;
 mod stats;
 mod update;
 #[cfg(windows)]
@@ -36,6 +37,7 @@ const HOME_PRIVATE: &str = "ferrow://home/?incognito";
 const SETTINGS: &str = "ferrow://settings/";
 const STATS: &str = "ferrow://stats/";
 const EXTENSIONS: &str = "ferrow://extensions/";
+const DOWNLOADS: &str = "ferrow://downloads/";
 const RELEASES: &str = "https://github.com/serdevir91/ferrow/releases";
 
 const UI_HTML: &str = include_str!("ui.html");
@@ -43,6 +45,7 @@ const HOME_HTML: &str = include_str!("../../android/app/src/main/assets/home.htm
 const SETTINGS_HTML: &str = include_str!("settings.html");
 const STATS_HTML: &str = include_str!("stats.html");
 const EXTENSIONS_HTML: &str = include_str!("extensions.html");
+const DOWNLOADS_HTML: &str = include_str!("downloads.html");
 
 /// Forwards browser shortcuts from web pages to the shell (pages may only send these keys).
 const KEYS_JS: &str = r#"document.addEventListener('keydown',e=>{const c=e.ctrlKey||e.metaKey;let k=null;
@@ -59,6 +62,8 @@ enum Ev {
     Title(u32, String),
     /// A page asked for a new window: (url, opener tab id).
     Open(String, u32),
+    /// A tab started a download: (tab id, url, file name the webview suggested).
+    Download(u32, String, String),
     /// An extension package was downloaded and unpacked (or failed).
     ExtUnpacked(Result<ferrow_core::crx::Unpacked, String>),
     /// WebView2 finished installing an extension.
@@ -205,6 +210,15 @@ fn is_internal(url: &str) -> bool {
 
 fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let uri = req.uri().to_string();
+    if uri.contains("downloads") {
+        // The page polls its state; actions go over IPC.
+        let (ctype, body) = if uri.contains("state.json") {
+            ("application/json", Cow::Owned(downloads::state().to_string().into_bytes()))
+        } else {
+            ("text/html; charset=utf-8", Cow::Owned(look::inject(DOWNLOADS_HTML).into_bytes()))
+        };
+        return Response::builder().header("Content-Type", ctype).header("Cache-Control", "no-store").body(body).unwrap();
+    }
     let body = if let Some(page) = sidebar::page(&uri) {
         page
     } else if uri.contains("settings") {
@@ -213,8 +227,6 @@ fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]
         STATS_HTML
     } else if uri.contains("extensions") {
         EXTENSIONS_HTML
-    } else if let Some(page) = sidebar::downloads_placeholder(&uri) {
-        page
     } else {
         HOME_HTML
     };
@@ -255,7 +267,7 @@ impl App {
         let id = self.tabs[idx].id;
         let private = self.tabs[idx].private;
         let bounds = self.content_rect();
-        let (p1, p2, p3, p4) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
+        let (p1, p2, p3, p4, p5) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
         let builder = WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(private);
         #[cfg(windows)]
         let builder = {
@@ -279,6 +291,12 @@ impl App {
             .with_new_window_req_handler(move |url, _| {
                 let _ = p4.send_event(Ev::Open(url, id));
                 NewWindowResponse::Deny
+            })
+            .with_download_started_handler(move |url, path| {
+                // http(s) goes to Ferrow's engine (cookies are read in the event loop, not here).
+                downloads::intercept(&url, path, |hint| {
+                    let _ = p5.send_event(Ev::Download(id, url.clone(), hint));
+                })
             })
             .build_as_child(&self.window)?;
         #[cfg(windows)]
@@ -408,6 +426,7 @@ impl App {
         let mut state = serde_json::json!({
             "tabs": tabs, "url": url, "blocked": blocked, "private": self.active_private(), "store": store && !self.ext_busy,
             "adblock": blocking::enabled(), "update": self.update.as_ref().map(|r| r.tag.clone()), "updating": self.updating,
+            "downloads": downloads::badge(),
         });
         self.extend_state(&mut state);
         self.send_chrome(&format!("window.F&&F.render({state})"));
@@ -602,7 +621,11 @@ impl App {
             return;
         }
         match m.t.as_str() {
-            "ready" => self.render(),
+            "ready" => {
+                // The chrome reports the webviews' user agent; the download engine sends it too.
+                downloads::set_user_agent(&m.data);
+                self.render()
+            }
             "new" => self.new_tab(HOME),
             "close" => {
                 if let Some(i) = self.index_of(m.id) {
@@ -629,6 +652,7 @@ impl App {
             "incognito" => self.open_tab(HOME, true),
             "stats" => self.open_page(STATS),
             "extensions" => self.open_page(EXTENSIONS),
+            "downloads" => self.open_page(DOWNLOADS),
             "storeInstall" => {
                 let url = self.tabs.get(self.active).map(|t| t.url.clone()).unwrap_or_default();
                 self.install_extension(&url, None);
@@ -684,6 +708,8 @@ impl App {
             }
             "openExtensions" => self.open_page(EXTENSIONS),
             "look" | "webPanelAdd" | "webPanelRemove" => self.on_look_msg(&m),
+            "openDownloads" => self.open_page(DOWNLOADS),
+            "dl" => downloads::ipc(&m.k, &m.data),
             "extInstall" => self.install_extension(&m.url, None),
             "extFile" => {
                 use base64::Engine as _;
@@ -846,6 +872,7 @@ fn main() {
     }
 
     stats::init(data.join("stats.json"));
+    downloads::init(&data);
     if smoke_url.is_some() {
         let _ = std::fs::remove_file(data.join("stats.json"));
         stats::init(data.join("stats.json"));
@@ -953,6 +980,7 @@ fn main() {
                 app.save_session();
                 stats::save();
                 app.stores.flush(true);
+                downloads::shutdown();
                 *control_flow = ControlFlow::ExitWithCode(app.exit_code);
             }
             Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => app.relayout(),
@@ -963,6 +991,9 @@ fn main() {
                 Ev::Load(id, finished, url) => {
                     if let Some(i) = app.index_of(id) {
                         app.tabs[i].url = logical_url(&url);
+                        if finished {
+                            downloads::page_loaded(id, &url);
+                        }
                         if finished && !is_internal(&url) && blocking::enabled() {
                             if let (Some(engine), Some(v)) = (blocking::current(), &app.tabs[i].view) {
                                 let js = engine.page_script(&url);
@@ -1002,6 +1033,13 @@ fn main() {
                     // Links from an incognito tab stay incognito.
                     let private = app.index_of(opener).is_some_and(|i| app.tabs[i].private);
                     app.open_tab(&url, private)
+                }
+                Ev::Download(id, url, hint) => {
+                    if let Some(i) = app.index_of(id) {
+                        let t = &app.tabs[i];
+                        downloads::download(t.view.as_ref(), &url, &downloads::referer(id), &hint, t.private);
+                        app.render();
+                    }
                 }
                 Ev::ExtUnpacked(res) => match res {
                     Ok(u) => {

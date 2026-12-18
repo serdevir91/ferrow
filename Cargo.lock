@@ -645,6 +645,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "serde_json",
  "sha2 0.10.9",
+ "ureq",
 ]
 
 [[package]]
@@ -652,6 +653,7 @@ name = "ferrow-desktop"
 version = "0.0.10"
 dependencies = [
  "base64 0.22.1",
+ "dirs",
  "ferrow-core",
  "muda",
  "serde",
