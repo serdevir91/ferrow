@@ -11,7 +11,7 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 
 **Free for good: no ads, no paid features, no tracking, no account.**
 
-## Features in 0.0.9 beta
+## Features in 0.0.11 beta
 
 ### Both platforms
 - **Ad and tracker blocking** with uBlock Origin filter lists (uBO filters, privacy, badware,
@@ -37,7 +37,8 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 - **Own look**: one flat address field, accent tab counter, small corner radii, and a menu card
   with the page, quick actions and a tile grid.
 - **Tab manager like recent apps**: big page cards side by side; swipe sideways to browse,
-  swipe a card up to close it.
+  swipe a card up to close it, long-press to **lock** a tab (a locked tab can't be closed until
+  you unlock it).
 - **Download manager**: Ferrow's own engine, up to 8 connections per file, pause and resume,
   continues where it stopped after a lost connection or a restart, SHA-256 check.
 - **Password manager**: offers to save logins, fills them from a bar above the page, suggests
@@ -51,8 +52,6 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 - **Tab strip**: favicons and titles, close button on the active tab,
   `+` for a new tab. Drag a tab to move it; long-press for close, duplicate, reload, copy link,
   close others or close tabs to the right.
-- **Tab manager**: a grid of tab previews; swipe a card to close it (with undo), drag to sort,
-  recently closed tabs in its menu.
 - **Your own layout**: address bar at the top or at the bottom, tab strip on/off, optional
   bottom toolbar, and you choose which buttons each bar shows and in which order. The Vivaldi
   style is: address bar at the top + bottom toolbar on.
@@ -79,8 +78,20 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 - Works with **Google Password Manager** through Android autofill (fill and save).
 - Downloads, file upload, full-screen video, desktop-site mode, share, open links from other apps.
 
+### Desktop (Windows and macOS)
+- **Your own layout**: tabs on the top, bottom, left or right (vertical tab list), changed live
+  in `ferrow://settings`.
+- **Sidebar** like Vivaldi's panels, on the left or right or off: bookmarks, history, downloads,
+  notes and your own web panels (any site in a narrow side view). Drag the panel edge to resize.
+- **Colours**: system, light or dark theme, any accent colour (presets or a colour picker) and
+  an optional toolbar colour; text on the accent stays readable.
+- **Download manager** (`ferrow://downloads`): Ferrow's own engine, 1 to 8 connections per file,
+  pause, resume, retry, continues after a lost connection or a restart, SHA-256 on demand.
+- **Lock tabs**: right-click a tab, Lock tab. Locked tabs skip `Ctrl+W`, close others and close all.
+- Bookmarks (star in the address bar) and history.
+
 ### Windows 10/11 (x64)
-- Tab strip, toolbar and a settings page (`ferrow://settings`).
+- Settings page (`ferrow://settings`).
 - **Chrome extensions** through WebView2: "Add to Ferrow" on Chrome Web Store pages, or paste
   a store link, or pick a `.crx`/`.zip`. Turn them on/off, open their popup or options page,
   remove them (`ferrow://extensions`). Needs a WebView2 runtime with extension support.
@@ -137,7 +148,7 @@ After that Ferrow opens normally, and its own updates need no extra step.
 - Cross-device history and tab sync, end-to-end encrypted.
 - Drag-and-drop layout editor; more themes.
 - uBO scriptlet filters (`##+js`), custom lists.
-- Reader mode, tab groups and stacks, private tabs, download manager, vertical tabs on desktop.
+- Reader mode, tab groups and stacks.
 - Later: a Chromium build of our own for full control of the engine.
 
 ## Build
