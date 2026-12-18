@@ -2,4 +2,6 @@
 
 pub mod blocker;
 pub mod crx;
+#[cfg(feature = "download")]
+pub mod download;
 pub mod lists;

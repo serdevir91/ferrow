@@ -12,3 +12,14 @@ serde_json = "1"
 base64 = "0.22"
 miniz_oxide = "0.8"
 sha2 = "0.10"
+# Desktop download engine (download.rs). Off for the Android library, which has its own engine.
+ureq = { version = "3", optional = true }
+
+[features]
+default = ["download"]
+download = ["dep:ureq"]
+
+[[bin]]
+# Command-line downloader used by the resume tests (tests/download_it.rs).
+name = "ferrow-dl"
+required-features = ["download"]

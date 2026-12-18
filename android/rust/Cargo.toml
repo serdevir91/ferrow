@@ -9,5 +9,5 @@ name = "ferrow"
 crate-type = ["cdylib"]
 
 [dependencies]
-ferrow-core = { path = "../../core" }
+ferrow-core = { path = "../../core", default-features = false }
 jni = { version = "0.21", default-features = false }
