@@ -254,6 +254,8 @@ struct Entry {
     speed: AtomicU64,
     last: Mutex<(u64, Instant)>,
     save_lock: Mutex<()>,
+    /// Removed from the list: no state file may be written any more.
+    gone: AtomicBool,
 }
 
 const STOP_PAUSE: u8 = 1;
@@ -271,6 +273,7 @@ impl Entry {
             speed: AtomicU64::new(0),
             last: Mutex::new((0, Instant::now())),
             save_lock: Mutex::new(()),
+            gone: AtomicBool::new(false),
         })
     }
     fn stopped(&self) -> bool {
@@ -416,7 +419,8 @@ impl Manager {
         if let Some(e) = existing {
             let id = {
                 let mut m = e.meta.lock().unwrap();
-                if !r.cookie.is_empty() {
+                // Fresh cookie, but never an incognito tab's into a normal download's state file.
+                if !r.cookie.is_empty() && m.incognito == r.incognito {
                     m.cookie = r.cookie.clone();
                 }
                 m.id
@@ -627,6 +631,9 @@ pub fn part_path(p: &Path) -> PathBuf {
 /// (`None` = the current ones, for states without a running worker).
 fn save(inner: &Inner, e: &Entry, positions: Option<Vec<(u64, i64, u64)>>) {
     let _g = e.save_lock.lock().unwrap();
+    if e.gone.load(Ordering::Acquire) {
+        return;
+    }
     let segs = positions.unwrap_or_else(|| e.positions());
     let m = e.meta.lock().unwrap().clone();
     let body = state_json(&m, &segs).to_string();
@@ -657,7 +664,12 @@ fn checkpoint(inner: &Inner, e: &Entry) {
 fn forget(inner: &Inner, e: &Entry, delete_part: bool) {
     let m = e.meta.lock().unwrap().clone();
     inner.items.lock().unwrap().remove(&m.id);
-    let _ = std::fs::remove_file(state_path(inner, m.id));
+    {
+        // Under the save lock: a checkpoint running right now cannot write the state back.
+        let _g = e.save_lock.lock().unwrap();
+        e.gone.store(true, Ordering::Release);
+        let _ = std::fs::remove_file(state_path(inner, m.id));
+    }
     if delete_part && !m.path.as_os_str().is_empty() {
         let _ = std::fs::remove_file(part_path(&m.path));
     }
@@ -812,13 +824,19 @@ type Resp = ureq::http::Response<ureq::Body>;
 fn download(inner: &Inner, e: &Entry) -> Result<(), String> {
     let mut restarts = 0u32;
     let mut fallback = false;
-    // A server without ranges cannot continue: start again from byte 0.
+    // Start again from byte 0 when a server without ranges cannot continue, or when the .part
+    // is gone or shorter than the saved offsets (deleted or truncated outside Ferrow).
     {
-        let m = e.meta.lock().unwrap();
-        let progressed = e.positions().iter().any(|&(s, _, p)| p > s);
-        let restart = m.planned && !m.ranges && progressed;
-        drop(m);
-        if restart {
+        let (planned, ranges, path) = {
+            let m = e.meta.lock().unwrap();
+            (m.planned, m.ranges, m.path.clone())
+        };
+        let positions = e.positions();
+        let progressed = positions.iter().any(|&(s, _, p)| p > s);
+        let needed = positions.iter().filter(|&&(s, _, p)| p > s).map(|&(_, _, p)| p).max().unwrap_or(0);
+        let len = std::fs::metadata(part_path(&path)).map(|m| m.len()).ok();
+        let broken = planned && progressed && len.is_none_or(|l| l < needed);
+        if planned && progressed && (!ranges || broken) {
             reset(inner, e);
         }
     }

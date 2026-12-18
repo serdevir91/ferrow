@@ -227,3 +227,116 @@ fn rate_limited_then_ok() {
     println!("sha256 {sha}");
     let _ = std::fs::remove_dir_all(&w);
 }
+
+/// Pause, resume, cancel, a vanished `.part`, and a failed (404) download retried, all through
+/// the in-process [`Manager`] API the desktop app uses.
+#[test]
+fn pause_resume_cancel_retry() {
+    use ferrow_core::download::{Config, Manager, Request, Status};
+    // ureq reads proxy variables when the agent is built; this test talks to 127.0.0.1 only.
+    unsafe { std::env::set_var("NO_PROXY", "*") };
+    let w = temp("manager");
+    let (root, out, state) = (w.join("root"), w.join("out"), w.join("state"));
+    std::fs::create_dir_all(&root).unwrap();
+    let src = source(&root, "p.bin", 4 * 1024 * 1024 + 3);
+    let src2 = source(&root, "c.bin", 4 * 1024 * 1024 + 5);
+    let src3 = source(&root, "gone.bin", 3 * 1024 * 1024 + 1);
+    let srv = server(&w, &root, "range", 300 * 1024);
+    let base = format!("http://127.0.0.1:{}", srv.port);
+    let m = Manager::new(&state, Config { dir: out.clone(), connections: 4 });
+    let add = |path: &str| m.add(Request { url: format!("{base}{path}"), ..Default::default() }).unwrap();
+    let wait_bytes = |id: u64, n: u64| {
+        let t = Instant::now();
+        while m.item(id).unwrap().done < n {
+            assert!(t.elapsed() < Duration::from_secs(20), "no progress");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let state_segs = |id: u64| -> Vec<(u64, i64, u64)> {
+        let v: Value = serde_json::from_slice(&std::fs::read(state.join(format!("{id}.json"))).unwrap()).unwrap();
+        parse_state(&v).unwrap().1
+    };
+
+    // Pause: workers stop and no more requests go out.
+    let id = add("/p.bin");
+    wait_bytes(id, 512 * 1024);
+    m.pause(id);
+    let it = m.wait(id).unwrap();
+    assert_eq!(it.status, Status::Paused);
+    let saved = state_segs(id);
+    assert_eq!(saved.iter().map(|&(s, _, p)| p - s).sum::<u64>(), it.done, "state holds the paused offsets");
+    let seen = log_lines(&srv.log).len();
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(log_lines(&srv.log).len(), seen, "no requests while paused");
+    assert_eq!(m.item(id).unwrap().done, it.done);
+
+    // Resume: Range from the saved offsets.
+    m.resume(id);
+    let it = m.wait(id).unwrap();
+    assert_eq!(it.status, Status::Done, "{}", it.error);
+    let ranges: Vec<String> = log_lines(&srv.log)[seen..].iter().filter_map(|e| e["range"].as_str().map(String::from)).collect();
+    for &(_, e, p) in &saved {
+        if p as i64 <= e {
+            assert!(ranges.contains(&format!("bytes={p}-{e}")), "resume from {p}: {ranges:?}");
+        }
+    }
+    assert_eq!(sha256_file(&it.path).unwrap(), sha256_file(&src).unwrap());
+
+    // Cancel: .part and state file are deleted, the item leaves the list.
+    let id2 = add("/c.bin");
+    wait_bytes(id2, 256 * 1024);
+    assert!(out.join("c.bin.part").exists());
+    m.cancel(id2);
+    let t = Instant::now();
+    while m.item(id2).is_some() {
+        assert!(t.elapsed() < Duration::from_secs(10), "cancel did not finish");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(1200)); // a late checkpoint must not bring it back
+    assert!(!out.join("c.bin.part").exists(), "partial file deleted");
+    assert!(!state.join(format!("{id2}.json")).exists(), "state deleted");
+    assert!(!out.join("c.bin").exists());
+    let _ = src2;
+
+    // The .part vanishes while paused: start again from 0 instead of finishing with holes.
+    let id3 = add("/gone.bin");
+    wait_bytes(id3, 256 * 1024);
+    m.pause(id3);
+    assert_eq!(m.wait(id3).unwrap().status, Status::Paused);
+    std::fs::remove_file(out.join("gone.bin.part")).unwrap();
+    let seen = log_lines(&srv.log).len();
+    m.resume(id3);
+    let it = m.wait(id3).unwrap();
+    assert_eq!(it.status, Status::Done, "{}", it.error);
+    let after = &log_lines(&srv.log)[seen..];
+    assert_eq!(after[0]["range"], "bytes=0-", "restart from 0 after the .part vanished");
+    assert_eq!(sha256_file(&it.path).unwrap(), sha256_file(&src3).unwrap());
+
+    // 404: failed; the file appears; retry finishes.
+    let id4 = add("/later.bin");
+    let it = m.wait(id4).unwrap();
+    assert_eq!(it.status, Status::Failed);
+    assert_eq!(it.error, "Server error 404");
+    let src4 = source(&root, "later.bin", 100_000);
+    m.retry(id4);
+    let it = m.wait(id4).unwrap();
+    assert_eq!(it.status, Status::Done, "{}", it.error);
+    assert_eq!(it.path, out.join("later.bin"));
+    assert_eq!(sha256_file(&it.path).unwrap(), sha256_file(&src4).unwrap());
+
+    // SHA-256 on demand (shown in the details).
+    m.hash(id4);
+    let t = Instant::now();
+    while m.item(id4).unwrap().sha256.is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(10), "no hash");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(m.item(id4).unwrap().sha256, sha256_file(&src4).unwrap());
+    println!("sha256 {}", m.item(id4).unwrap().sha256);
+
+    // Clear finished keeps the files.
+    m.clear_finished();
+    assert!(m.list().is_empty());
+    assert!(out.join("p.bin").exists() && out.join("later.bin").exists());
+    let _ = std::fs::remove_dir_all(&w);
+}
