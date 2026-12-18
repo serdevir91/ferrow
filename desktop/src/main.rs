@@ -916,7 +916,14 @@ fn main() {
     let window = WindowBuilder::new()
         .with_title("Ferrow")
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
-        .with_min_inner_size(LogicalSize::new(480.0, 320.0))
+        .with_min_inner_size(LogicalSize::new(480.0, 320.0));
+    // Ferrow has its own tabs: no macOS window tabs ("Show Tab Bar").
+    #[cfg(target_os = "macos")]
+    let window = {
+        use tao::platform::macos::WindowBuilderExtMacOS;
+        window.with_automatic_window_tabbing(false)
+    };
+    let window = window
         .build(&event_loop)
         .expect("window");
 

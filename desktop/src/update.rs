@@ -63,6 +63,11 @@ fn newer_release_from(api: &str, current: &str) -> Option<Release> {
     #[cfg(target_os = "macos")]
     let setup = mac::ASSETS.iter().find_map(|suffix| find(&|n| n.ends_with(suffix)));
     let sums = find(&|n| n == "SHA256SUMS.txt").map(|(_, url)| url);
+    // A release without a Mac app is no update for Ferrow for Mac.
+    #[cfg(target_os = "macos")]
+    if setup.is_none() {
+        return None;
+    }
     Some(Release { tag, setup, sums })
 }
 
@@ -268,8 +273,8 @@ mod mac {
         let api = std::env::var("FERROW_UPDATE_API").unwrap_or_else(|_| API.to_string());
         let (code, report) = match newer_release_from(&api, fake_version) {
             None => (5, "no newer release".to_string()),
-            Some(rel) => match download(&rel).and_then(|p| run_installer(&p).map(|_| p)) {
-                Ok(p) => (0, format!("updated {} to {} and started it", p.display(), rel.tag)),
+            Some(rel) => match download(&rel).and_then(|p| run_installer(&p)) {
+                Ok(()) => (0, format!("updated {} to {} and started it", bundle().unwrap_or_default().display(), rel.tag)),
                 Err(e) => (6, format!("failed: {e}")),
             },
         };

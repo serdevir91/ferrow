@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use block2::RcBlock;
 use ferrow_core::webkit::{self, WebKitRules};
+use muda::accelerator::KeyAccelerator;
 use muda::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
@@ -135,6 +136,9 @@ struct State {
     rules: usize,
     ready: bool,
     compile: Option<Compile>,
+    /// A compile or cache lookup is running; newer lists wait in `pending`.
+    busy: bool,
+    pending: Option<Prepared>,
     proxy: Option<EventLoopProxy<Ev>>,
     data: PathBuf,
     closed: Vec<String>,
@@ -218,8 +222,23 @@ fn error_text(err: *mut NSError) -> String {
 
 /// Main thread: loads cached rule lists or starts compiling new ones.
 fn install(p: Prepared) {
+    let Some(p) = ST.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.busy {
+            s.pending = Some(p); // the newest lists win
+            None
+        } else {
+            s.busy = true;
+            Some(p)
+        }
+    }) else {
+        return;
+    };
     let data = ST.with(|s| s.borrow().data.clone());
-    let Some(store) = rule_store(&data) else { return };
+    let Some(store) = rule_store(&data) else {
+        ST.with(|s| s.borrow_mut().busy = false);
+        return;
+    };
     match p.rules {
         None => {
             let m: Manifest =
@@ -270,6 +289,7 @@ fn look_up(store: Retained<WKContentRuleListStore>, m: Manifest) {
                 } else {
                     send(MacEv::Reconvert);
                 }
+                idle();
             }
         });
         unsafe { store.lookUpContentRuleListForIdentifier_completionHandler(Some(&ns(id)), Some(&block)) };
@@ -393,6 +413,19 @@ fn finish() {
         s.ready = true;
     });
     send(MacEv::RulesReady);
+    idle();
+}
+
+/// A compile or lookup ended: start the lists that came in meanwhile.
+fn idle() {
+    let next = ST.with(|s| {
+        let mut s = s.borrow_mut();
+        s.busy = false;
+        s.pending.take()
+    });
+    if let Some(p) = next {
+        install(p);
+    }
 }
 
 /// Puts the compiled rule lists on a webview (or takes them off while ad blocking is off).
@@ -429,8 +462,19 @@ pub fn init(proxy: EventLoopProxy<Ev>, data: &Path) {
     })));
 }
 
+/// Menu item with a shortcut by character (`KeyAccelerator`), so Cmd+, stays Cmd+, on every
+/// keyboard layout (key-code accelerators turn into Cmd+Ö on a Turkish keyboard).
 fn item(id: &str, text: &str, accel: Option<&str>) -> MenuItem {
-    MenuItem::with_id(id, text, true, accel.and_then(|a| a.parse().ok()))
+    let it = MenuItem::with_id(id, text, true, None);
+    if let Some(a) = accel {
+        match a.parse::<KeyAccelerator>() {
+            Ok(k) => {
+                let _ = it.set_key_accelerator(Some(k));
+            }
+            Err(e) => eprintln!("ferrow: bad shortcut {a}: {e}"),
+        }
+    }
+    it
 }
 
 /// Builds the menu bar. Must run after NSApp is set up (tao's `StartCause::Init`).
@@ -449,7 +493,7 @@ pub fn build_menu() {
             &PredefinedMenuItem::about(Some("About Ferrow"), Some(about)),
             &item("check_update", "Check for Updates…", None),
             &sep(),
-            &item("settings", "Settings…", Some("Cmd+Comma")),
+            &item("settings", "Settings…", Some("Cmd+,")),
             &sep(),
             &PredefinedMenuItem::services(None),
             &sep(),
@@ -498,11 +542,11 @@ pub fn build_menu() {
         true,
         &[
             &item("reload", "Reload Page", Some("Cmd+R")),
-            &item("stop", "Stop", Some("Cmd+Period")),
+            &item("stop", "Stop", Some("Cmd+.")),
             &sep(),
             &item("zoom_reset", "Actual Size", Some("Cmd+0")),
-            &item("zoom_in", "Zoom In", Some("Cmd+Equal")),
-            &item("zoom_out", "Zoom Out", Some("Cmd+Minus")),
+            &item("zoom_in", "Zoom In", Some("Cmd+=")),
+            &item("zoom_out", "Zoom Out", Some("Cmd+-")),
             &sep(),
             &item("adblock", "Turn Ad Blocking On/Off", None),
             &item("stats", "Blocking Statistics", Some("Cmd+Shift+B")),
@@ -514,13 +558,13 @@ pub fn build_menu() {
         "History",
         true,
         &[
-            &item("back", "Back", Some("Cmd+BracketLeft")),
-            &item("fwd", "Forward", Some("Cmd+BracketRight")),
+            &item("back", "Back", Some("Cmd+[")),
+            &item("fwd", "Forward", Some("Cmd+]")),
             &item("home", "Home", Some("Cmd+Shift+H")),
         ],
     );
-    let mut tab_items: Vec<MenuItem> = (1..=8).map(|n| item(&format!("tab{n}"), &format!("Tab {n}"), Some(&format!("Cmd+Digit{n}")))).collect();
-    tab_items.push(item("tab9", "Last Tab", Some("Cmd+Digit9")));
+    let mut tab_items: Vec<MenuItem> = (1..=8).map(|n| item(&format!("tab{n}"), &format!("Tab {n}"), Some(&format!("Cmd+{n}")))).collect();
+    tab_items.push(item("tab9", "Last Tab", Some("Cmd+9")));
     let window = Submenu::with_items(
         "Window",
         true,
@@ -530,8 +574,8 @@ pub fn build_menu() {
             &sep(),
             &item("next_tab", "Show Next Tab", Some("Ctrl+Tab")),
             &item("prev_tab", "Show Previous Tab", Some("Ctrl+Shift+Tab")),
-            &item("next_tab2", "Next Tab", Some("Cmd+Shift+BracketRight")),
-            &item("prev_tab2", "Previous Tab", Some("Cmd+Shift+BracketLeft")),
+            &item("next_tab2", "Next Tab", Some("Cmd+Shift+]")),
+            &item("prev_tab2", "Previous Tab", Some("Cmd+Shift+[")),
             &sep(),
         ],
     );

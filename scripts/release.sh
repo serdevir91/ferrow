@@ -3,6 +3,8 @@
 #   Ferrow-<v>-windows-x64-setup.exe   Windows installer (per-user)
 #   ferrow-<v>-windows-x64.zip         Windows portable
 #   ferrow-<v>-<abi>.apk               Android, one APK per ABI + universal (release-signed)
+#   Ferrow-<v>-macos-universal.zip     macOS app (ad-hoc signed, not notarized; the updater uses it)
+#   Ferrow-<v>-macos-universal.dmg     macOS disk image
 #   SHA256SUMS.txt
 set -euo pipefail
 ROOT=${0:a:h:h}
@@ -30,7 +32,12 @@ rm -rf $W
 scripts/build_android.sh release >/dev/null
 cp dist/android/*.apk $OUT/
 
-(cd $OUT && shasum -a 256 *.exe *.zip *.apk > SHA256SUMS.txt)
+# macOS
+scripts/build_mac.sh $V >/dev/null
+cp dist/mac/Ferrow-$V-macos-*.zip $OUT/
+cp dist/mac/Ferrow-$V-macos-*.dmg $OUT/ 2>/dev/null || true
+
+(cd $OUT && shasum -a 256 *.exe *.zip *.apk *(N).dmg > SHA256SUMS.txt)
 
 # Guards: no home paths, no signing password in shipped files.
 if grep -rlaF "$HOME/" $OUT; then echo "ERROR: home path found in artifacts (above)"; exit 1; fi
