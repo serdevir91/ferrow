@@ -12,6 +12,8 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -41,9 +43,18 @@ class Sheet(val ui: Ui) {
                 val r = ui.dp(16).toFloat()
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
-            addView(View(ui.ctx).apply { background = ui.round(pal.stroke, 3) },
-                LinearLayout.LayoutParams(ui.dp(40), ui.dp(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; setMargins(0, ui.dp(10), 0, ui.dp(10)) })
-            addView(ScrollView(ui.ctx).apply { isVerticalScrollBarEnabled = false; addView(body) }, LinearLayout.LayoutParams(-1, -2))
+            // Handle: a wide touch strip; drag it down to close the sheet.
+            addView(FrameLayout(ui.ctx).apply {
+                addView(View(ui.ctx).apply { background = ui.round(pal.stroke, 3) },
+                    FrameLayout.LayoutParams(ui.dp(40), ui.dp(5), Gravity.CENTER))
+                setOnTouchListener(DragToClose())
+            }, LinearLayout.LayoutParams(-1, ui.dp(28)))
+            // Never taller than 85% of the screen: the dimmed strip above stays tappable to close.
+            val maxH = (ui.ctx.resources.displayMetrics.heightPixels * 0.85f).toInt()
+            addView(object : ScrollView(ui.ctx) {
+                override fun onMeasure(w: Int, h: Int) =
+                    super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST))
+            }.apply { isVerticalScrollBarEnabled = false; addView(body) }, LinearLayout.LayoutParams(-1, -2))
             // Keep the content above the navigation bar on edge-to-edge screens.
             setOnApplyWindowInsetsListener { v, insets ->
                 val bottom = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.navigationBars()).bottom
@@ -56,6 +67,12 @@ class Sheet(val ui: Ui) {
         dialog.setContentView(card)
         dialog.setCanceledOnTouchOutside(true)
         dialog.setOnDismissListener { onDismiss?.invoke() }
+        // Some skins (MIUI/HyperOS) do not route the back gesture to a dialog with predictive back on: close it ourselves.
+        dialog.setOnKeyListener { _, code, e ->
+            if (code == KeyEvent.KEYCODE_BACK && e.action == KeyEvent.ACTION_UP) { dismiss(); true } else code == KeyEvent.KEYCODE_BACK
+        }
+        if (Build.VERSION.SDK_INT >= 33) dialog.onBackInvokedDispatcher.registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY) { dismiss() }
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setGravity(Gravity.BOTTOM)
@@ -67,7 +84,28 @@ class Sheet(val ui: Ui) {
     }
 
     fun show() = dialog.show()
-    fun dismiss() = dialog.dismiss()
+    fun dismiss() { if (dialog.isShowing) dialog.dismiss() }
+
+    /** Moves the card with the finger; a pull of 1/4 of its height or a fast fling closes the sheet. */
+    private inner class DragToClose : View.OnTouchListener {
+        private var y0 = 0f
+        private var t0 = 0L
+        override fun onTouch(v: View, e: MotionEvent): Boolean {
+            val card = v.parent as View
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { y0 = e.rawY; t0 = e.eventTime }
+                MotionEvent.ACTION_MOVE -> card.translationY = maxOf(0f, e.rawY - y0)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val dy = e.rawY - y0
+                    val fast = dy > ui.dp(40) && e.eventTime - t0 < 250
+                    if (e.actionMasked == MotionEvent.ACTION_UP && (dy > card.height / 4f || fast)) {
+                        card.animate().translationY(card.height.toFloat()).setDuration(150).withEndAction { dismiss() }.start()
+                    } else card.animate().translationY(0f).setDuration(150).start()
+                }
+            }
+            return true
+        }
+    }
 
     // ------------------------------------------------------------ building blocks
 
