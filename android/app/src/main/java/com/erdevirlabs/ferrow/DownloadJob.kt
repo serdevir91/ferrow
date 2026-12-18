@@ -42,7 +42,7 @@ class DownloadReceiver : BroadcastReceiver() {
                 val url = intent.getStringExtra("url") ?: return
                 if (!url.startsWith("http://") && !url.startsWith("https://")) return
                 Downloads.enqueue(app, url, intent.getStringExtra("ua") ?: "", intent.getStringExtra("cookie") ?: "",
-                    intent.getStringExtra("referer") ?: "", intent.getStringExtra("name") ?: "download", intent.getStringExtra("mime") ?: "")
+                    intent.getStringExtra("referer") ?: "", intent.getStringExtra("name") ?: "download", intent.getStringExtra("mime") ?: "", incognito = true)
             }
             Downloads.ACTION_ADOPT -> {
                 val id = intent.getLongExtra("id", 0)

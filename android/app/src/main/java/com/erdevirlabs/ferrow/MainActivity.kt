@@ -897,7 +897,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     }
 
     private fun closeAllAsk() {
-        ui.dialog().setTitle(if (tabs.size == 1) "Close this tab?" else "Close all ${tabs.size} tabs?").setPositiveButton("Close all") { _, _ ->
+        ui.dialog().setTitle(if (tabs.size == 1) "Close this tab?" else "Close all ${tabs.size} tabs?").setPositiveButton(if (tabs.size == 1) "Close" else "Close all") { _, _ ->
             closeWhere { true }; switcher.refresh()
         }.setNegativeButton("Cancel", null).show()
     }
@@ -1593,6 +1593,28 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         }
     }
 
+    /**
+     * A download does not change the page, but the tab was pointed at the file's URL. Never leave it
+     * there: a restored or woken tab would start the download again. A tab opened only for the file closes.
+     */
+    private fun afterDownload(tab: Tab, v: WebView, url: String) {
+        val page = v.url
+        if (!page.isNullOrBlank() && page != url && page != "about:blank") {
+            tab.url = page
+            if (tabs.getOrNull(active) === tab) showAddress(tab)
+            return
+        }
+        main.post {
+            val i = tabs.indexOf(tab)
+            when {
+                i < 0 -> {}
+                v.canGoBack() -> v.goBack()
+                tabs.size > 1 -> closeTab(i, undo = false)
+                else -> { tab.url = HOME; v.loadUrl(HOME) }
+            }
+        }
+    }
+
     private fun makeWebView(tab: Tab): WebView = WebView(this).apply {
         setBackgroundColor(pal.bg)
         addJavascriptInterface(CosmeticBridge(this), "__ferrowCos")
@@ -1605,7 +1627,10 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         settings.displayZoomControls = false
         applySettings(this, tab)
         Downloads.attach(this)
-        setDownloadListener { url, ua, disposition, mime, _ -> Downloads.start(this@MainActivity, this, url, ua, disposition, mime, pageUrl[this]) }
+        setDownloadListener { url, ua, disposition, mime, _ ->
+            Downloads.start(this@MainActivity, this, url, ua, disposition, mime, pageUrl[this])
+            afterDownload(tab, this, url)
+        }
         setFindListener { i, n, done -> if (done && tabs.getOrNull(active) === tab) findCount.text = if (n == 0) "0/0" else "${i + 1}/$n" }
         setOnLongClickListener { v ->
             val r = (v as WebView).hitTestResult

@@ -97,6 +97,8 @@ object Downloads {
     internal class Dl(val id: Long, val url: String) {
         @Volatile var ua = ""
         @Volatile var cookie = ""
+        /** From an incognito tab: its cookie stays in memory only, never in the state file. */
+        @Volatile var incognito = false
         @Volatile var referer = ""
         @Volatile var mime = ""
         @Volatile var name = "download"
@@ -121,7 +123,7 @@ object Downloads {
         fun item() = Item(id, name, url, status, done(), total, created, finished, speed, error, mime, uri, path, insecure)
 
         fun toJson(positions: LongArray? = null): JSONObject = JSONObject().apply {
-            put("id", id); put("url", url); put("ua", ua); put("cookie", cookie); put("referer", referer)
+            put("id", id); put("url", url); put("ua", ua); put("cookie", if (incognito) "" else cookie); put("incognito", incognito); put("referer", referer)
             put("mime", mime); put("name", name); put("total", total); put("etag", etag); put("lastMod", lastMod)
             put("ranges", ranges); put("planned", planned); put("status", status); put("error", error)
             put("created", created); put("finished", finished); put("uri", uri); put("path", path)
@@ -137,7 +139,7 @@ object Downloads {
 
         companion object {
             fun fromJson(o: JSONObject) = Dl(o.getLong("id"), o.getString("url")).apply {
-                ua = o.optString("ua"); cookie = o.optString("cookie"); referer = o.optString("referer")
+                ua = o.optString("ua"); cookie = o.optString("cookie"); incognito = o.optBoolean("incognito"); referer = o.optString("referer")
                 mime = o.optString("mime"); name = o.optString("name", "download"); total = o.optLong("total", -1)
                 etag = o.optString("etag"); lastMod = o.optString("lastMod"); ranges = o.optBoolean("ranges")
                 planned = o.optBoolean("planned"); status = o.optInt("status"); error = o.optString("error")
@@ -356,10 +358,17 @@ object Downloads {
 
     // ------------------------------------------------------------------ queue
 
-    internal fun enqueue(ctx: Context, url: String, ua: String, cookie: String, referer: String, name: String, mime: String) = io.execute {
+    internal fun enqueue(ctx: Context, url: String, ua: String, cookie: String, referer: String, name: String, mime: String, incognito: Boolean = false) = io.execute {
         ensure(ctx)
+        // Same file already queued, running or paused: continue that one instead of a second copy.
+        items.values.firstOrNull { it.url == url && (it.status == QUEUED || it.status == RUNNING || it.status == PAUSED) }?.let { old ->
+            if (old.status == PAUSED) { old.status = QUEUED; old.error = ""; save(ctx, old) }
+            Engine.suppressSchedule = false
+            schedule(ctx)
+            return@execute
+        }
         val d = Dl(newId(), url).apply {
-            this.ua = ua; this.cookie = cookie; this.referer = referer; this.name = sanitize(name); this.mime = mime
+            this.ua = ua; this.cookie = cookie; this.incognito = incognito; this.referer = referer; this.name = sanitize(name); this.mime = mime
             created = System.currentTimeMillis(); insecure = url.startsWith("http://")
         }
         items[d.id] = d
