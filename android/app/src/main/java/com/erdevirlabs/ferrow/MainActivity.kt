@@ -220,7 +220,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         toolbarRow = buildRow()
         findBar = buildFindBar()
         val bottomBar = if (p.bottomBar) buildBottomBar() else null
-        switcher = TabSwitcher(ui, this, !p.addressTop, { anchor -> switcherMenu(anchor) }) {
+        switcher = TabSwitcher(ui, this, { anchor -> switcherMenu(anchor) }, { closeAllAsk() }) {
             // Thumbnails are only kept in memory while the tab manager is open (incognito: only in memory).
             if (!incognito) tabs.forEach { it.thumb = null }
         }
@@ -265,15 +265,14 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         refreshChrome()
     }
 
-    private fun dock() = LinearLayout.LayoutParams(-1, -2).apply { setMargins(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(5)) }
+    private fun dock() = LinearLayout.LayoutParams(-1, -2).apply { setMargins(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4)) }
 
     private fun buildRow(): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            // Ferrow dock: the address row is a floating rounded card, not a flat bar.
-            background = ui.round(pal.card, 28, 1, ui.tint(pal.accent, if (incognito) 0x55 else 0x26))
-            setPadding(ui.dp(4), ui.dp(5), ui.dp(4), ui.dp(5))
+            // One surface only: the address field sits straight on the bar (owner: no frame around the frame).
+            setPadding(0, ui.dp(2), 0, ui.dp(2))
         }
         // With the bottom toolbar on, buttons it already has are not repeated next to the address bar.
         val skip = if (p.bottomBar) p.barButtons.toSet() else emptySet()
@@ -282,7 +281,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val bar = if (p.bottomBar) p.barButtons else emptyList()
         if (listOf(Action.MENU, Action.SETTINGS).none { it in actions || it in bar }) actions.add(Action.MENU)
         for (a in actions) {
-            if (a == Action.ADDRESS) row.addView(buildAddress(), LinearLayout.LayoutParams(0, ui.dp(46), 1f).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
+            if (a == Action.ADDRESS) row.addView(buildAddress(), LinearLayout.LayoutParams(0, ui.dp(44), 1f).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
             else row.addView(actionView(a))
         }
         attachSwipe(row)
@@ -392,9 +391,8 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         return pill
     }
 
-    /** Address capsule: thin accent outline, full accent ring while typing. */
-    private fun addressBg(focused: Boolean) = ui.round(pal.pill, 23, if (focused) 2 else 1,
-        ui.tint(pal.accent, if (focused) 0xFF else if (incognito) 0x66 else 0x33))
+    /** Address field: flat filled box, accent ring only while typing. */
+    private fun addressBg(focused: Boolean) = ui.round(pal.pill, 10, if (focused) 2 else 0, pal.accent)
 
     /** Long-press on the address bar. */
     private fun addressMenu(anchor: View) {
@@ -421,18 +419,13 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     private fun actionView(a: Action): View = when (a) {
         Action.TABS -> FrameLayout(this).apply {
-            // Stacked cards: an outlined card behind an accent card with the count.
-            addView(View(this@MainActivity).apply {
-                background = ui.round(ui.tint(pal.accent, 0x40), 7)
-                translationX = ui.dp(3).toFloat(); translationY = -ui.dp(3).toFloat()
-            }, FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER))
-            val counter = ui.text("", 12f, pal.onAccent, bold = true).apply {
+            // Tab count: one solid accent tile, softly rounded.
+            val counter = ui.text("", 12.5f, pal.onAccent, bold = true).apply {
                 gravity = Gravity.CENTER
-                background = ui.round(pal.accent, 7)
-                translationX = -ui.dp(2).toFloat(); translationY = ui.dp(2).toFloat()
+                background = ui.round(pal.accent, 6)
             }
             tabCounters.add(counter)
-            addView(counter, FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER))
+            addView(counter, FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER))
             layoutParams = LinearLayout.LayoutParams(ui.dp(46), ui.dp(46))
             background = ui.ripple(null, 23)
             contentDescription = "Tabs"
@@ -901,6 +894,12 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         pm.show()
     }
 
+    private fun closeAllAsk() {
+        ui.dialog().setTitle(if (tabs.size == 1) "Close this tab?" else "Close all ${tabs.size} tabs?").setPositiveButton("Close all") { _, _ ->
+            closeWhere { true }; switcher.refresh()
+        }.setNegativeButton("Cancel", null).show()
+    }
+
     private fun switcherMenu(anchor: View) {
         val pm = PopupMenu(this, anchor)
         val m = pm.menu
@@ -909,9 +908,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         closed.take(10).forEachIndexed { i, c -> m.add(1, 100 + i, 10 + i, "Reopen: " + c.title.ifBlank { c.url }) }
         pm.setOnMenuItemClickListener {
             when (it.itemId) {
-                1 -> ui.dialog().setTitle("Close all ${tabs.size} tabs?").setPositiveButton("Close all") { _, _ ->
-                    closeWhere { true }; switcher.refresh()
-                }.setNegativeButton("Cancel", null).show()
+                1 -> closeAllAsk()
                 2 -> { val cur = tabs[active]; closeWhere { it !== cur }; switcher.refresh() }
                 else -> { reopenClosed(it.itemId - 100); switcher.refresh() }
             }
@@ -1363,7 +1360,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val v = t.view ?: return
         if (v.width == 0 || v.height == 0 || v.parent == null) return
         try {
-            val s = 0.4f
+            val s = 0.5f // big cards in the tab manager
             val b = Bitmap.createBitmap((v.width * s).toInt(), (v.height * s).toInt(), Bitmap.Config.RGB_565)
             val c = Canvas(b)
             c.scale(s, s)

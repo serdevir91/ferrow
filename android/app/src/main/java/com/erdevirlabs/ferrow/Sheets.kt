@@ -38,7 +38,7 @@ class Sheet(val ui: Ui) {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(pal.card)
-                val r = ui.dp(24).toFloat()
+                val r = ui.dp(16).toFloat()
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
             addView(View(ui.ctx).apply { background = ui.round(pal.stroke, 3) },
