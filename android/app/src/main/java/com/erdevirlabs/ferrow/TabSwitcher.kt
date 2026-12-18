@@ -150,11 +150,9 @@ class TabSwitcher(
         val thumb = TopCropImageView(ui.ctx).apply { setBackgroundColor(if (pal.light) 0xFFF6F7F9.toInt() else 0xFF2A2E35.toInt()) }
         thumb.show(t.thumb)
         val frame = FrameLayout(ui.ctx).apply {
-            // Thin outline: 1 dp accent on the current tab, a faint hairline on the rest.
-            background = ui.round(pal.card, 10, 1, if (isActive) pal.accent else ui.tint(pal.fg, 0x14))
+            // No outline (owner): the page preview fills the rounded card edge to edge.
+            background = ui.round(pal.card, 10)
             clipToOutline = true
-            val pad = ui.dp(1)
-            setPadding(pad, pad, pad, pad)
             addView(thumb, FrameLayout.LayoutParams(-1, -1))
             if (t.thumb == null) addView(ui.text(Prefs.host(t.url).ifBlank { "New tab" }, 15f, pal.dim).apply {
                 gravity = Gravity.CENTER

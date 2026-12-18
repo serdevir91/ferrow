@@ -92,8 +92,8 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
         val row = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            // Capsules: the current tab is tinted with the accent and outlined, the rest are quiet.
-            background = if (isActive) ui.ripple(ui.round(ui.tint(pal.accent, 0x24), 17, 1, ui.tint(pal.accent, 0x60)), 17)
+            // Capsules: the current tab is tinted with the accent (no outline), the rest are quiet.
+            background = if (isActive) ui.ripple(ui.round(ui.tint(pal.accent, 0x24), 17), 17)
                 else ui.ripple(ui.round(ui.tint(pal.fg, 0x0A), 17), 17)
             addView(icon)
             addView(title, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = ui.dp(if (isActive || t.locked) 0 else 10) })

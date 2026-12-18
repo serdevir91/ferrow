@@ -152,8 +152,10 @@ class TopCropImageView(ctx: Context) : ImageView(ctx) {
     override fun setFrame(l: Int, t: Int, r: Int, b: Int): Boolean {
         val d = drawable
         if (d != null && d.intrinsicWidth > 0) {
-            val s = (r - l).toFloat() / d.intrinsicWidth
-            imageMatrix = Matrix().apply { setScale(s, s) }
+            // Cover the whole view (no empty band), top aligned, centred sideways.
+            val w = (r - l).toFloat(); val h = (b - t).toFloat()
+            val s = maxOf(w / d.intrinsicWidth, h / d.intrinsicHeight)
+            imageMatrix = Matrix().apply { setScale(s, s); postTranslate((w - d.intrinsicWidth * s) / 2f, 0f) }
         }
         return super.setFrame(l, t, r, b)
     }
