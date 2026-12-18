@@ -231,14 +231,14 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             val prog = LinearLayout.LayoutParams(-1, ui.dp(3))
             if (p.addressTop) {
                 strip?.let { addView(it.view) }
-                addView(toolbarRow); addView(findBar); addView(progress, prog)
+                addView(toolbarRow, dock()); addView(findBar); addView(progress, prog)
                 addView(container, LinearLayout.LayoutParams(-1, 0, 1f))
                 bottomBar?.let { addView(it) }
             } else {
                 addView(container, LinearLayout.LayoutParams(-1, 0, 1f))
                 addView(progress, prog)
                 strip?.let { addView(it.view) }
-                addView(toolbarRow); addView(findBar)
+                addView(toolbarRow, dock()); addView(findBar)
                 bottomBar?.let { addView(it) }
             }
         }
@@ -265,12 +265,15 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         refreshChrome()
     }
 
+    private fun dock() = LinearLayout.LayoutParams(-1, -2).apply { setMargins(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(5)) }
+
     private fun buildRow(): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(pal.bar)
-            setPadding(ui.dp(4), ui.dp(6), ui.dp(4), ui.dp(6))
+            // Ferrow dock: the address row is a floating rounded card, not a flat bar.
+            background = ui.round(pal.card, 28, 1, ui.tint(pal.accent, if (incognito) 0x55 else 0x26))
+            setPadding(ui.dp(4), ui.dp(5), ui.dp(4), ui.dp(5))
         }
         // With the bottom toolbar on, buttons it already has are not repeated next to the address bar.
         val skip = if (p.bottomBar) p.barButtons.toSet() else emptySet()
@@ -279,7 +282,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val bar = if (p.bottomBar) p.barButtons else emptyList()
         if (listOf(Action.MENU, Action.SETTINGS).none { it in actions || it in bar }) actions.add(Action.MENU)
         for (a in actions) {
-            if (a == Action.ADDRESS) row.addView(buildAddress(), LinearLayout.LayoutParams(0, ui.dp(44), 1f).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
+            if (a == Action.ADDRESS) row.addView(buildAddress(), LinearLayout.LayoutParams(0, ui.dp(46), 1f).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
             else row.addView(actionView(a))
         }
         attachSwipe(row)
@@ -347,6 +350,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                     t?.let { showAddress(it) }
                 }
                 t?.let { showAddress(it) }
+                (parent as? View)?.background = addressBg(focused)
                 clearButton.visibility = if (focused && text.isNotEmpty()) View.VISIBLE else View.GONE
                 shield.visibility = if (focused) View.GONE else shieldVisibility()
             }
@@ -371,14 +375,14 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             compoundDrawablePadding = ui.dp(4)
             gravity = Gravity.CENTER_VERTICAL
             setPadding(ui.dp(9), 0, ui.dp(10), 0)
-            background = ui.ripple(ui.round((pal.accent and 0x00FFFFFF) or 0x24000000, 15), 15)
+            background = ui.ripple(ui.round(pal.accent, 15), 15)
             contentDescription = "Ad blocker"
             setOnClickListener { shieldSheet() }
         }
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ui.round(pal.pill, 22, if (incognito) 1 else 0, (pal.accent and 0x00FFFFFF) or 0x55000000)
+            background = addressBg(false)
             addView(secIcon)
             addView(address, LinearLayout.LayoutParams(0, -1, 1f))
             addView(clearButton)
@@ -387,6 +391,10 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         attachSwipe(address, passThrough = true)
         return pill
     }
+
+    /** Address capsule: thin accent outline, full accent ring while typing. */
+    private fun addressBg(focused: Boolean) = ui.round(pal.pill, 23, if (focused) 2 else 1,
+        ui.tint(pal.accent, if (focused) 0xFF else if (incognito) 0x66 else 0x33))
 
     /** Long-press on the address bar. */
     private fun addressMenu(anchor: View) {
@@ -413,12 +421,18 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     private fun actionView(a: Action): View = when (a) {
         Action.TABS -> FrameLayout(this).apply {
-            val counter = ui.text("", 12.5f, pal.fg, bold = true).apply {
+            // Stacked cards: an outlined card behind an accent card with the count.
+            addView(View(this@MainActivity).apply {
+                background = ui.round(ui.tint(pal.accent, 0x40), 7)
+                translationX = ui.dp(3).toFloat(); translationY = -ui.dp(3).toFloat()
+            }, FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER))
+            val counter = ui.text("", 12f, pal.onAccent, bold = true).apply {
                 gravity = Gravity.CENTER
-                background = ui.round(0, 6, 2, pal.fg)
+                background = ui.round(pal.accent, 7)
+                translationX = -ui.dp(2).toFloat(); translationY = ui.dp(2).toFloat()
             }
             tabCounters.add(counter)
-            addView(counter, FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER))
+            addView(counter, FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER))
             layoutParams = LinearLayout.LayoutParams(ui.dp(46), ui.dp(46))
             background = ui.ripple(null, 23)
             contentDescription = "Tabs"
@@ -707,8 +721,9 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         secIcon.imageTintList = ColorStateList.valueOf(if (incognito && !address.hasFocus()) pal.accent else pal.dim)
         val off = Prefs.host(tab.url) in allowSites
         shield.text = if (off) "off" else tab.blocked.get().toString()
-        shield.compoundDrawableTintList = ColorStateList.valueOf(if (off) pal.dim else pal.accent)
-        shield.setTextColor(if (off) pal.dim else pal.accent)
+        shield.compoundDrawableTintList = ColorStateList.valueOf(if (off) pal.dim else pal.onAccent)
+        shield.setTextColor(if (off) pal.dim else pal.onAccent)
+        shield.background = ui.ripple(if (off) ui.round(0, 15, 1, pal.stroke) else ui.round(pal.accent, 15), 15)
         if (!address.hasFocus()) shield.visibility = shieldVisibility()
         val n = if (tabs.size > 99) ":D" else "${tabs.size}"
         tabCounters.forEach { it.text = n }
@@ -736,53 +751,128 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     // ---------------------------------------------------------------- menus and dialogs
 
+    /** Main menu: a bottom card with the page, quick actions, a tile grid and the blocking count. */
+    @Suppress("UNUSED_PARAMETER")
     private fun showMenu(anchor: View) {
         val tab = tabs.getOrNull(active) ?: return
-        val visible = p.rowButtons + (if (p.bottomBar) p.barButtons else emptyList())
         val web = tab.url.startsWith("http")
-        val pm = PopupMenu(this, anchor)
-        val m = pm.menu
-        m.add(0, 1, 0, "New tab")
-        m.add(0, 20, 1, "New incognito tab").isEnabled = Incognito.supported
-        if (Action.FORWARD !in visible) m.add(0, 2, 2, "Forward").isEnabled = tab.view?.canGoForward() == true
-        if (Action.RELOAD !in visible) m.add(0, 3, 3, "Reload")
-        m.add(0, 4, 4, "Bookmarks")
-        m.add(0, 5, 5, "History")
-        m.add(0, 6, 6, "Downloads")
-        if (web) m.add(0, 7, 7, if (bookmarked) "Remove bookmark" else "Bookmark this page")
-        m.add(0, 21, 8, "Panel")
-        m.add(0, 8, 9, "Find in page")
-        if (web) m.add(0, 9, 10, "Share")
-        m.add(0, 10, 11, "Desktop site").apply { isCheckable = true; isChecked = tab.desktop }
-        if (web) m.add(0, 11, 12, "Ad blocker" + if (!adblock || Prefs.host(tab.url) in allowSites) " (off)" else " · ${tab.blocked.get()} blocked")
-        val ext = Extensions.active(tab.url, incognito).size
-        m.add(0, 22, 13, "Extensions" + if (ext > 0) " · $ext on this page" else "")
-        if (closed.isNotEmpty()) m.add(0, 12, 14, "Reopen closed tab")
-        if (incognito) m.add(0, 23, 15, "Close incognito tabs")
-        m.add(0, 13, 16, "Settings")
-        pm.setOnMenuItemClickListener {
-            when (it.itemId) {
-                1 -> openNewTab()
-                2 -> tab.view?.goForward()
-                3 -> tab.view?.reload()
-                4 -> openLibrary(history = false)
-                5 -> openLibrary(history = true)
-                6 -> openDownloads()
-                7 -> toggleBookmark()
-                8 -> showFind()
-                9 -> share(tab.url)
-                10 -> toggleDesktop()
-                11 -> shieldSheet()
-                12 -> reopenClosed()
-                13 -> openSettings()
-                20 -> openIncognito(null)
-                21 -> showPanel()
-                22 -> openExtensions()
-                23 -> closeIncognito()
-            }
-            true
+        val sh = Sheet(ui)
+        fun act(f: () -> Unit) { sh.dismiss(); f() }
+
+        // Page card: favicon, title, host; star and share on the right.
+        val fav = ImageView(this).apply {
+            val b = tab.icon
+            if (b != null && web) setImageBitmap(b) else { setImageResource(if (incognito) R.drawable.ic_incognito else R.drawable.ic_globe); imageTintList = ColorStateList.valueOf(pal.accent) }
         }
-        pm.show()
+        val favBox = FrameLayout(this).apply {
+            background = ui.round(ui.tint(pal.accent, 0x26), 14)
+            addView(fav, FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER))
+        }
+        val names = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(ui.text(if (web) tab.label(HOME) else if (incognito) "Incognito" else "Ferrow", 16f, pal.fg, bold = true).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+            addView(ui.text(if (web) Prefs.host(tab.url) else "Free, no ads, ads and trackers blocked", 13f, pal.dim).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+        }
+        val head = ui.row(favBox).apply {
+            favBox.layoutParams = LinearLayout.LayoutParams(ui.dp(46), ui.dp(46))
+            addView(names, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(ui.dp(14), 0, ui.dp(6), 0) })
+            if (web) {
+                addView(ui.icon(if (bookmarked) R.drawable.ic_star else R.drawable.ic_star_border, 44, 10, if (bookmarked) pal.accent else pal.fg,
+                    if (bookmarked) "Remove bookmark" else "Bookmark this page") { act { toggleBookmark() } })
+                addView(ui.icon(R.drawable.ic_share, 44, 11, pal.fg, "Share") { act { share(tab.url) } })
+            }
+            setPadding(0, ui.dp(2), 0, ui.dp(14))
+        }
+        sh.body.addView(head)
+
+        // Quick actions: wide pills in one row.
+        val canFwd = tab.view?.canGoForward() == true
+        val quick = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun pill(icon: Int, label: String, on: Boolean = false, enabled: Boolean = true, f: () -> Unit) {
+            val col = if (on) pal.accent else pal.fg
+            quick.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = ui.ripple(ui.round(if (on) ui.tint(pal.accent, 0x2E) else pal.pill, 18), 18)
+                addView(ImageView(this@MainActivity).apply { setImageResource(icon); imageTintList = ColorStateList.valueOf(col) },
+                    LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)))
+                addView(ui.text(label, 12f, col).apply { gravity = Gravity.CENTER; setPadding(0, ui.dp(5), 0, 0); setSingleLine() })
+                alpha = if (enabled) 1f else 0.38f
+                contentDescription = label
+                if (enabled) setOnClickListener { f() }
+            }, LinearLayout.LayoutParams(0, ui.dp(68), 1f).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
+        }
+        pill(R.drawable.ic_forward, "Forward", enabled = canFwd) { act { tab.view?.goForward() } }
+        pill(if (tab.loading) R.drawable.ic_close else R.drawable.ic_reload, if (tab.loading) "Stop" else "Reload") {
+            act { tab.view?.let { if (tab.loading) it.stopLoading() else it.reload() } } }
+        pill(R.drawable.ic_find, "Find") { act { showFind() } }
+        pill(R.drawable.ic_desktop, "Desktop", on = tab.desktop) { act { toggleDesktop() } }
+        sh.body.addView(quick, LinearLayout.LayoutParams(-1, -2).apply { setMargins(-ui.dp(4), 0, -ui.dp(4), ui.dp(8)) })
+
+        // Tile grid, four per row.
+        data class Tile(val icon: Int, val label: String, val on: Boolean = false, val badge: Int = 0, val f: () -> Unit)
+        val ext = Extensions.active(tab.url, incognito).size
+        val tiles = buildList {
+            add(Tile(R.drawable.ic_add, "New tab") { openNewTab() })
+            if (Incognito.supported && !incognito) add(Tile(R.drawable.ic_incognito, "Incognito") { openIncognito(null) })
+            if (incognito) add(Tile(R.drawable.ic_close, "Close incognito") { closeIncognito() })
+            add(Tile(R.drawable.ic_star, "Bookmarks") { openLibrary(history = false) })
+            add(Tile(R.drawable.ic_history, "History") { openLibrary(history = true) })
+            add(Tile(R.drawable.ic_download, "Downloads") { openDownloads() })
+            add(Tile(R.drawable.ic_panel, "Panel") { showPanel() })
+            add(Tile(R.drawable.ic_note, "Notes") { showPanel(Panel.NOTES) })
+            add(Tile(R.drawable.ic_extension, "Extensions", badge = ext) { openExtensions() })
+            add(Tile(R.drawable.ic_dark, "Dark pages", on = p.darkenPages) { run(Action.DARK_PAGES, anchor) })
+            if (closed.isNotEmpty()) add(Tile(R.drawable.ic_up, "Reopen tab") { reopenClosed() })
+            add(Tile(R.drawable.ic_settings, "Settings") { openSettings() })
+        }
+        var row: LinearLayout? = null
+        tiles.forEachIndexed { i, t ->
+            if (i % 4 == 0) row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }.also {
+                sh.body.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(6) }) }
+            val col = if (t.on) pal.accent else pal.fg
+            val box = FrameLayout(this).apply {
+                background = ui.round(if (t.on) ui.tint(pal.accent, 0x2E) else pal.pill, 17)
+                addView(ImageView(this@MainActivity).apply { setImageResource(t.icon); imageTintList = ColorStateList.valueOf(col) },
+                    FrameLayout.LayoutParams(ui.dp(22), ui.dp(22), Gravity.CENTER))
+                if (t.badge > 0) addView(ui.text(t.badge.toString(), 10f, pal.onAccent, bold = true).apply {
+                    gravity = Gravity.CENTER; background = ui.round(pal.accent, 9)
+                }, FrameLayout.LayoutParams(ui.dp(18), ui.dp(18), Gravity.TOP or Gravity.END))
+            }
+            row!!.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = ui.ripple(null, 16)
+                setPadding(0, ui.dp(6), 0, ui.dp(6))
+                addView(box, LinearLayout.LayoutParams(ui.dp(54), ui.dp(54)))
+                addView(ui.text(t.label, 12f, pal.dim).apply { gravity = Gravity.CENTER; maxLines = 2; setPadding(ui.dp(2), ui.dp(6), ui.dp(2), 0) })
+                contentDescription = t.label
+                setOnClickListener { act(t.f) }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        // Keep the last row's tiles the same width as the full rows.
+        row?.let { r -> repeat((4 - r.childCount % 4) % 4) { r.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f)) } }
+
+        // Blocking line.
+        val off = !adblock || Prefs.host(tab.url) in allowSites
+        val line = when {
+            !adblock -> "Ad blocker is off"
+            web && off -> "Ad blocker off on this site"
+            web -> "${Sheet.fmt(tab.blocked.get().toLong())} ads and trackers blocked on this page"
+            else -> "${Sheet.fmt(Stats.today().toLong())} ads and trackers blocked today"
+        }
+        sh.body.addView(ui.row(
+            ImageView(this).apply { setImageResource(R.drawable.ic_shield); imageTintList = ColorStateList.valueOf(if (off) pal.dim else pal.onAccent)
+                layoutParams = LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)) },
+            ui.text(line, 14f, if (off) pal.fg else pal.onAccent, bold = true).apply {
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(12) } },
+            ui.text("Details", 13f, if (off) pal.accent else pal.onAccent),
+        ).apply {
+            background = ui.ripple(ui.round(if (off) pal.pill else pal.accent, 18), 18)
+            setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14))
+            setOnClickListener { act { shieldSheet() } }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(14) })
+        sh.show()
     }
 
     override fun tabMenu(index: Int, anchor: View) {

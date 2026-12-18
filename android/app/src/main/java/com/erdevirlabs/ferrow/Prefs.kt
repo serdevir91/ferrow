@@ -15,7 +15,7 @@ enum class Action(val label: String, val icon: Int) {
     HOME("Home", R.drawable.ic_home),
     TABS("Tabs", R.drawable.ic_tabs),
     NEW_TAB("New tab", R.drawable.ic_add),
-    MENU("Menu", R.drawable.ic_more),
+    MENU("Menu", R.drawable.ic_menu_grid),
     BOOKMARK("Bookmark", R.drawable.ic_star_border),
     SHARE("Share", R.drawable.ic_share),
     FIND("Find in page", R.drawable.ic_find),

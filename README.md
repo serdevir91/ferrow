@@ -2,7 +2,7 @@
 
 A fast, light browser with a Rust core and built-in ad and tracker blocking.
 
-> **Status: 0.0.7 beta.** Ferrow is early software. Expect bugs and missing features.
+> **Status: 0.0.8 beta.** Ferrow is early software. Expect bugs and missing features.
 > Download from [Releases](https://github.com/serdevir91/ferrow/releases).
 
 Ferrow uses the Chromium engine that is already on your device: Android System WebView on
@@ -11,7 +11,7 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 
 **Free for good: no ads, no paid features, no tracking, no account.**
 
-## Features in 0.0.7 beta
+## Features in 0.0.8 beta
 
 ### Both platforms
 - **Ad and tracker blocking** with uBlock Origin filter lists (uBO filters, privacy, badware,
@@ -34,7 +34,12 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   On Windows this works for the installed version (the portable zip opens the download page).
 
 ### Android (8.0+)
-- **Tab strip** like a desktop browser: favicons and titles, close button on the active tab,
+- **Ferrow dock**: the address row floats as a rounded card; tabs are capsules (the current one
+  tinted with your accent color) and the menu opens as a card with the page, quick actions and
+  a tile grid.
+- **Edge swipes** (Android 14+ gesture navigation): swipe in from the right edge to go back,
+  from the left edge to go forward. Tab history survives a restart.
+- **Tab strip**: favicons and titles, close button on the active tab,
   `+` for a new tab. Drag a tab to move it; long-press for close, duplicate, reload, copy link,
   close others or close tabs to the right.
 - **Tab manager**: a grid of tab previews; swipe a card to close it (with undo), drag to sort,

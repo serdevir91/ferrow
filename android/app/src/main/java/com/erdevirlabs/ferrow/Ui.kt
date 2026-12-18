@@ -70,6 +70,9 @@ class Ui(val ctx: Activity, val pal: Palette) {
         if (stroke > 0) setStroke(dp(stroke), strokeColor)
     }
 
+    /** [color] with alpha [a] (0..255), for accent-tinted fills and strokes. */
+    fun tint(color: Int, a: Int) = (color and 0x00FFFFFF) or (a shl 24)
+
     fun ripple(content: android.graphics.drawable.Drawable? = null, radius: Int = 20): RippleDrawable {
         val mask = round(Color.WHITE, radius)
         return RippleDrawable(ColorStateList.valueOf((pal.fg and 0x00FFFFFF) or 0x33000000), content, mask)

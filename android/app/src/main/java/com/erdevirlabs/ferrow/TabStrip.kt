@@ -23,8 +23,7 @@ interface TabHost {
 }
 
 /**
- * Desktop-style tab strip (like a desktop browser): favicon + title chips, close button on the
- * active tab, "+" at the end. Tap = switch, long-press and drag = reorder, long-press without
+ * Tab strip: favicon + title capsules (current tab accent-tinted with a close button), "+" at the end. Tap = switch, long-press and drag = reorder, long-press without
  * moving = tab menu.
  */
 class TabStrip(private val ui: Ui, private val host: TabHost) {
@@ -43,8 +42,13 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setBackgroundColor(pal.bar)
-        addView(scroll, LinearLayout.LayoutParams(0, ui.dp(42), 1f))
-        addView(ui.icon(R.drawable.ic_add, 42, 10, desc = "New tab") { host.openNewTab() })
+        setPadding(0, ui.dp(4), 0, 0)
+        addView(scroll, LinearLayout.LayoutParams(0, ui.dp(40), 1f))
+        // Ferrow look: "+" is a small accent disc, not a bare icon.
+        addView(ui.icon(R.drawable.ic_add, 30, 6, pal.onAccent, "New tab") { host.openNewTab() }.apply {
+            background = ui.ripple(ui.round(pal.accent, 15), 15)
+            layoutParams = LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)).apply { setMargins(ui.dp(4), 0, ui.dp(10), 0) }
+        })
     }
 
     // Drag state: index the dragged chip started at and where it is now.
@@ -78,16 +82,18 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
             val b = t.icon
             if (b != null) { setImageBitmap(b); imageTintList = null }
             else { setImageResource(R.drawable.ic_globe); imageTintList = ColorStateList.valueOf(pal.dim) }
-            layoutParams = LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)).apply { setMargins(ui.dp(10), 0, ui.dp(8), 0) }
+            layoutParams = LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)).apply { setMargins(ui.dp(11), 0, ui.dp(8), 0) }
         }
-        val title = ui.text(t.label(host.homeUrl), 13f, if (isActive) pal.fg else pal.dim).apply {
+        val title = ui.text(t.label(host.homeUrl), 13f, if (isActive) pal.fg else pal.dim, bold = isActive).apply {
             setSingleLine()
             ellipsize = TextUtils.TruncateAt.END
         }
         val row = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = if (isActive) ui.ripple(ui.round(pal.pill, 10), 10) else ui.ripple(null, 10)
+            // Capsules: the current tab is tinted with the accent and outlined, the rest are quiet.
+            background = if (isActive) ui.ripple(ui.round(ui.tint(pal.accent, 0x24), 17, 1, ui.tint(pal.accent, 0x90)), 17)
+                else ui.ripple(ui.round(ui.tint(pal.fg, 0x0A), 17), 17)
             addView(icon)
             addView(title, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = ui.dp(if (isActive) 0 else 10) })
             if (isActive) addView(ui.icon(R.drawable.ic_close, 32, 9, pal.dim, "Close tab") { host.closeTab(host.tabs.indexOf(t)) })
@@ -101,7 +107,7 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
                 true
             }
         }
-        row.layoutParams = LinearLayout.LayoutParams(ui.dp(156), ui.dp(36)).apply { setMargins(ui.dp(2), 0, ui.dp(2), 0) }
+        row.layoutParams = LinearLayout.LayoutParams(ui.dp(if (isActive) 164 else 132), ui.dp(34)).apply { setMargins(ui.dp(3), 0, ui.dp(3), 0) }
         return row
     }
 
