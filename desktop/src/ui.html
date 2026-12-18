@@ -224,12 +224,12 @@ window.F = {
     $('ext').style.display = s.mac ? 'none' : '';
     $('count').textContent = s.blocked;
     $('shield').classList.toggle('disabled', !s.adblock);
-    const d = s.downloads || {active: 0, progress: -1};
-    $('dlcount').style.display = d.active ? 'block' : 'none';
-    $('dlcount').textContent = d.active;
-    $('dlring').style.display = d.active && d.progress >= 0 ? 'block' : 'none';
-    $('dlbar').style.width = (Math.max(0, d.progress) * 100).toFixed(1) + '%';
-    $('dl').title = d.active ? `Downloads: ${d.active} active` : 'Downloads';
+    const dl = s.downloads || {active: 0, progress: -1};
+    $('dlcount').style.display = dl.active ? 'block' : 'none';
+    $('dlcount').textContent = dl.active;
+    $('dlring').style.display = dl.active && dl.progress >= 0 ? 'block' : 'none';
+    $('dlbar').style.width = (Math.max(0, dl.progress) * 100).toFixed(1) + '%';
+    $('dl').title = dl.active ? `Downloads: ${dl.active} active` : 'Downloads';
     const u = $('update');
     u.style.display = s.update ? 'flex' : 'none';
     u.textContent = s.updating ? 'Downloading update…' : s.update ? `Update to ${s.update}` : '';
