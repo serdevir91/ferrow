@@ -78,6 +78,8 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
     var restoreTabs by bool("restoreTabs", true)
     /** Back gesture from the left screen edge goes forward (Android 14+ gesture navigation). */
     var edgeForward by bool("edgeForward", true)
+    /** Blocked-count button inside the address field; off by default (the menu card shows the count). */
+    var shieldInAddress by bool("shieldInAddress", false)
     var gestureTipShown by bool("gestureTipShown", false)
     var newTabNext by bool("newTabNext", true)
     /** Password manager: offer to save logins, show the fill bar on login fields. */

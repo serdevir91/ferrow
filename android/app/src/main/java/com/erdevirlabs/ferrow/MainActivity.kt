@@ -678,7 +678,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     private fun shieldVisibility(): Int {
         val t = tabs.getOrNull(active) ?: return View.GONE
-        return if (t.url.startsWith("http") && adblock) View.VISIBLE else View.GONE
+        return if (p.shieldInAddress && t.url.startsWith("http") && adblock) View.VISIBLE else View.GONE
     }
 
     /** Address bar text when not editing: the search words on a results page, otherwise the site name. */
