@@ -19,7 +19,6 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
-import android.widget.Toast
 import org.json.JSONObject
 import java.util.WeakHashMap
 
@@ -127,7 +126,7 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
             val u = userBox.text.toString().trim()
             Passwords.io.execute { store.save(origin, u, pass) }
             sh.dismiss()
-            Toast.makeText(act, if (update) "Password updated" else "Password saved", Toast.LENGTH_SHORT).show()
+            Notice.show(act, ui, if (update) "Password updated" else "Password saved")
         }
         if (!update) sh.button("Never for this site") {
             prefs.neverSaveSites = prefs.neverSaveSites + Prefs.host(origin)
@@ -254,7 +253,7 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
         if (Passwords.origin(view.url) != origin) return
         quietUntil = SystemClock.uptimeMillis() + 1500
         view.evaluateJavascript(fillJs("", Passwords.generate(), true), null)
-        Toast.makeText(act, "Strong password filled. Ferrow offers to save it when you sign up.", Toast.LENGTH_LONG).show()
+        Notice.show(act, ui, "Strong password filled. Ferrow offers to save it when you sign up.")
     }
 
     private fun fillJs(user: String, pass: String, generated: Boolean) =

@@ -21,7 +21,17 @@ object Filters {
         "ubo-unbreak.txt" to "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt",
         "easylist.txt" to "https://easylist.to/easylist/easylist.txt",
         "easyprivacy.txt" to "https://easylist.to/easylist/easyprivacy.txt",
+        // Video sites and Turkish sites; ad-block wall removal.
+        "adguard-turkish.txt" to "https://filters.adtidy.org/extension/ublock/filters/13.txt",
+        "antiadblock.txt" to "https://easylist-downloads.adblockplus.org/antiadblockfilters.txt",
     )
+    /**
+     * Scriptlets (`##+js`, e.g. hiding the blocker from ad-block walls) and `${'$'}redirect` stubs (no-op IMA/VAST so
+     * video players skip pre-roll ads). Built from uBlock Origin (GPLv3) by scripts/make_resources.mjs and published
+     * as a separate release asset; downloaded at runtime, never bundled.
+     */
+    private const val RESOURCES = "resources.json"
+    private const val RESOURCES_URL = "https://raw.githubusercontent.com/serdevir91/ferrow/adblock-resources/resources.json"
     private val BUNDLED = listOf("easylist.txt", "easyprivacy.txt")
     private const val REFRESH_MS = 96L * 3600 * 1000
 
@@ -119,7 +129,8 @@ object Filters {
         }
         for (url in customLists(ctx)) File(d, customName(url)).takeIf { it.isFile }?.let { paths.add(it.path) }
         File(d, MY).takeIf { it.isFile && it.length() > 0 }?.let { paths.add(it.path) }
-        info = Native.initBlockerFiles(paths.toTypedArray())
+        val res = File(d, RESOURCES).takeIf { it.isFile && it.length() > 1000 }?.path ?: ""
+        info = Native.initBlockerFiles(paths.toTypedArray(), res)
         rules = Regex("rules=(\\d+)").find(info)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         updatedAt = REMOTE.maxOf { File(d, it.first).takeIf { f -> f.isFile }?.lastModified() ?: 0L }
         Log.i(MainActivity.TAG, "blocker lists=${paths.size} $info")
@@ -133,6 +144,10 @@ object Filters {
             val f = File(d, name)
             if (!force && f.isFile && System.currentTimeMillis() - f.lastModified() < REFRESH_MS) continue
             if (fetch(url, f, 1000) == null) changed = true
+        }
+        File(d, RESOURCES).let { f ->
+            if (force || !f.isFile || System.currentTimeMillis() - f.lastModified() >= REFRESH_MS)
+                if (fetch(RESOURCES_URL, f, 10000) == null) changed = true
         }
         for (url in customLists(ctx)) {
             val f = File(d, customName(url))

@@ -28,6 +28,10 @@ class TabSwitcher(
     private val onMenu: (View) -> Unit,
     private val onCloseAll: () -> Unit,
     private val onHide: () -> Unit,
+    /** Incognito window? Then the switch chip leads to normal tabs, otherwise to incognito. */
+    private val incognito: Boolean = false,
+    /** Brings the other window (normal / incognito) to the front; null = no chip (incognito not supported). */
+    private val onSwitchProfile: (() -> Unit)? = null,
 ) {
     private val pal = ui.pal
     private val title = ui.text("", 18f, pal.fg, bold = true)
@@ -40,6 +44,18 @@ class TabSwitcher(
     init {
         val top = ui.row(title.apply { setPadding(ui.dp(20), 0, 0, 0) }).apply {
             title.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            onSwitchProfile?.let { go ->
+                val label = if (incognito) "Normal tabs" else "Incognito"
+                addView(ui.row(
+                    ui.icon(if (incognito) R.drawable.ic_tabs else R.drawable.ic_incognito, 22, 2, pal.accent),
+                    ui.text(label, 13.5f, pal.fg, bold = true).apply { setPadding(ui.dp(6), 0, 0, 0) },
+                ).apply {
+                    setPadding(ui.dp(10), ui.dp(6), ui.dp(12), ui.dp(6))
+                    background = ui.round(pal.pill, 10)
+                    contentDescription = if (incognito) "Switch to normal tabs" else "Switch to incognito tabs"
+                    setOnClickListener { go() }
+                }, LinearLayout.LayoutParams(-2, -2))
+            }
             addView(ui.text("Done", 15f, pal.accent, bold = true).apply {
                 setPadding(ui.dp(16), ui.dp(14), ui.dp(20), ui.dp(14))
                 background = ui.ripple(null, 10)

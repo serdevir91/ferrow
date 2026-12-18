@@ -26,14 +26,18 @@ fn out(env: &mut JNIEnv, s: &str) -> jstring {
 }
 
 /// Builds a new engine from filter-list files and swaps it in. Returns "rules=<n> ms=<t>".
-/// Files are read here so the lists never pass through the Java heap.
+/// Files are read here so the lists never pass through the Java heap. `resources` = path of the
+/// scriptlet/redirect resources JSON (scripts/make_resources.mjs), empty or missing = none.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_initBlockerFiles(
     mut env: JNIEnv,
     _: JClass,
     paths: JObjectArray,
+    resources: JString,
 ) -> jstring {
     let start = Instant::now();
+    let res_path = jstr(&mut env, &resources);
+    let res = if res_path.is_empty() { None } else { std::fs::read_to_string(&res_path).ok() };
     let n = env.get_array_length(&paths).unwrap_or(0);
     let mut texts = Vec::with_capacity(n as usize);
     for i in 0..n {
@@ -45,7 +49,7 @@ pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_initBlockerFiles(
             }
         }
     }
-    let blocker = Blocker::new(texts.iter().map(String::as_str), None);
+    let blocker = Blocker::new(texts.iter().map(String::as_str), res.as_deref());
     drop(texts);
     let rules = blocker.rule_count;
     if let Ok(mut g) = BLOCKER.write() {
@@ -82,6 +86,25 @@ pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_check(
         "document" => 6,
         _ => 5,
     }
+}
+
+/// For a blocked request: the `$redirect` body to serve instead ("data:<mime>;base64,..."), or "".
+/// Called only after [check] said "blocked", so normal requests pay nothing extra.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_redirect(
+    mut env: JNIEnv,
+    _: JClass,
+    url: JString,
+    source: JString,
+    accept: JString,
+    main_frame: jboolean,
+) -> jstring {
+    let url = jstr(&mut env, &url);
+    let source = jstr(&mut env, &source);
+    let accept = jstr(&mut env, &accept);
+    let kind = guess_type(&url, &accept, main_frame == JNI_TRUE);
+    let r = current().and_then(|b| b.check(&url, &source, kind).1).unwrap_or_default();
+    out(&mut env, &r)
 }
 
 /// CSS hiding generic class/id rules for the names seen on a page (JSON string arrays).

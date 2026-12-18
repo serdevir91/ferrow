@@ -4,8 +4,14 @@ package com.erdevirlabs.ferrow
 object Native {
     init { System.loadLibrary("ferrow") }
 
-    /** Builds a new ad-block engine from filter-list files (read in Rust) and swaps it in. Returns "rules=<n> ms=<t>". */
-    external fun initBlockerFiles(paths: Array<String>): String
+    /**
+     * Builds a new ad-block engine from filter-list files (read in Rust) and swaps it in. [resources] = path of the
+     * scriptlet/redirect resources JSON ("" = none). Returns "rules=<n> ms=<t>".
+     */
+    external fun initBlockerFiles(paths: Array<String>, resources: String): String
+
+    /** For a request [check] blocked: the `${'$'}redirect` body to serve instead ("data:<mime>;base64,..."), or "". */
+    external fun redirect(url: String, sourceUrl: String, accept: String, mainFrame: Boolean): String
 
     /**
      * 0 when the request may load; otherwise the blocked request's kind ([KINDS] index): 1 script,

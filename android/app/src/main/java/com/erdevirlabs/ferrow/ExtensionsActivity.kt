@@ -10,7 +10,6 @@ import android.view.Gravity
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Toast
 
 /** Extensions: installed user scripts and extensions, install from link or file, own filter rules and lists. */
 class ExtensionsActivity : Activity() {
@@ -175,7 +174,7 @@ class ExtensionsActivity : Activity() {
         finish()
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    private fun toast(s: String) = Notice.show(this, ui, s)
 
     private fun field(hint: String, type: Int) = EditText(this).apply { this.hint = hint; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or type }
 

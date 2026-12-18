@@ -47,6 +47,20 @@ impl Blocker {
         }
     }
 
+    /// Blocking decision plus, for `$redirect` rules, the body to serve instead
+    /// ("data:<mime>;base64,..."): no-op IMA / VAST / ad scripts, so players skip the ad and play the video
+    /// instead of breaking or noticing the blocker. Needs resources (see [`Blocker::new`]).
+    pub fn check(&self, url: &str, source_url: &str, request_type: &str) -> (bool, Option<String>) {
+        match Request::new(url, source_url, request_type, "GET") {
+            Ok(req) => {
+                let r = self.engine.check_network_request(&req);
+                let block = r.should_block();
+                (block, if block { r.redirect } else { None })
+            }
+            Err(_) => (false, None),
+        }
+    }
+
     /// Site-specific hiding rules and scriptlets for a page URL.
     pub fn cosmetics(&self, page_url: &str) -> Cosmetics {
         let r = self.engine.url_cosmetic_resources(page_url);
@@ -63,7 +77,7 @@ impl Blocker {
     /// JavaScript for the page: scriptlets, a style element with the site's hiding rules, procedural
     /// filters (`:has-text`, `:upward`, `:remove()` ...), and a watcher that asks the host for generic
     /// class/id rules through `window.__ferrowCos.css(classesJson, idsJson)` when that bridge exists.
-    /// Runs once per document (guarded), so injecting it at commit and again at load is safe.
+    /// Runs once per document (guarded), so injecting it at page start, commit and load is safe.
     pub fn page_script(&self, page_url: &str) -> String {
         let r = self.engine.url_cosmetic_resources(page_url);
         let c = self.cosmetics(page_url);
@@ -71,12 +85,16 @@ impl Blocker {
         if c.css.is_empty() && c.script.is_empty() && r.procedural_actions.is_empty() && !generic {
             return String::new();
         }
-        let mut js = String::from("(function(){if(window.__ferrowCosDone)return;window.__ferrowCosDone=1;\n");
+        // Scriptlets first and on their own guard: the host injects this as early as it can (page start), before
+        // the page's scripts look for ad-block traces; the hiding part waits until the document has a root.
+        let mut js = String::from("(function(){\n");
         if !c.script.is_empty() {
-            js.push_str("try{");
+            // uBO scriptlets share state through `scriptletGlobals` (uBO's injector defines it; adblock-rust does not).
+            js.push_str("if(!window.__ferrowJsDone){window.__ferrowJsDone=1;var scriptletGlobals={};try{");
             js.push_str(&c.script);
-            js.push_str("}catch(e){}\n");
+            js.push_str("}catch(e){}}\n");
         }
+        js.push_str("if(window.__ferrowCosDone||!document.documentElement)return;window.__ferrowCosDone=1;\n");
         let css = serde_json::to_string(&c.css).unwrap_or_default();
         let mut procs: Vec<&str> = r.procedural_actions.iter().map(String::as_str).collect();
         procs.sort_unstable();
@@ -151,6 +169,51 @@ pub fn guess_type(url: &str, accept: &str, is_main_frame: bool) -> &'static str 
         _ if accept.contains("text/css") => "stylesheet",
         _ if accept.starts_with("image/") => "image",
         _ => "xmlhttprequest",
+    }
+}
+
+#[cfg(test)]
+mod redirect_tests {
+    use super::*;
+
+    #[test]
+    fn redirect_rule_serves_resource() {
+        let res = r#"[{"name":"noop.js","aliases":["noopjs"],"kind":{"mime":"application/javascript"},"content":"KGZ1bmN0aW9uKCl7fSkoKQ=="}]"#;
+        let b = Blocker::new(["||ads.example.com^$script,redirect=noop.js", "||track.example.com^"], Some(res));
+        let (block, red) = b.check("https://ads.example.com/ima3.js", "https://site.com/", "script");
+        assert!(block);
+        assert!(red.unwrap().starts_with("data:application/javascript;base64,"));
+        let (block, red) = b.check("https://track.example.com/p.js", "https://site.com/", "script");
+        assert!(block && red.is_none());
+    }
+
+    #[test]
+    fn fn_scriptlet_injects() {
+        // base64 of: function tt(a){window.X=a}
+        let res = r#"[{"name":"tt.js","kind":{"mime":"application/javascript"},"content":"ZnVuY3Rpb24gdHQoYSl7d2luZG93Llg9YX0="}]"#;
+        let b = Blocker::new(["example.com##+js(tt, 1)"], Some(res));
+        let js = b.page_script("https://example.com/");
+        assert!(js.contains("tt("), "fn scriptlet missing: {}", &js[..js.len().min(200)]);
+    }
+
+    /// Real resources (uBO, scripts/make_resources.mjs) when FERROW_RESOURCES points at them.
+    #[test]
+    fn real_resources_scriptlets() {
+        let Ok(path) = std::env::var("FERROW_RESOURCES") else { return };
+        let json = std::fs::read_to_string(path).unwrap();
+        let b = Blocker::new(["example.com##+js(set-constant, adblockDetected, false)",
+            "||imasdk.googleapis.com/js/sdkloader/ima3.js$script,redirect=google-ima.js"], Some(&json));
+        if let Err(e) = serde_json::from_str::<Vec<Resource>>(&json) { panic!("resources parse: {e}"); }
+        let js = b.page_script("https://example.com/");
+        assert!(js.contains("adblockDetected"), "scriptlet missing: {}", &js[..js.len().min(300)]);
+        // Short alias names (uBO "set" = set-constant) and a host with a port.
+        let a = Blocker::new(["localhost##+js(set, __x, 42)"], Some(&json));
+        let ps = a.page_script("http://localhost:8765/sl.html");
+        assert!(ps.contains("__x"), "alias scriptlet missing");
+        assert!(ps.contains("var scriptletGlobals="), "uBO scriptlets need scriptletGlobals");
+        if let Ok(out) = std::env::var("FERROW_DUMP") { std::fs::write(out, &ps).unwrap(); }
+        let (block, red) = b.check("https://imasdk.googleapis.com/js/sdkloader/ima3.js", "https://example.com/", "script");
+        assert!(block && red.map(|r| r.len() > 1000).unwrap_or(false), "ima redirect missing");
     }
 }
 

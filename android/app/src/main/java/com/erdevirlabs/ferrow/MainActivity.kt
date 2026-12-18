@@ -8,11 +8,13 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -30,6 +32,9 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
@@ -50,7 +55,6 @@ import android.widget.ListPopupWindow
 import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
-import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -71,7 +75,7 @@ import kotlin.math.abs
  * Test extras (adb shell am start -n com.erdevirlabs.ferrow/.MainActivity --es urls "a,b" ...):
  *   urls      comma-separated URLs, each opened in a new tab (no session restore)
  *   dwellMs   wait per URL (default 8000)
- *   maxLive   awake WebView limit (default: setting, 3)
+ *   maxLive   awake WebView limit (default: setting, 0 = unlimited)
  *   adblock   false turns blocking off
  *   recycle   recycle the renderer after this many page loads (default 8, 0 = never)
  * Results go to logcat tag "Ferrow".
@@ -107,7 +111,6 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     private lateinit var findInput: EditText
     private lateinit var findCount: TextView
     private lateinit var toolbarRow: View
-    private lateinit var snack: LinearLayout
     private lateinit var switcher: TabSwitcher
     private lateinit var rootView: View
     private var strip: TabStrip? = null
@@ -115,6 +118,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     private val reloadButtons = ArrayList<ImageView>()
     private val starButtons = ArrayList<ImageView>()
     private lateinit var clearButton: ImageView
+    private lateinit var pillReload: ImageView
     private var suggest: ListPopupWindow? = null
     private var suggestRows: List<Sug> = emptyList()
     private var suggestQuery = ""
@@ -137,11 +141,13 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var fullscreen: View? = null
+    private var fullCallback: WebChromeClient.CustomViewCallback? = null
     private var inBackground = false
     private val backgroundRecycle = Runnable { if (inBackground) recycleRenderer() }
-    private val hideSnack = Runnable { snack.visibility = View.GONE }
 
-    private val maxLive get() = if (maxLiveOverride > 0) maxLiveOverride else p.maxLive.coerceIn(1, 8)
+    private val maxLive get() = if (maxLiveOverride > 0) maxLiveOverride else if (p.maxLive <= 0) Int.MAX_VALUE else p.maxLive.coerceIn(1, 8)
+    /** No tab limit: tabs keep their page; the renderer is only recycled when Android is short of memory. */
+    private val unlimited get() = maxLive == Int.MAX_VALUE
     private fun homePage() = p.homeUrl.ifBlank { if (incognito) "$HOME?incognito" else HOME }
 
     /** Tabs kept across recreate() (theme change). WebViews are destroyed; tabs wake from their state. */
@@ -190,7 +196,12 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (incognito) { newTab(intent.getStringExtra("url") ?: homePage(), next = false); return }
+        if (incognito) {
+            // Brought back from the normal window's tab manager: just show the incognito tabs.
+            if (intent.hasExtra("url") || intent.getBooleanExtra("newTab", false) || tabs.isEmpty())
+                newTab(intent.getStringExtra("url") ?: homePage(), next = false)
+            return
+        }
         if (intent.action == Intent.ACTION_VIEW && intent.data != null) newTab(intent.dataString!!, next = false)
     }
 
@@ -224,10 +235,10 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         toolbarRow = buildRow()
         findBar = buildFindBar()
         val bottomBar = if (p.bottomBar) buildBottomBar() else null
-        switcher = TabSwitcher(ui, this, { anchor -> switcherMenu(anchor) }, { closeAllAsk() }) {
+        switcher = TabSwitcher(ui, this, { anchor -> switcherMenu(anchor) }, { closeAllAsk() }, {
             // Thumbnails are only kept in memory while the tab manager is open (incognito: only in memory).
             if (!incognito) tabs.forEach { it.thumb = null }
-        }
+        }, incognito, if (Incognito.supported) ({ switchProfile() }) else null)
 
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -246,21 +257,10 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 bottomBar?.let { addView(it) }
             }
         }
-        snack = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = ui.round(pal.card, 14, 1, pal.stroke)
-            elevation = ui.dp(6).toFloat()
-            visibility = View.GONE
-        }
-        val snackBottom = if (!p.addressTop || p.bottomBar) 128 else 24
         val root = FrameLayout(this).apply {
             setBackgroundColor(pal.bar)
             addView(column, FrameLayout.LayoutParams(-1, -1))
             addView(switcher.view, FrameLayout.LayoutParams(-1, -1))
-            addView(snack, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                setMargins(ui.dp(16), 0, ui.dp(16), ui.dp(snackBottom))
-            })
         }
         rootView = root
         setContentView(root)
@@ -269,14 +269,14 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         refreshChrome()
     }
 
-    private fun dock() = LinearLayout.LayoutParams(-1, -2).apply { setMargins(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4)) }
+    private fun dock() = LinearLayout.LayoutParams(-1, -2).apply { setMargins(ui.dp(4), ui.dp(2), ui.dp(4), ui.dp(2)) }
 
     private fun buildRow(): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             // One surface only: the address field sits straight on the bar (owner: no frame around the frame).
-            setPadding(0, ui.dp(2), 0, ui.dp(2))
+            setPadding(0, 0, 0, 0)
         }
         // With the bottom toolbar on, buttons it already has are not repeated next to the address bar.
         val skip = if (p.bottomBar) p.barButtons.toSet() else emptySet()
@@ -285,7 +285,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val bar = if (p.bottomBar) p.barButtons else emptyList()
         if (listOf(Action.MENU, Action.SETTINGS).none { it in actions || it in bar }) actions.add(Action.MENU)
         for (a in actions) {
-            if (a == Action.ADDRESS) row.addView(buildAddress(), LinearLayout.LayoutParams(0, ui.dp(44), 1f).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
+            if (a == Action.ADDRESS) row.addView(buildAddress(), LinearLayout.LayoutParams(0, ui.dp(38), 1f).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
             else row.addView(actionView(a))
         }
         attachSwipe(row)
@@ -361,6 +361,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 t?.let { showAddress(it) }
                 (parent as? View)?.background = addressBg(focused)
                 clearButton.visibility = if (focused && text.isNotEmpty()) View.VISIBLE else View.GONE
+                pillReload.visibility = if (focused) View.GONE else reloadVisibility()
                 shield.visibility = if (focused) View.GONE else shieldVisibility()
             }
             setOnLongClickListener { if (!hasFocus()) { addressMenu(this); true } else false }
@@ -377,6 +378,10 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             })
         }
         clearButton = ui.icon(R.drawable.ic_close, 36, 9, pal.dim, "Clear") { address.setText("") }.apply { visibility = View.GONE }
+        // Reload / stop inside the address field (owner: a reload button on the bar).
+        pillReload = ui.icon(R.drawable.ic_reload, 36, 9, pal.fg, "Reload") {
+            tabs.getOrNull(active)?.let { t -> t.view?.let { if (t.loading) it.stopLoading() else it.reload() } }
+        }
         shield = ui.text("", 12.5f, pal.accent, bold = true).apply {
             val icon = getDrawable(R.drawable.ic_shield)!!.mutate().apply { setBounds(0, 0, ui.dp(15), ui.dp(15)) }
             setCompoundDrawablesRelative(icon, null, null, null)
@@ -395,7 +400,8 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             addView(secIcon)
             addView(address, LinearLayout.LayoutParams(0, -1, 1f))
             addView(clearButton)
-            addView(shield, LinearLayout.LayoutParams(-2, ui.dp(30)).apply { marginEnd = ui.dp(7) })
+            addView(shield, LinearLayout.LayoutParams(-2, ui.dp(28)).apply { marginEnd = ui.dp(7) })
+            addView(pillReload)
         }
         // A tap edits; a swipe along the field (switch tabs) must not.
         attachSwipe(address, passThrough = true) { if (!address.hasFocus()) address.post { editAddress() } } // after the field saw the UP
@@ -445,7 +451,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             }
             tabCounters.add(counter)
             addView(counter, FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER))
-            layoutParams = LinearLayout.LayoutParams(ui.dp(46), ui.dp(46))
+            layoutParams = LinearLayout.LayoutParams(ui.dp(44), ui.dp(42))
             background = ui.ripple(null, 23)
             contentDescription = "Tabs"
             setOnClickListener { showSwitcher() }
@@ -574,8 +580,8 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     /** Rows of the address bar drop-down. */
     sealed class Sug {
-        object Current : Sug()
-        object Paste : Sug()
+        /** Copy link / Share / Paste and go chips, shown before typing. */
+        object Actions : Sug()
         class Search(val q: String, val remote: Boolean) : Sug()
         class Item(val e: Store.Entry) : Sug()
     }
@@ -584,7 +590,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         suggest = ListPopupWindow(this).apply {
             isModal = false
             inputMethodMode = ListPopupWindow.INPUT_METHOD_NEEDED
-            setBackgroundDrawable(ui.round(pal.card, 16, 1, pal.stroke))
+            setBackgroundDrawable(ui.round(pal.card, 10, 1, pal.stroke))
             setAdapter(object : BaseAdapter() {
                 override fun getCount() = suggestRows.size
                 override fun getItem(i: Int) = suggestRows[i]
@@ -594,8 +600,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             })
             setOnItemClickListener { _, _, i, _ ->
                 when (val r = suggestRows.getOrNull(i)) {
-                    is Sug.Current -> {}
-                    is Sug.Paste -> clipboardText()?.let { go(it) }
+                    is Sug.Actions -> {}
                     is Sug.Search -> go(r.q)
                     is Sug.Item -> go(r.e.url)
                     null -> {}
@@ -615,18 +620,24 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         }
         val row = ui.row().apply { setPadding(ui.dp(4), ui.dp(3), ui.dp(6), ui.dp(3)); minimumHeight = ui.dp(52) }
         when (r) {
-            is Sug.Current -> {
+            is Sug.Actions -> {
                 val t = tabs.getOrNull(active)
-                row.addView(ui.icon(if (t?.url?.startsWith("https") == true) R.drawable.ic_lock else R.drawable.ic_globe, 44, 12, pal.accent))
-                row.addView(texts(t?.label(HOME) ?: "", t?.url), LinearLayout.LayoutParams(0, -2, 1f))
-                row.addView(ui.icon(R.drawable.ic_copy, 40, 10, pal.fg, "Copy link") { t?.let { copy(it.url) }; hideKeyboard() })
-                row.addView(ui.icon(R.drawable.ic_share, 40, 10, pal.fg, "Share") { t?.let { share(it.url) }; hideKeyboard() })
-                row.addView(ui.icon(R.drawable.ic_edit, 40, 10, pal.fg, "Edit") { address.setSelection(address.text.length) })
-                row.setBackgroundColor((pal.accent and 0x00FFFFFF) or 0x10000000)
-            }
-            is Sug.Paste -> {
-                row.addView(ui.icon(R.drawable.ic_paste, 44, 12, pal.dim))
-                row.addView(texts("Paste and go", "From the clipboard"), LinearLayout.LayoutParams(0, -2, 1f))
+                row.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
+                row.minimumHeight = 0
+                fun chip(icon: Int, label: String, act: () -> Unit) = row.addView(ui.row().apply {
+                    setPadding(ui.dp(10), 0, ui.dp(12), 0)
+                    background = ui.ripple(ui.round(pal.pill, 10), 10)
+                    addView(ImageView(this@MainActivity).apply { setImageResource(icon); imageTintList = ColorStateList.valueOf(pal.accent) },
+                        LinearLayout.LayoutParams(ui.dp(17), ui.dp(17)).apply { marginEnd = ui.dp(7) })
+                    addView(ui.text(label, 13.5f).apply { setSingleLine() })
+                    setOnClickListener { act() }
+                }, LinearLayout.LayoutParams(-2, ui.dp(36)).apply { marginEnd = ui.dp(8) })
+                if (t?.url?.startsWith("http") == true) {
+                    chip(R.drawable.ic_copy, "Copy link") { copy(t.url); hideKeyboard() }
+                    chip(R.drawable.ic_share, "Share") { hideKeyboard(); share(t.url) }
+                }
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                if (cm.primaryClipDescription?.hasMimeType("text/*") == true) chip(R.drawable.ic_paste, "Paste and go") { clipboardText()?.let { go(it) } }
             }
             is Sug.Search -> {
                 row.addView(ui.icon(R.drawable.ic_search, 44, 12, pal.dim))
@@ -643,7 +654,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     }
 
     /**
-     * Fills the drop-down: for an empty query the current page (copy, share, edit) and "Paste and go";
+     * Fills the drop-down: for an empty query one row of chips (Copy link, Share, Paste and go);
      * otherwise the query, then the engine's suggestions and matching bookmarks and history.
      */
     private fun updateSuggestions(q: String) {
@@ -651,11 +662,9 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         suggestQuery = q.trim()
         val gen = ++suggestGen
         if (suggestQuery.isEmpty()) {
-            val rows = ArrayList<Sug>()
-            if (tabs.getOrNull(active)?.url?.startsWith("http") == true) rows.add(Sug.Current)
             val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-            if (cm.primaryClipDescription?.hasMimeType("text/*") == true) rows.add(Sug.Paste)
-            showSuggestions(pop, rows)
+            val any = tabs.getOrNull(active)?.url?.startsWith("http") == true || cm.primaryClipDescription?.hasMimeType("text/*") == true
+            showSuggestions(pop, if (any) listOf(Sug.Actions) else emptyList())
             return
         }
         val query = suggestQuery
@@ -741,6 +750,15 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val n = if (tabs.size > 99) ":D" else "${tabs.size}"
         tabCounters.forEach { it.text = n }
         reloadButtons.forEach { it.setImageResource(if (tab.loading) R.drawable.ic_close else R.drawable.ic_reload) }
+        pillReload.setImageResource(if (tab.loading) R.drawable.ic_close else R.drawable.ic_reload)
+        pillReload.contentDescription = if (tab.loading) "Stop" else "Reload"
+        if (!address.hasFocus()) pillReload.visibility = reloadVisibility()
+    }
+
+    /** The reload in the address field, unless a reload button is already on the bars. */
+    private fun reloadVisibility(): Int {
+        val t = tabs.getOrNull(active) ?: return View.GONE
+        return if (reloadButtons.isEmpty() && t.url.startsWith("http")) View.VISIBLE else View.GONE
     }
 
     private fun refreshChrome() {
@@ -1055,7 +1073,42 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 .setPositiveButton("Delete") { _, _ -> clearSiteData(url); tab.view?.reload(); snackText("Site data deleted") }
                 .setNegativeButton("Cancel", null).show()
         }
+        if (!incognito && Passwords.site(Uri.parse(url).host ?: "") != null)
+            sh.item(R.drawable.ic_warning, "Report as ad site", "Closes it now and never opens it again") { sh.dismiss(); reportAdSite(tab) }
         sh.show()
+    }
+
+    /**
+     * Owner's "report an ad site": its whole registrable domain goes into My filters (pages, pop-ups and every
+     * request), the tab closes (back to the tab that opened it) and the site never opens again. Local to this device.
+     */
+    private fun reportAdSite(tab: Tab) {
+        val site = Passwords.site(Uri.parse(tab.url).host ?: "") ?: return
+        val rules = "||$site^\n||$site^${'$'}document,popup"
+        val mine = Filters.myFilters(this)
+        if (!mine.contains("||$site^\n")) Filters.setMyFilters(this, mine.trimEnd() + (if (mine.isBlank()) "" else "\n") + "! Reported ad site\n" + rules + "\n")
+        val i = tabs.indexOf(tab)
+        when {
+            i < 0 -> {}
+            !tab.locked && tabs.size > 1 -> closeTab(i)
+            tab.view?.canGoBack() == true -> tab.view?.goBack()
+            else -> load(homePage())
+        }
+        snackText("$site reported. It will not open again")
+    }
+
+    /**
+     * A whole page was blocked (ad site, reported site). A tab that never showed another page closes (back to its
+     * opener); any other tab stays where it is, never goes back by itself (Back into a blocked entry would loop).
+     */
+    private fun blockedPage(tab: Tab, view: WebView, url: String, host: String) {
+        if (tab.view !== view) return
+        val i = tabs.indexOf(tab)
+        if (i < 0) return
+        val list = view.copyBackForwardList()
+        val fresh = list.size == 0 || (list.size == 1 && list.currentItem?.url == url)
+        if (fresh && !tab.locked && tabs.size > 1) closeTab(i)
+        snackText("Blocked ad site $host")
     }
 
     private fun incognitoInfo() {
@@ -1092,40 +1145,61 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         refreshChrome()
     }
 
+    /** Long-press on a link or image: bottom card with quick-action tiles and a short list. */
     private fun linkMenu(link: String?, image: String?) {
-        val labels = ArrayList<String>()
-        val acts = ArrayList<() -> Unit>()
-        fun add(l: String, a: () -> Unit) { labels.add(l); acts.add(a) }
+        val img = image?.takeIf { it.startsWith("http") }
+        if (link == null && img == null) return
+        val opener = tabs.getOrNull(active)
+        val sh = Sheet(ui)
+        val shown = link ?: img!!
+        val host = Uri.parse(shown).host?.removePrefix("www.") ?: shown
+        sh.title(host, shown, if (link != null) R.drawable.ic_globe else R.drawable.ic_download)
         if (link != null) {
-            add("Open in new tab") { newTab(link, opener = tabs.getOrNull(active)) }
-            add("Open in background tab") { newTab(link, background = true, opener = tabs.getOrNull(active)); snackText("Opened in background") }
-            if (!incognito && Incognito.supported) add("Open in incognito tab") { openIncognito(link) }
-            add("Copy link") { copy(link) }
-            add("Share link") { share(link) }
+            val tiles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, ui.dp(10), 0, ui.dp(6)) }
+            fun tile(icon: Int, label: String, act: () -> Unit) {
+                tiles.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(ui.dp(4), ui.dp(12), ui.dp(4), ui.dp(10))
+                    background = ui.ripple(ui.round(pal.pill, 10), 10)
+                    addView(ImageView(this@MainActivity).apply { setImageResource(icon); imageTintList = ColorStateList.valueOf(pal.accent) },
+                        LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)))
+                    addView(ui.text(label, 12f, pal.fg).apply { gravity = Gravity.CENTER; setSingleLine(); ellipsize = TextUtils.TruncateAt.END; setPadding(0, ui.dp(6), 0, 0) })
+                    setOnClickListener { sh.dismiss(); act() }
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { if (tiles.childCount > 0) marginStart = ui.dp(8) })
+            }
+            tile(R.drawable.ic_add, "New tab") { newTab(link, opener = opener) }
+            tile(R.drawable.ic_tabs, "Background") { newTab(link, background = true, opener = opener); snackText("Opened in background") }
+            if (!incognito && Incognito.supported) tile(R.drawable.ic_incognito, "Incognito") { openIncognito(link) }
+            tile(R.drawable.ic_copy, "Copy") { copy(link) }
+            sh.body.addView(tiles)
+            sh.item(R.drawable.ic_share, "Share link") { sh.dismiss(); share(link) }
+            if (p.videoPlayer && VIDEO_EXT.containsMatchIn(Uri.parse(link).path ?: "")) sh.item(R.drawable.ic_dl_play, "Play in Ferrow player") {
+                sh.dismiss(); opener?.let { openPlayer(it, JSONObject().put("src", link).put("title", Uri.parse(link).lastPathSegment ?: host)) }
+            }
+            sh.item(R.drawable.ic_download, "Download link") { sh.dismiss(); val v = opener?.view; Downloads.start(this, v, link, v?.settings?.userAgentString ?: "", null, null, v?.url) }
         }
-        if (image != null && image.startsWith("http")) {
-            add("Open image in new tab") { newTab(image, opener = tabs.getOrNull(active)) }
-            add("Download image") { val v = tabs.getOrNull(active)?.view; Downloads.start(this, v, image, v?.settings?.userAgentString ?: "", null, null, v?.url) }
+        if (img != null) {
+            if (link != null) sh.label("Image", 14)
+            sh.item(R.drawable.ic_globe, "Open image in new tab") { sh.dismiss(); newTab(img, opener = opener) }
+            sh.item(R.drawable.ic_download, "Download image") { sh.dismiss(); val v = opener?.view; Downloads.start(this, v, img, v?.settings?.userAgentString ?: "", null, null, v?.url) }
+            sh.item(R.drawable.ic_copy, "Copy image link") { sh.dismiss(); copy(img) }
         }
-        if (labels.isEmpty()) return
-        ui.dialog().setTitle(link ?: image).setItems(labels.toTypedArray()) { _, i -> acts[i]() }.show()
+        sh.show()
     }
 
-    private fun snackText(text: String, undo: (() -> Unit)? = null) {
-        main.removeCallbacks(hideSnack)
-        snack.removeAllViews()
-        snack.addView(ui.text(text, 14f).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END; maxWidth = ui.dp(220)
-            setPadding(ui.dp(18), ui.dp(14), ui.dp(12), ui.dp(14)) })
-        if (undo != null) snack.addView(ui.text("UNDO", 14f, pal.accent, bold = true).apply {
-            setPadding(ui.dp(12), ui.dp(14), ui.dp(18), ui.dp(14))
-            background = ui.ripple(null, 14)
-            setOnClickListener { main.removeCallbacks(hideSnack); snack.visibility = View.GONE; undo() }
-        })
-        snack.visibility = View.VISIBLE
-        main.postDelayed(hideSnack, 6000)
+    /** Status message: thin bar at the top of the page (under the top toolbar), 2 s or until the next touch. */
+    private fun snackText(text: String) {
+        val n = Notice.of(this, ui)
+        n.top = {
+            val a = IntArray(2); val b = IntArray(2)
+            container.getLocationInWindow(a); (findViewById<View>(android.R.id.content)).getLocationInWindow(b)
+            (a[1] - b[1]).coerceAtLeast(rootView.paddingTop)
+        }
+        n.show(text)
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    private fun toast(s: String) = snackText(s)
 
     private fun copy(text: String) {
         (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("link", text))
@@ -1214,14 +1288,14 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val tab = tabs.getOrNull(active)
         val v = tab?.view
         when {
-            fullscreen != null -> exitFullscreen()
+            fullscreen != null -> exitFullscreen(true)
             switcher.isShown -> switcher.hide()
             findBar.visibility == View.VISIBLE -> closeFind()
             address.hasFocus() -> hideKeyboard()
             v != null && v.canGoBack() -> v.goBack()
             tab != null && !tab.locked && tab.opener != 0L && tabs.any { it.id == tab.opener } -> {
                 val opener = tabs.first { it.id == tab.opener }
-                closeTab(active, undo = false)
+                closeTab(active)
                 switchTo(tabs.indexOf(opener))
             }
             // No page history left: a second back within 2 s leaves, so one stray swipe never closes the browser.
@@ -1247,13 +1321,13 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     private fun registerBack() {
         if (Build.VERSION.SDK_INT >= 34) {
-            // Android 14+ tells which screen edge the back gesture started at: right = back, left = forward.
+            // Android 14+ tells which screen edge the back gesture started at: left = back, right = forward (owner rule).
             onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
                 object : android.window.OnBackAnimationCallback {
                     override fun onBackStarted(e: android.window.BackEvent) { backEdge = e.swipeEdge }
                     override fun onBackCancelled() { backEdge = -1 }
                     override fun onBackInvoked() {
-                        val forward = backEdge == android.window.BackEvent.EDGE_LEFT && p.edgeForward
+                        val forward = backEdge == android.window.BackEvent.EDGE_RIGHT && p.edgeForward
                         backEdge = -1
                         if (forward) goForwardEdge() else goBack()
                     }
@@ -1273,8 +1347,8 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         p.gestureTipShown = true
         val sh = Sheet(ui)
         sh.title("Swipe to go back and forward", null, R.drawable.ic_forward)
-        sh.note("Swipe in from the right edge of the screen to go back.")
-        sh.note("Swipe in from the left edge to go forward.")
+        sh.note("Swipe in from the left edge of the screen to go back.")
+        sh.note("Swipe in from the right edge to go forward.")
         sh.note("Change this in Settings, Layout.")
         sh.button("Got it", primary = true) { sh.dismiss() }
         sh.show()
@@ -1301,9 +1375,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         return t
     }
 
-    override fun closeTab(index: Int) = closeTab(index, undo = true)
-
-    private fun closeTab(index: Int, undo: Boolean) {
+    override fun closeTab(index: Int) {
         if (index !in tabs.indices) return
         if (tabs[index].locked) { snackText("Tab is locked. Long-press to unlock"); return }
         pwUi.hide()
@@ -1317,17 +1389,21 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         if (tabs.isEmpty() && incognito) { active = -1; closeIncognito(); return }
         when {
             tabs.isEmpty() -> { active = -1; newTab(homePage()) }
-            index == active -> { active = -1; switchTo(index.coerceAtMost(tabs.size - 1)) }
+            index == active -> {
+                // Back to the tab that opened this one (a link or pop-up), else the neighbour.
+                val op = if (t.opener != 0L) tabs.indexOfFirst { it.id == t.opener } else -1
+                active = -1
+                switchTo(if (op >= 0) op else index.coerceAtMost(tabs.size - 1))
+            }
             else -> { if (index < active) active--; refreshChrome() }
         }
-        if (undo) snackText("Closed " + t.label(HOME)) { reopenClosed(closed.indexOf(c)) }
     }
 
     private fun closeWhere(pred: (Tab) -> Boolean) {
         val kept = tabs.count { pred(it) && it.locked }
         val doomed = tabs.filter { pred(it) && !it.locked }
         if (doomed.isEmpty()) { if (kept > 0) snackText("Locked tabs stay open"); return }
-        doomed.forEach { closeTab(tabs.indexOf(it), undo = false) }
+        doomed.forEach { closeTab(tabs.indexOf(it)) }
         snackText(if (kept > 0) "Closed ${doomed.size} tabs, $kept locked kept" else "Closed ${doomed.size} tabs")
     }
 
@@ -1369,7 +1445,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val tab = tabs[index]
         tab.lastUsed = System.nanoTime()
         // A sleeping tab reloads anyway, so this is the one moment a renderer restart costs nothing visible.
-        if (tab.view == null && recycleEvery > 0 && pagesSinceRecycle >= recycleEvery) recycleRenderer()
+        if (tab.view == null && !unlimited && recycleEvery > 0 && pagesSinceRecycle >= recycleEvery) recycleRenderer()
         val view = tab.view ?: wake(tab)
         (view.parent as? ViewGroup)?.removeView(view)
         container.addView(view, FrameLayout.LayoutParams(-1, -1))
@@ -1425,6 +1501,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     private fun wake(tab: Tab): WebView {
         val v = makeWebView(tab)
         val st = tab.state
+        if (st != null) tab.playerUrl = tab.url // a woken or restored video page does not jump into the player by itself
         if (st != null) v.restoreState(st) ?: v.loadUrl(tab.url) else v.loadUrl(tab.url)
         tab.state = null
         tab.view = v
@@ -1502,13 +1579,24 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         saveSession()
         Stats.save()
         // Not at once: users leave for an SMS code or authenticator and expect the form to survive.
-        if (recycleEvery > 0) main.postDelayed(backgroundRecycle, BACKGROUND_RECYCLE_MS)
+        if (recycleEvery > 0 && !unlimited) main.postDelayed(backgroundRecycle, BACKGROUND_RECYCLE_MS)
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        @Suppress("DEPRECATION")
-        if (inBackground && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) recycleRenderer()
+        // Android 14+ only sends UI_HIDDEN and BACKGROUND, so "unlimited" asks the system whether memory is really short.
+        if (inBackground && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && (!unlimited || memoryLow())) recycleRenderer()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (inBackground) recycleRenderer()
+    }
+
+    private fun memoryLow(): Boolean {
+        val mi = android.app.ActivityManager.MemoryInfo()
+        (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(mi)
+        return mi.lowMemory || mi.availMem < mi.threshold * 2
     }
 
     // ---------------------------------------------------------------- session
@@ -1625,7 +1713,11 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     }
 
     /** Page side asks for generic hiding rules (class and id names it saw); answers with CSS. Network-free, read-only. */
-    private inner class CosmeticBridge(private val view: WebView) {
+    private inner class CosmeticBridge(private val view: WebView, private val tab: Tab) {
+        /** Every tap on the page: was it on a link, button or field? (TAP_JS) */
+        @android.webkit.JavascriptInterface
+        fun tap(onLink: Boolean) { tab.tapOnLink = onLink; tab.tapAt = android.os.SystemClock.uptimeMillis() }
+
         @android.webkit.JavascriptInterface
         fun css(classes: String, ids: String): String {
             val u = pageUrl[view] ?: return ""
@@ -1650,7 +1742,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             when {
                 i < 0 -> {}
                 v.canGoBack() -> v.goBack()
-                tabs.size > 1 && !tab.locked -> closeTab(i, undo = false)
+                tabs.size > 1 && !tab.locked -> closeTab(i)
                 else -> { tab.url = HOME; v.loadUrl(HOME) }
             }
         }
@@ -1668,7 +1760,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     private fun makeWebView(tab: Tab): WebView = WebView(if (p.savePasswords && Build.VERSION.SDK_INT >= 26) NoAutofill(this) else this).apply {
         setBackgroundColor(pal.bg)
-        addJavascriptInterface(CosmeticBridge(this), "__ferrowCos")
+        addJavascriptInterface(CosmeticBridge(this, tab), "__ferrowCos")
         pwUi.attach(this)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
@@ -1679,6 +1771,10 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         applySettings(this, tab)
         Downloads.attach(this)
         setDownloadListener { url, ua, disposition, mime, _ ->
+            if (p.videoPlayer && (mime?.lowercase() in HLS_TYPES || (Uri.parse(url).path ?: "").lowercase().endsWith(".m3u8"))) {
+                openPlayer(tab, JSONObject().put("src", url).put("title", Uri.parse(url).lastPathSegment ?: ""))
+                return@setDownloadListener
+            }
             Downloads.start(this@MainActivity, this, url, ua, disposition, mime, pageUrl[this])
             afterDownload(tab, this, url)
         }
@@ -1712,17 +1808,24 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 tab.pageHost = host
                 tab.url = url
                 tab.loading = true
+                // Scriptlets as early as WebView allows (no document-start API without androidx).
+                injectCosmetics(view, url)
                 tab.resetBlocked()
                 pagesSinceRecycle++
                 if (tabs.getOrNull(active) === tab) { showAddress(tab); refreshBookmarkState() }
             }
 
-            override fun onPageCommitVisible(view: WebView, url: String) { injectCosmetics(view, url); injectExtensions(view, url) }
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                injectCosmetics(view, url); injectExtensions(view, url)
+                if (url.startsWith("http")) view.evaluateJavascript(TAP_JS, null)
+            }
 
             override fun onPageFinished(view: WebView, url: String) {
                 injectCosmetics(view, url)
                 injectExtensions(view, url)
-                if (url.startsWith("http")) pwUi.inject(view, url)
+                if (url.startsWith("http")) { pwUi.inject(view, url); view.evaluateJavascript(TAP_JS, null) }
+                if (url.startsWith("http") && p.videoPlayer && !tab.pagePlaysVideo && tab.playerUrl != url && tabs.getOrNull(active) === tab)
+                    view.evaluateJavascript(MEDIA_DOC_JS) { r -> if (r == "1" && tab.view === view) { tab.playerUrl = url; openPlayer(tab, JSONObject().put("src", url).put("title", Uri.parse(url).lastPathSegment ?: ""), fromDoc = true) } }
                 tab.loading = false
                 if (tabs.getOrNull(active) === tab) { showAddress(tab); strip?.refresh() }
                 tabsChanged()
@@ -1736,6 +1839,20 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 // The start page's search box posts to Google; send it to the chosen engine instead.
                 if (pageUrl[view]?.startsWith(HOME) == true && u.host == "www.google.com" && u.path == "/search" && p.engine != Engine.GOOGLE) {
                     view.loadUrl(p.engine.url(u.getQueryParameter("q") ?: ""))
+                    return true
+                }
+                if (req.isForMainFrame && (scheme == "http" || scheme == "https") && adblock && Filters.ready &&
+                    blockingOn(view.url ?: "") && Native.check(u.toString(), view.url ?: "", "text/html", true) != 0) {
+                    snackText("Blocked an ad site")
+                    return true
+                }
+                if (req.isForMainFrame && (scheme == "http" || scheme == "https") && tapAdRedirect(tab, view, u.toString())) {
+                    snackText("Blocked a redirect to an ad site")
+                    return true
+                }
+                // Ad scripts send a tap anywhere on the page to the Play Store or another app.
+                if (scheme != "http" && scheme != "https" && p.blockTapAds && adblock && recentNonLinkTap(tab)) {
+                    snackText("Blocked an app link from the page")
                     return true
                 }
                 // User script links (Greasy Fork "Install") open the extension installer.
@@ -1763,25 +1880,36 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             }
 
             override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
-                if (!adblock || !Filters.ready) return null
-                val start = System.nanoTime()
                 val url = req.url.toString()
                 if (!url.startsWith("http")) return null
                 val isMain = req.isForMainFrame
+                if (isMain) { tab.media.clear(); tab.pagePlaysVideo = false }
+                // A pop-up waits here for its first address: tap-to-ad pop-ups never load.
+                if (isMain && tab.popupFrom != null) {
+                    val from = tab.popupFrom!!
+                    val bad = popupIsAd(tab, from, url)
+                    main.post { settlePopup(tab, !bad) }
+                    if (bad) return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                }
+                if (!adblock || !Filters.ready) { sniffMedia(tab, req); return null }
+                val start = System.nanoTime()
                 if (isMain) pageUrl[view] = url
                 val source = pageUrl[view] ?: url
-                if (!blockingOn(source)) return null
+                if (!blockingOn(source)) { sniffMedia(tab, req); return null }
                 val kind = Native.check(url, source, req.requestHeaders["Accept"] ?: "", isMain)
                 val n = sampleCount.getAndIncrement()
                 samples[(n and 0xFFFF).toInt()] = System.nanoTime() - start
-                if (kind == 0) return null
+                if (kind == 0) { sniffMedia(tab, req); return null }
+                // ${'$'}redirect rules: a no-op stand-in (IMA/VAST/ad script) instead of an error, so players skip the ad.
+                val stand = redirectBody(url, source, req.requestHeaders["Accept"] ?: "", isMain)
                 blockedTotal.incrementAndGet()
                 tab.blocked.incrementAndGet()
                 if (kind < tab.blockedKinds.length()) tab.blockedKinds.incrementAndGet(kind)
                 val h = (req.url.host ?: "").removePrefix("www.")
                 tab.blockedHosts.getOrPut(h) { java.util.concurrent.atomic.AtomicInteger() }.incrementAndGet()
                 Stats.record(kind, h)
-                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                if (isMain) main.post { blockedPage(tab, view, url, h) }
+                return stand ?: WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
             }
         }
         webChromeClient = object : WebChromeClient() {
@@ -1809,9 +1937,16 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 val t = Tab("").apply { opener = tab.id; desktop = tab.desktop }
                 val v = makeWebView(t)
                 t.view = v
-                val at = if (active in tabs.indices) active + 1 else tabs.size
-                tabs.add(at, t)
-                switchTo(at)
+                if (p.blockTapAds && adblock && Filters.ready) {
+                    // Not shown until its first address is known (shouldInterceptRequest): ad pop-ups are dropped unseen.
+                    t.popupFrom = tab
+                    t.popupSuspicious = recentNonLinkTap(tab)
+                    main.postDelayed({ settlePopup(t, true) }, 2500) // about:blank pop-ups a script writes into
+                } else {
+                    val at = if (active in tabs.indices) active + 1 else tabs.size
+                    tabs.add(at, t)
+                    switchTo(at)
+                }
                 (msg.obj as WebView.WebViewTransport).webView = v
                 msg.sendToTarget()
                 return true
@@ -1819,7 +1954,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
             override fun onCloseWindow(window: WebView) {
                 val i = tabs.indexOfFirst { it.view === window }
-                if (i >= 0 && !tabs[i].locked) closeTab(i, undo = false)
+                if (i >= 0 && !tabs[i].locked) closeTab(i)
             }
 
             override fun onShowFileChooser(view: WebView, cb: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
@@ -1835,22 +1970,191 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             }
 
             override fun onShowCustomView(v: View, callback: CustomViewCallback) {
-                fullscreen = v
-                (window.decorView as FrameLayout).addView(v, FrameLayout.LayoutParams(-1, -1))
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                val wv = tab.view
+                if (!p.videoPlayer || tab.pagePlaysVideo || wv == null) { showFullscreen(v, callback); return }
+                pickVideo(wv, v, callback, 0)
             }
 
-            override fun onHideCustomView() = exitFullscreen()
+            /** document.fullscreenElement is set a moment after onShowCustomView, so ask a few times. */
+            private fun pickVideo(wv: WebView, v: View, callback: CustomViewCallback, n: Int) {
+                wv.evaluateJavascript(PICK_VIDEO_JS) { res ->
+                    if ((res == null || res == "null") && n < 5) {
+                        main.postDelayed({ pickVideo(wv, v, callback, n + 1) }, 80)
+                        return@evaluateJavascript
+                    }
+                    val cfg = playerConfig(tab, res)
+                    if (cfg == null) { showFullscreen(v, callback); return@evaluateJavascript }
+                    try { callback.onCustomViewHidden() } catch (e: Exception) {}
+                    openPlayer(tab, cfg)
+                }
+            }
+
+            private fun showFullscreen(v: View, callback: CustomViewCallback) {
+                if (fullscreen != null) exitFullscreen(true)
+                fullscreen = v
+                fullCallback = callback
+                v.setBackgroundColor(Color.BLACK)
+                (window.decorView as FrameLayout).addView(v, FrameLayout.LayoutParams(-1, -1))
+                if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                if (Build.VERSION.SDK_INT >= 30) window.insetsController?.let {
+                    it.hide(WindowInsets.Type.systemBars())
+                    it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                } else {
+                    @Suppress("DEPRECATION")
+                    window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                }
+                // Landscape videos turn the screen sideways even with auto-rotate off.
+                tab.view?.evaluateJavascript(VIDEO_SIZE_JS) { r ->
+                    val wh = r?.trim('"')?.split('x')?.mapNotNull { it.toIntOrNull() }
+                    if (fullscreen === v && wh != null && wh.size == 2 && wh[0] > 0)
+                        requestedOrientation = if (wh[0] >= wh[1]) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                }
+            }
+
+            override fun onHideCustomView() = exitFullscreen(false)
         }
     }
 
-    private fun exitFullscreen() {
-        fullscreen?.let { (window.decorView as FrameLayout).removeView(it) }
+    /** The `${'$'}redirect` resource for a blocked request as a response, or null. Network thread. */
+    private fun redirectBody(url: String, source: String, accept: String, isMain: Boolean): WebResourceResponse? {
+        val d = Native.redirect(url, source, accept, isMain)
+        if (!d.startsWith("data:")) return null
+        val comma = d.indexOf(',')
+        if (comma < 0) return null
+        val mime = d.substring(5, comma).substringBefore(';')
+        val bytes = try { android.util.Base64.decode(d.substring(comma + 1), android.util.Base64.DEFAULT) } catch (e: Exception) { return null }
+        return WebResourceResponse(mime, "utf-8", 200, "OK", mapOf("Access-Control-Allow-Origin" to "*"), ByteArrayInputStream(bytes))
+    }
+
+    // ---------------------------------------------------------------- video player, tap-to-ad guard
+
+    /** Remembers video files and HLS playlists the page loads (not blocked ones), newest first. */
+    private fun sniffMedia(tab: Tab, req: WebResourceRequest) {
+        if (req.isForMainFrame) return
+        val path = (req.url.path ?: "").lowercase()
+        val hls = path.endsWith(".m3u8")
+        if (!hls) {
+            if (!VIDEO_EXT.containsMatchIn(path)) return
+            // A <video> element's first request; MSE segment fetches (DASH pieces) never ask for "bytes=0-" alone.
+            val range = req.requestHeaders.entries.firstOrNull { it.key.equals("Range", true) }?.value
+            if (range != "bytes=0-") return
+        }
+        val u = req.url.toString()
+        tab.media.remove(u)
+        tab.media.addFirst(u)
+        while (tab.media.size > 16) tab.media.pollLast()
+    }
+
+    /** Player settings from PICK_VIDEO_JS's answer, or null when the page should keep its own full screen. */
+    private fun playerConfig(tab: Tab, res: String?): JSONObject? {
+        val o = try { JSONObject(res ?: "") } catch (e: Exception) { return null }
+        val kind = o.optString("kind")
+        if (kind != "video" && kind != "frame") return null
+        val src = o.optString("src")
+        val cfg = JSONObject().put("t", o.optDouble("t", 0.0)).put("title", o.optString("title").ifEmpty { tab.title })
+        if (kind == "video" && src.startsWith("http")) {
+            cfg.put("src", src)
+            o.optJSONArray("tracks")?.let { cfg.put("tracks", it) }
+            o.optJSONArray("sources")?.let { cfg.put("sources", it) }
+            return cfg
+        }
+        // blob: (MSE) or a video inside a frame: the playlists and files the page loaded.
+        val seen = tab.media.toList()
+        val list = seen.filter { (Uri.parse(it).path ?: "").lowercase().endsWith(".m3u8") } +
+            (if (kind == "frame") seen.filter { !(Uri.parse(it).path ?: "").lowercase().endsWith(".m3u8") } else emptyList())
+        if (list.isEmpty()) return null
+        o.optJSONArray("tracks")?.let { cfg.put("tracks", it) }
+        return cfg.put("candidates", JSONArray(list))
+    }
+
+    /** Hands a video to PlayerActivity; the page's own video is paused and gets the position back afterwards. */
+    private fun openPlayer(tab: Tab, cfg: JSONObject, fromDoc: Boolean = false) {
+        val v = tab.view
+        cfg.put("page", tab.url).put("ua", v?.settings?.userAgentString ?: "")
+        v?.evaluateJavascript(PAUSE_MEDIA_JS, null)
+        PlayerActivity.fallbackUrl = null
+        PlayerActivity.onClosed = { t ->
+            main.post {
+                val w = tab.view
+                if (PlayerActivity.fallbackUrl != null) {
+                    PlayerActivity.fallbackUrl = null
+                    tab.pagePlaysVideo = true
+                    snackText("Playing on the page")
+                }
+                // The bare video page is no use after the player: back to the page before it, or close a fresh tab.
+                else if (fromDoc && w != null && tab.view === w) {
+                    val i = tabs.indexOf(tab)
+                    if (w.canGoBack()) w.goBack() else if (i >= 0 && !tab.locked && tabs.size > 1) closeTab(i)
+                    return@post
+                }
+                if (w != null && t >= 0) w.evaluateJavascript(
+                    "(function(t){var v=document.querySelector('video[data-ferrow-player]');if(v){try{v.currentTime=t}catch(e){}}})($t)", null)
+            }
+        }
+        try {
+            startActivity(Intent(this, if (incognito) IncognitoPlayerActivity::class.java else PlayerActivity::class.java)
+                .putExtra(PlayerActivity.EXTRA_CFG, cfg.toString()))
+        } catch (e: Exception) { PlayerActivity.onClosed = null }
+    }
+
+    /** A tap in the last 1.5 s that did not hit a link, button or field. */
+    private fun recentNonLinkTap(tab: Tab) = !tab.tapOnLink && android.os.SystemClock.uptimeMillis() - tab.tapAt < 1500
+
+    private fun sameSite(a: String?, b: String?): Boolean {
+        val ha = Uri.parse(a ?: "").host ?: return false
+        val hb = Uri.parse(b ?: "").host ?: return false
+        return (Passwords.site(ha) ?: ha) == (Passwords.site(hb) ?: hb)
+    }
+
+    /** Pop-up [url] opened from [from]: an ad host, or another site opened by a tap that missed every link. Network thread. */
+    private fun popupIsAd(t: Tab, from: Tab, url: String): Boolean {
+        val src = from.url
+        if (sameSite(src, url)) return false
+        if (Filters.ready && Native.check(url, src, "text/html", false) != 0) return true
+        return t.popupSuspicious
+    }
+
+    /** Main-frame navigation to an ad host that was not a tap on a link (scripted or "tap anywhere" redirect). */
+    private fun tapAdRedirect(tab: Tab, view: WebView, url: String): Boolean {
+        if (!p.blockTapAds || !adblock || !Filters.ready) return false
+        val from = view.url ?: return false
+        if (!from.startsWith("http") || sameSite(from, url)) return false
+        if (tab.tapOnLink && android.os.SystemClock.uptimeMillis() - tab.tapAt < 1500) return false // a tap on a real link
+        return Native.check(url, from, "text/html", false) != 0
+    }
+
+    /** Shows a waiting pop-up as a tab, or drops it. Runs once per pop-up. */
+    private fun settlePopup(t: Tab, show: Boolean) {
+        val from = t.popupFrom ?: return
+        t.popupFrom = null
+        if (!show) {
+            t.view?.let { pageUrl.remove(it); it.destroy() }
+            t.view = null
+            snackText("Pop-up ad blocked")
+            return
+        }
+        val i = tabs.indexOf(from)
+        val at = if (i >= 0) i + 1 else tabs.size
+        tabs.add(at, t)
+        switchTo(at)
+    }
+
+    /** Leaves page full screen; [tellPage] = the page did not ask for it (back key), so the WebView must hear it. */
+    private fun exitFullscreen(tellPage: Boolean) {
+        val v = fullscreen ?: return
+        val cb = fullCallback
         fullscreen = null
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = 0
+        fullCallback = null
+        (window.decorView as FrameLayout).removeView(v)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.show(WindowInsets.Type.systemBars())
+        else @Suppress("DEPRECATION") { window.decorView.systemUiVisibility = 0 }
         ui.systemBars(rootView)
+        if (tellPage) try { cb?.onCustomViewHidden() } catch (e: Exception) {}
     }
 
     @Deprecated("Simple activity results")
@@ -1908,7 +2212,17 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     override fun openIncognito(url: String?) {
         if (!Incognito.supported) { toast("Incognito needs Android 9 or newer"); return }
         if (incognito) { newTab(url ?: homePage(), next = false); return }
-        startActivity(Intent(this, IncognitoActivity::class.java).putExtra("url", url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        // Same task as the normal window (one Ferrow in recents, like Chrome); the incognito process keeps its tabs.
+        val i = Intent(this, IncognitoActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT).putExtra("newTab", true)
+        if (url != null) i.putExtra("url", url)
+        startActivity(i)
+    }
+
+    /** Tab manager chip: the other window (normal <-> incognito) to the front, tabs kept on both sides. */
+    private fun switchProfile() {
+        switcher.hide()
+        val other = if (incognito) MainActivity::class.java else IncognitoActivity::class.java
+        startActivity(Intent(this, other).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
     }
 
     /** Closes every incognito tab; [IncognitoActivity] then deletes its cookies and data and ends its process. */
@@ -1916,7 +2230,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         tabs.forEach { t -> t.view?.let { pageUrl.remove(it); it.destroy() }; t.view = null; t.thumb = null }
         tabs.clear()
         closed.clear()
-        finishAndRemoveTask()
+        finish() // the normal window below comes back; onDestroy wipes the incognito data
     }
 
     override fun openExtensions() {
@@ -1930,7 +2244,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             val r = try { Result.success(Extensions.fetch(url)) } catch (e: Exception) { Result.failure(e) }
             main.post {
                 if (isFinishing) return@post
-                main.removeCallbacks(hideSnack); snack.visibility = View.GONE
+                Notice.of(this, ui).hide()
                 r.onSuccess { ext -> ExtensionsActivity.confirm(this, ui, ext) { snackText("${ext.name} installed"); tabs.getOrNull(active)?.view?.reload() } }
                 r.onFailure { e -> ui.dialog().setTitle("Cannot install").setMessage(e.message ?: "Download failed").setPositiveButton("OK", null).show() }
             }
@@ -1955,5 +2269,38 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         private const val REQ_LIBRARY = 8
         private const val REQ_SETTINGS = 9
         private const val BACKGROUND_RECYCLE_MS = 5 * 60 * 1000L
+        val VIDEO_EXT = Regex("\\.(mp4|m4v|webm|mov|m3u8)$")
+        private val HLS_TYPES = setOf("application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl")
+
+        /** Which video went full screen: {kind:"video", src, t, tracks, sources, title} | {kind:"frame"} | null. */
+        private const val PICK_VIDEO_JS = """(function(){
+var f=document.fullscreenElement||document.webkitFullscreenElement;
+if(!f) return null;
+var v=f.tagName==='VIDEO'?f:f.querySelector('video');
+if(!v){ return (f.tagName==='IFRAME'||f.querySelector('iframe'))?{kind:'frame',title:document.title}:null; }
+var abs=function(u){try{return new URL(u,location.href).href}catch(e){return ''}};
+var tracks=[].slice.call(v.querySelectorAll('track')).filter(function(t){var k=(t.kind||'subtitles');return t.getAttribute('src')&&(k==='subtitles'||k==='captions');})
+ .map(function(t){return {src:abs(t.getAttribute('src')),label:t.label||t.srclang||'Subtitles',lang:t.srclang||''};});
+var sources=[].slice.call(v.querySelectorAll('source')).map(function(s){return {src:abs(s.getAttribute('src')),label:s.getAttribute('label')||s.getAttribute('size')||s.getAttribute('res')||s.getAttribute('title')||s.getAttribute('data-quality')||''};})
+ .filter(function(s){return s.src.indexOf('http')===0;});
+v.setAttribute('data-ferrow-player','1');
+return {kind:'video',src:v.currentSrc||v.src||'',t:v.currentTime||0,tracks:tracks,sources:sources,title:document.title};
+})()"""
+
+        /** "WxH" of the full-screen video (or the page's first video), "16x9" for a frame, "0x0" when unknown. */
+        private const val VIDEO_SIZE_JS = """(function(){var f=document.fullscreenElement||document.webkitFullscreenElement;
+var v=f&&(f.tagName==='VIDEO'?f:f.querySelector('video'))||document.querySelector('video');
+return v?(v.videoWidth+'x'+v.videoHeight):(f&&(f.tagName==='IFRAME'||f.querySelector('iframe'))?'16x9':'0x0');})()"""
+
+        private const val PAUSE_MEDIA_JS = "(function(){[].forEach.call(document.querySelectorAll('video,audio'),function(m){try{m.pause()}catch(e){}});})()"
+
+        /** 1 when the tab shows a bare video file (Chromium's media document). */
+        private const val MEDIA_DOC_JS = "(function(){var c=(document.contentType||'').toLowerCase();return (c.indexOf('video/')===0||c.indexOf('mpegurl')>=0)&&document.querySelector('video')?1:0})()"
+
+        /** Reports every tap on the page and whether it hit something meant to be tapped (tap-to-ad guard). */
+        private const val TAP_JS = """(function(){if(window.__ferrowTap)return;window.__ferrowTap=1;
+document.addEventListener('pointerdown',function(e){var t=e.target;
+var l=!!(t&&t.closest&&t.closest('a[href],button,[role=button],[role=link],[role=menuitem],[role=tab],[role=option],input,select,textarea,label,summary,video,[onclick],[contenteditable],[tabindex]'));
+try{__ferrowCos.tap(l)}catch(x){}},true);})()"""
     }
 }

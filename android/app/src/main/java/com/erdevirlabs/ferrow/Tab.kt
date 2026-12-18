@@ -33,6 +33,18 @@ class Tab(var url: String, val id: Long = nextId.incrementAndGet()) {
     val blocked = AtomicInteger()
     val blockedKinds = AtomicIntegerArray(Native.KINDS.size)
     val blockedHosts = ConcurrentHashMap<String, AtomicInteger>()
+    /** Video and HLS addresses the current page loaded (any frame), newest first; Ferrow's player picks from them. */
+    val media = java.util.concurrent.ConcurrentLinkedDeque<String>()
+    /** Last tap on the page: when, and whether it hit a link/button (popups from other taps are suspicious). */
+    @Volatile var tapAt = 0L
+    @Volatile var tapOnLink = true
+    /** Set while this tab is a pop-up that is not shown yet (tap-to-ad check); the tab that opened it. */
+    @Volatile var popupFrom: Tab? = null
+    @Volatile var popupSuspicious = false
+    /** The page plays its video itself (the player failed or the user chose so) until the next page. */
+    @Volatile var pagePlaysVideo = false
+    /** URL a media document was last handed to the player for (no second hand-over on reloads). */
+    var playerUrl: String? = null
 
     fun resetBlocked() {
         blocked.set(0)

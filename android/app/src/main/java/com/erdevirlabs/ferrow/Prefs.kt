@@ -74,12 +74,17 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
     var desktopDefault by bool("desktopDefault", false)
     var adblock by bool("adblock", true)
     var blockThirdPartyCookies by bool("block3pCookies", true)
-    var maxLive by int("maxLive", 3)
+    /** Awake WebViews; 0 = unlimited (tabs never reload when switching). */
+    var maxLive by int("maxLive", 0)
     var restoreTabs by bool("restoreTabs", true)
     /** Back gesture from the left screen edge goes forward (Android 14+ gesture navigation). */
     var edgeForward by bool("edgeForward", true)
     /** Blocked-count button inside the address field; off by default (the menu card shows the count). */
     var shieldInAddress by bool("shieldInAddress", false)
+    /** Full-screen videos and video links open in Ferrow's own player. */
+    var videoPlayer by bool("videoPlayer", true)
+    /** Blocks pop-ups and redirects that a tap anywhere on the page opens (ad click-jacking). */
+    var blockTapAds by bool("blockTapAds", true)
     var gestureTipShown by bool("gestureTipShown", false)
     var newTabNext by bool("newTabNext", true)
     /** Password manager: offer to save logins, show the fill bar on login fields. */

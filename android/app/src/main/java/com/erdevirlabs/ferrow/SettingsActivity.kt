@@ -17,7 +17,6 @@ import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
-import android.widget.Toast
 
 /** Settings: layout (address bar position, tab strip, button order), browsing, privacy, about. */
 class SettingsActivity : Activity() {
@@ -62,13 +61,15 @@ class SettingsActivity : Activity() {
         action("Address bar buttons", p.rowButtons.joinToString(" · ") { it.label } + if (p.bottomBar) "\nButtons also in the bottom toolbar are hidden here" else "") { editButtons(true) }
         action("Bottom toolbar buttons", p.barButtons.joinToString(" · ") { it.label }) { editButtons(false) }
         toggle("Ad blocker count in the address bar", "The menu always shows it", { p.shieldInAddress }) { p.shieldInAddress = it }
-        toggle("Edge swipes: right back, left forward", "Gesture navigation on Android 14 or newer. Off: both edges go back", { p.edgeForward }) { p.edgeForward = it }
+        toggle("Ferrow video player", "Full-screen videos open in Ferrow's player, with quality and subtitle choices when the video has them", { p.videoPlayer }) { p.videoPlayer = it }
+        toggle("Block tap-to-ad pop-ups", "Pop-ups and redirects to ad sites from a tap anywhere on the page", { p.blockTapAds }) { p.blockTapAds = it }
+        toggle("Edge swipes: left back, right forward", "Gesture navigation on Android 14 or newer. Off: both edges go back", { p.edgeForward }) { p.edgeForward = it }
         toggle("Swipe toolbar to switch tabs", "Swipe left or right on the toolbar; swipe toward the page opens the tab manager", { p.swipeTabs }) { p.swipeTabs = it }
 
         section("Tabs")
         toggle("Open new tabs next to the current tab", null, { p.newTabNext }) { p.newTabNext = it }
         toggle("Restore tabs on start", null, { p.restoreTabs }) { p.restoreTabs = it }
-        choice("Awake tabs (memory)", listOf("2" to "2 (least memory)", "3" to "3 (default)", "4" to "4", "6" to "6 (more memory)"),
+        choice("Tabs kept loaded", listOf("0" to "Unlimited (default, tabs never reload)", "2" to "2 (least memory)", "3" to "3", "4" to "4", "6" to "6", "8" to "8"),
             { p.maxLive.toString() }) { p.maxLive = it.toInt() }
 
         section("Browsing")
@@ -133,7 +134,7 @@ class SettingsActivity : Activity() {
         finish()
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    private fun toast(s: String) = Notice.show(this, ui, s)
 
     // ------------------------------------------------------------ rows
 

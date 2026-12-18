@@ -28,7 +28,6 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.Switch
 import android.widget.TextView
-import android.widget.Toast
 
 /**
  * Saved passwords: unlocked with the screen lock (fingerprint, face, PIN, pattern), FLAG_SECURE so
@@ -302,7 +301,7 @@ class PasswordsActivity : Activity() {
             else putBoolean("android.content.extra.IS_SENSITIVE", true)
         }
         (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
-        if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "$label copied", Toast.LENGTH_SHORT).show()
+        if (Build.VERSION.SDK_INT < 33) Notice.show(this, ui, "$label copied")
     }
 
     // ------------------------------------------------------------------ add / edit
@@ -328,17 +327,17 @@ class PasswordsActivity : Activity() {
         sh.button("Save", primary = true) {
             val pw = pass.text.toString()
             val u = user.text.toString().trim()
-            if (pw.isEmpty()) { Toast.makeText(this, "Enter a password", Toast.LENGTH_SHORT).show(); return@button }
+            if (pw.isEmpty()) { Notice.show(this, ui, "Enter a password"); return@button }
             if (l == null) {
                 val o = Passwords.origin(site.text.toString())
-                if (o == null) { Toast.makeText(this, "Enter a web address like example.com", Toast.LENGTH_SHORT).show(); return@button }
+                if (o == null) { Notice.show(this, ui, "Enter a web address like example.com"); return@button }
                 Passwords.io.execute { store.save(o, u, pw); runOnUiThread { load() } }
                 sh.dismiss()
             } else {
                 Passwords.io.execute {
                     val ok = store.update(l.id, u, pw)
                     runOnUiThread {
-                        if (!ok) Toast.makeText(this, "A password for this username is already saved", Toast.LENGTH_LONG).show()
+                        if (!ok) Notice.show(this, ui, "A password for this username is already saved")
                         load()
                     }
                 }
