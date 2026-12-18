@@ -84,7 +84,9 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
     private fun onSubmit(view: WebView, user: String, pass: String) {
         if (incognito || !prefs.savePasswords || pass.isEmpty() || act.isFinishing) return
         // Never the JS side's idea of the origin: the page Ferrow injected into, else the WebView's URL.
-        val origin = pageOrigin[view] ?: Passwords.origin(view.url) ?: return
+        // The WebView's current URL decides; a page Ferrow injected into earlier must agree (no stale origin after a navigation).
+        val origin = Passwords.origin(view.url) ?: return
+        if (pageOrigin[view].let { it != null && it != origin }) return
         val host = Prefs.host(origin)
         if (host.isEmpty() || host in prefs.neverSaveSites) return
         if (sheet?.dialog?.isShowing == true) return

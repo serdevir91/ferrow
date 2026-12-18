@@ -80,6 +80,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     override val homeUrl = HOME
 
     private lateinit var p: Prefs
+    private val pwUi by lazy { PasswordUi(this, ui, incognito, p) }
     private lateinit var pal: Palette
     private lateinit var ui: Ui
     private lateinit var store: Store
@@ -163,6 +164,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         Filters.start(applicationContext, download = !incognito)
         CookieManager.getInstance().setAcceptCookie(true)
         registerBack()
+        if (!incognito) Downloads.resumeAll(this)
         main.postDelayed({ if (!isFinishing) gestureTip() }, 1500)
 
         @Suppress("DEPRECATION") val retained = lastNonConfigurationInstance as? Retained
@@ -1075,7 +1077,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         }
         if (image != null && image.startsWith("http")) {
             add("Open image in new tab") { newTab(image, opener = tabs.getOrNull(active)) }
-            add("Download image") { download(image, tabs.getOrNull(active)?.view?.settings?.userAgentString ?: "", null, null) }
+            add("Download image") { val v = tabs.getOrNull(active)?.view; Downloads.start(this, v, image, v?.settings?.userAgentString ?: "", null, null, v?.url) }
         }
         if (labels.isEmpty()) return
         ui.dialog().setTitle(link ?: image).setItems(labels.toTypedArray()) { _, i -> acts[i]() }.show()
@@ -1132,7 +1134,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     }
 
     private fun openDownloads() {
-        try { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) } catch (e: Exception) { toast("No downloads app") }
+        startActivity(Intent(this, DownloadsActivity::class.java))
     }
 
     /** Automatic update check (at most every 12 h, see [Updates.autoCheck]); a few seconds after start or return. */
@@ -1276,6 +1278,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     private fun closeTab(index: Int, undo: Boolean) {
         if (index !in tabs.indices) return
+        pwUi.hide()
         val t = tabs.removeAt(index)
         val state = t.state ?: t.view?.let { v -> Bundle().also { v.saveState(it) } }
         val c = ClosedTab(t.id, t.url, t.title, state, index, t.icon)
@@ -1318,6 +1321,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     }
 
     override fun switchTo(index: Int) {
+        pwUi.hide()
         if (index !in tabs.indices) return
         tabs.getOrNull(active)?.let { if (it !== tabs[index]) captureThumb(it) }
         closeFind()
@@ -1339,6 +1343,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     }
 
     private fun showSwitcher() {
+        pwUi.hide()
         hideKeyboard()
         tabs.getOrNull(active)?.let { captureThumb(it, keep = true) }
         switcher.show()
@@ -1591,6 +1596,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     private fun makeWebView(tab: Tab): WebView = WebView(this).apply {
         setBackgroundColor(pal.bg)
         addJavascriptInterface(CosmeticBridge(this), "__ferrowCos")
+        pwUi.attach(this)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.allowFileAccess = true // only for file:///android_asset/home.html
@@ -1598,7 +1604,8 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
         applySettings(this, tab)
-        setDownloadListener { url, ua, disposition, mime, _ -> download(url, ua, disposition, mime) }
+        Downloads.attach(this)
+        setDownloadListener { url, ua, disposition, mime, _ -> Downloads.start(this@MainActivity, this, url, ua, disposition, mime, pageUrl[this]) }
         setFindListener { i, n, done -> if (done && tabs.getOrNull(active) === tab) findCount.text = if (n == 0) "0/0" else "${i + 1}/$n" }
         setOnLongClickListener { v ->
             val r = (v as WebView).hitTestResult
@@ -1617,6 +1624,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 pageUrl[view] = url
+                pwUi.hide()
                 // tab.url may already hold the new address (typed or loaded by Ferrow), so compare with the last started page.
                 val host = Uri.parse(url).host
                 if (tab.pageHost != null && tab.pageHost != host) {
@@ -1638,6 +1646,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             override fun onPageFinished(view: WebView, url: String) {
                 injectCosmetics(view, url)
                 injectExtensions(view, url)
+                if (url.startsWith("http")) pwUi.inject(view, url)
                 tab.loading = false
                 if (tabs.getOrNull(active) === tab) { showAddress(tab); strip?.refresh() }
                 tabsChanged()
@@ -1782,22 +1791,6 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 if (requestCode == REQ_SETTINGS || data.getBooleanExtra("newTab", false)) main.post { newTab(url, next = false) }
                 else main.post { load(url) }
             }
-        }
-    }
-
-    private fun download(url: String, ua: String, disposition: String?, mime: String?) {
-        try {
-            val name = URLUtil.guessFileName(url, disposition, mime)
-            val req = DownloadManager.Request(Uri.parse(url))
-                .setMimeType(mime)
-                .addRequestHeader("User-Agent", ua)
-                .addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-            (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
-            snackText("Downloading $name")
-        } catch (e: Exception) {
-            toast("Download failed: ${e.message}")
         }
     }
 

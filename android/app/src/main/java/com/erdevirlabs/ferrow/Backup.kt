@@ -187,7 +187,7 @@ object Backup {
                     }
                     when {
                         "moz_places" in tables -> Kind.FIREFOX_PLACES
-                        "urls" in tables && "visits" in tables -> Kind.CHROME_HISTORY
+                        "urls" in tables -> Kind.CHROME_HISTORY
                         else -> Kind.UNKNOWN
                     }
                 }

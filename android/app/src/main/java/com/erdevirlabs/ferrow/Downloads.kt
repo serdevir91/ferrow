@@ -583,8 +583,18 @@ object Downloads {
 
         /** First request: learns length, range support, validators and the file name. */
         private fun probe(): HttpURLConnection {
-            val c = connect("bytes=0-", null)
-            val code = c.responseCode
+            var c = connect("bytes=0-", null)
+            var code = c.responseCode
+            // Rate limited or busy: wait (Retry-After, at most 30 s) and ask again, up to 4 times.
+            var tries = 0
+            while ((code == 429 || code == 503) && tries < 4 && stopReason == 0) {
+                val wait = (c.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: (2L shl tries)).coerceIn(1, 30)
+                c.disconnect()
+                try { Thread.sleep(wait * 1000) } catch (e: InterruptedException) { throw IOException("stopped") }
+                tries++
+                c = connect("bytes=0-", null)
+                code = c.responseCode
+            }
             when (code) {
                 206 -> {
                     d.ranges = true
@@ -667,6 +677,8 @@ object Downloads {
                                 code == 200 -> if (!(s.pos == 0L && synchronized(d.segs) { d.segs.size } == 1)) { signal(r, RESTART); return }
                                 code == 416 -> { signal(r, RESTART); return }
                                 extra && (code == 403 || code == 429 || code == 503) -> { signal(r, FALLBACK); return }
+                                // Busy or flaky server: retried with backoff below, not a hard failure.
+                                code == 429 || code >= 500 -> throw IOException("Server busy ($code)")
                                 else -> throw HttpError(code)
                             }
                         }
@@ -858,30 +870,30 @@ object Downloads {
         // Chunks of 3 * 174762 bytes: a multiple of 3, so every chunk is valid base64 on its own.
         return """(function(u,t,n,m){var B=window.__ferrowDl;if(!B)return;
 fetch(u).then(function(r){return r.blob()}).then(function(b){
-var id=B.begin(t,n,m||b.type||'',b.size);if(id<0)return;var CH=524286,off=0;
+var id=B.begin(t,n,m||b.type||'',b.size);if(id<0)return;id=t;var CH=524286,off=0;
 function next(){if(off>=b.size){B.end(id);return;}var fr=new FileReader();
 fr.onload=function(){var s=fr.result;B.chunk(id,s.substring(s.indexOf(',')+1));off+=CH;next();};
 fr.onerror=function(){B.fail(id,'read error')};fr.readAsDataURL(b.slice(off,off+CH));}
-next();}).catch(function(e){B.fail(-1,String(e))});})(${q(url)},${q(token)},${q(name)},${q(mime)});"""
+next();}).catch(function(e){B.fail(t,String(e))});})(${q(url)},${q(token)},${q(name)},${q(mime)});"""
     }
 
     /** Page side of a `blob:` download. Accepts data only for a token Ferrow issued for that download. */
     private class BlobBridge(private val ctx: Context) {
         private class Open(val id: Long, val name: String, val mime: String, val url: String, val out: FileOutputStream) { var size = 0L }
-        private val open = ConcurrentHashMap<Long, Open>()
+        private val open = ConcurrentHashMap<String, Open>() // by the one-time token, not the guessable id
 
         @JavascriptInterface
         fun begin(token: String, name: String, mime: String, size: Double): Long {
             val url = blobTokens.remove(token) ?: return -1
             if (size > BLOB_MAX) { toast(ctx, "File is too big (more than 100 MB)"); return -1 }
             val id = newId()
-            open[id] = Open(id, name, mime, url, FileOutputStream(partFile(ctx, id)))
+            open[token] = Open(id, name, mime, url, FileOutputStream(partFile(ctx, id)))
             return id
         }
 
         @JavascriptInterface
-        fun chunk(id: Double, b64: String) {
-            val o = open[id.toLong()] ?: return
+        fun chunk(token: String, b64: String) {
+            val o = open[token] ?: return
             try {
                 val bytes = Base64.decode(b64, Base64.DEFAULT)
                 o.size += bytes.size
@@ -891,19 +903,19 @@ next();}).catch(function(e){B.fail(-1,String(e))});})(${q(url)},${q(token)},${q(
         }
 
         @JavascriptInterface
-        fun end(id: Double) {
-            val o = open.remove(id.toLong()) ?: return
+        fun end(token: String) {
+            val o = open.remove(token) ?: return
             try { o.out.fd.sync(); o.out.close() } catch (e: Exception) {}
             adopt(ctx, o.id, o.name, o.mime, o.url)
         }
 
         @JavascriptInterface
-        fun fail(id: Double, msg: String) {
-            open[id.toLong()]?.let { abort(it, "Download failed") } ?: toast(ctx, "Download failed")
+        fun fail(token: String, msg: String) {
+            open[token]?.let { abort(it, "Download failed") } ?: toast(ctx, "Download failed")
         }
 
         private fun abort(o: Open, msg: String) {
-            open.remove(o.id)
+            open.values.remove(o)
             try { o.out.close() } catch (e: Exception) {}
             partFile(ctx, o.id).delete()
             toast(ctx, msg)

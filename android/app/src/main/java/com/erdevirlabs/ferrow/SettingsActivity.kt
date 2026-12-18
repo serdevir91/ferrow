@@ -79,6 +79,18 @@ class SettingsActivity : Activity() {
         toggle("Darken websites", "Dark version of sites that have none (dark themes only)", { p.darkenPages }) { p.darkenPages = it }
         toggle("Desktop site by default", null, { p.desktopDefault }) { p.desktopDefault = it }
 
+        section("Passwords and data")
+        action("Passwords", "Saved logins, locked with your screen lock") { startActivity(Intent(this, PasswordsActivity::class.java)) }
+        toggle("Offer to save passwords", "Ask after you sign in; fill bar on login fields", { p.savePasswords }) { p.savePasswords = it }
+        action("Import and export", "Bookmarks, history and passwords from other browsers; Ferrow backup") {
+            startActivity(Intent(this, ImportExportActivity::class.java))
+        }
+
+        section("Downloads")
+        action("Downloads", "Pause, resume, open, verify") { startActivity(Intent(this, DownloadsActivity::class.java)) }
+        choice("Connections per download", listOf("1" to "1 (gentle on servers)", "2" to "2", "4" to "4 (default)", "8" to "8 (fastest)"),
+            { p.dlConnections.toString() }) { p.dlConnections = it.toInt() }
+
         section("Extensions")
         action("Extensions", Extensions.list.size.let { if (it == 0) "User scripts, content-script extensions, my filters" else "$it installed" }) {
             @Suppress("DEPRECATION") startActivityForResult(Intent(this, ExtensionsActivity::class.java), 1)

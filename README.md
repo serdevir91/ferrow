@@ -2,7 +2,7 @@
 
 A fast, light browser with a Rust core and built-in ad and tracker blocking.
 
-> **Status: 0.0.8 beta.** Ferrow is early software. Expect bugs and missing features.
+> **Status: 0.0.9 beta.** Ferrow is early software. Expect bugs and missing features.
 > Download from [Releases](https://github.com/serdevir91/ferrow/releases).
 
 Ferrow uses the Chromium engine that is already on your device: Android System WebView on
@@ -11,7 +11,7 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 
 **Free for good: no ads, no paid features, no tracking, no account.**
 
-## Features in 0.0.8 beta
+## Features in 0.0.9 beta
 
 ### Both platforms
 - **Ad and tracker blocking** with uBlock Origin filter lists (uBO filters, privacy, badware,
@@ -34,9 +34,18 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   On Windows this works for the installed version (the portable zip opens the download page).
 
 ### Android (8.0+)
-- **Ferrow dock**: the address row floats as a rounded card; tabs are capsules (the current one
-  tinted with your accent color) and the menu opens as a card with the page, quick actions and
-  a tile grid.
+- **Own look**: one flat address field, accent tab counter, small corner radii, and a menu card
+  with the page, quick actions and a tile grid.
+- **Tab manager like recent apps**: big page cards side by side; swipe sideways to browse,
+  swipe a card up to close it.
+- **Download manager**: Ferrow's own engine, up to 8 connections per file, pause and resume,
+  continues where it stopped after a lost connection or a restart, SHA-256 check.
+- **Password manager**: offers to save logins, fills them from a bar above the page, suggests
+  strong passwords. Encrypted with the Android Keystore; the list opens with your screen lock.
+- **Import and export**: passwords (CSV), bookmarks (HTML or Chrome JSON) and history
+  (Chrome/Edge/Brave History, Firefox places.sqlite, Google Takeout) from other browsers;
+  export a full Ferrow backup (passwords encrypted with your passphrase), bookmarks HTML,
+  passwords CSV and history CSV.
 - **Edge swipes** (Android 14+ gesture navigation): swipe in from the right edge to go back,
   from the left edge to go forward. Tab history survives a restart.
 - **Tab strip**: favicons and titles, close button on the active tab,
