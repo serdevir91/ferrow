@@ -1,6 +1,7 @@
 #!/bin/zsh
-# Builds libferrow.so for arm64-v8a, armeabi-v7a, x86_64 and the per-ABI + universal APKs.
-#   scripts/build_android.sh [release|debug]   -> dist/android/ferrow-<version>-<abi>.apk
+# Builds libferrow.so for arm64-v8a, armeabi-v7a, x86_64, the per-ABI + universal APKs (github flavor)
+# and, for release, the Play AAB (play flavor).
+#   scripts/build_android.sh [release|debug]   -> dist/android/ferrow-<version>-<abi>.apk, ferrow-<version>-play.aab
 # Release signing needs android/keystore.properties (not in git).
 set -euo pipefail
 ROOT=${0:a:h:h}
@@ -40,13 +41,15 @@ echo "sdk.dir=$SDK" > local.properties
 V=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"(.*)".*/\1/')
 if [[ $MODE == release ]]; then
   [[ -f keystore.properties ]] || { echo "ERROR: android/keystore.properties missing"; exit 1; }
-  ./gradlew -q assembleRelease
+  ./gradlew -q assembleGithubRelease bundlePlayRelease
 else
-  ./gradlew -q assembleDebug
+  ./gradlew -q assembleGithubDebug
 fi
 OUT="$ROOT/dist/android"; rm -rf "$OUT"; mkdir -p "$OUT"
-for f in app/build/outputs/apk/$MODE/*.apk; do
-  abi=$(basename $f .apk | sed -E "s/^app-//; s/-$MODE//")
+for f in app/build/outputs/apk/github/$MODE/*.apk; do
+  abi=$(basename $f .apk | sed -E "s/^app-github-//; s/-$MODE//")
   cp $f "$OUT/ferrow-$V-$abi.apk"
 done
+# Google Play bundle (play flavor), uploaded with ~/Code/upload_to_playstore.py --app ferrow.
+[[ $MODE == release ]] && cp app/build/outputs/bundle/playRelease/app-play-release.aab "$OUT/ferrow-$V-play.aab"
 ls -la "$OUT"

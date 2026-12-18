@@ -26,7 +26,7 @@ use wry::dpi::{LogicalPosition, LogicalSize as WryLogicalSize};
 use wry::http::{Request, Response};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
-const VERSION: &str = "0.0.5-beta";
+const VERSION: &str = "0.0.6-beta";
 const UI_HEIGHT: f64 = 88.0;
 const MAX_LIVE: usize = 6;
 const HOME: &str = "ferrow://home/";

@@ -17,8 +17,8 @@ android {
         applicationId = "com.erdevirlabs.ferrow"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.0.5-beta"
+        versionCode = 6
+        versionName = "0.0.6-beta"
         // Updater test only: -PtestVersionCode=1 -PtestVersionName=0.0.1-beta builds an "old" app.
         (findProperty("testVersionCode") as String?)?.let { versionCode = it.toInt() }
         (findProperty("testVersionName") as String?)?.let { versionName = it }
@@ -50,6 +50,14 @@ android {
 
     buildFeatures { buildConfig = true }
 
+    // github = APKs on GitHub releases with the self-updater; play = AAB for Google Play
+    // (no self-updater, no install permissions, Play In-App Updates instead).
+    flavorDimensions += "store"
+    productFlavors {
+        create("github") { dimension = "store" }
+        create("play") { dimension = "store" }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -61,4 +69,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    "playImplementation"("com.google.android.play:app-update:2.1.0")
 }

@@ -25,20 +25,26 @@ data class Palette(
     val bar: Int, val pill: Int, val fg: Int, val dim: Int, val bg: Int, val card: Int,
     val stroke: Int, val accent: Int, val light: Boolean,
 ) {
+    /** Text color on an accent fill: dark on bright accents (sky), white on the rest. */
+    val onAccent: Int get() {
+        val r = accent shr 16 and 0xFF; val g = accent shr 8 and 0xFF; val b = accent and 0xFF
+        return if (r * 299 + g * 587 + b * 114 > 153_000) 0xFF0B1220.toInt() else 0xFFFFFFFF.toInt()
+    }
+
     companion object {
         val ACCENTS = linkedMapOf(
-            "orange" to 0xFFFF7A1A.toInt(), "blue" to 0xFF3D8BFF.toInt(), "green" to 0xFF2DBE6C.toInt(),
+            "sky" to 0xFF38BDF8.toInt(), "orange" to 0xFFFF7A1A.toInt(), "blue" to 0xFF3D8BFF.toInt(), "green" to 0xFF2DBE6C.toInt(),
             "purple" to 0xFF9B6BFF.toInt(), "red" to 0xFFFF4D5E.toInt(), "teal" to 0xFF14B8A6.toInt(),
         )
 
         /** Incognito: always dark, violet tint, so it never looks like a normal window. */
         fun incognito(p: Prefs): Palette = Palette(0xFF1D1828.toInt(), 0xFF2E2740.toInt(), 0xFFEDE9F6.toInt(), 0xFF9C94AE.toInt(),
-            0xFF15111D.toInt(), 0xFF241E33.toInt(), 0xFF3A3150.toInt(), ACCENTS[p.accent] ?: ACCENTS.getValue("orange"), false)
+            0xFF15111D.toInt(), 0xFF241E33.toInt(), 0xFF3A3150.toInt(), ACCENTS[p.accent] ?: ACCENTS.getValue("sky"), false)
 
         fun of(ctx: Context, p: Prefs, incognito: Boolean): Palette = if (incognito) incognito(p) else of(ctx, p)
 
         fun of(ctx: Context, p: Prefs): Palette {
-            val accent = ACCENTS[p.accent] ?: ACCENTS.getValue("orange")
+            val accent = ACCENTS[p.accent] ?: ACCENTS.getValue("sky")
             val theme = if (p.theme == "system") {
                 val night = ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
                 if (night) "dark" else "light"

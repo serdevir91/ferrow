@@ -7,3 +7,4 @@ keystore.properties
 # Filter lists are fetched by scripts/fetch_lists.sh (EasyList, CC BY-SA 3.0) and never committed.
 android/app/src/main/assets/easylist.txt
 android/app/src/main/assets/easyprivacy.txt
+store/screenshots/

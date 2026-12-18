@@ -26,7 +26,7 @@ class Release(val tag: String, val notes: String, val assets: Map<String, String
 /**
  * Self-update from GitHub Releases (this build is distributed there, not on Play):
  * check, download the APK for this ABI, verify it against SHA256SUMS.txt, install with PackageInstaller.
- * A Play build must leave this out and use Play In-App Updates instead.
+ * Flavor `github` only; the `play` flavor has its own Updates (Play In-App Updates).
  */
 object Updates {
     const val REPO = "serdevir91/ferrow"
@@ -62,6 +62,20 @@ object Updates {
             if (rel == null) return@check
             if (rel.tag == p.laterUpdate && now - p.laterUpdateAt < REMIND_AFTER_MS) return@check
             main.post { if (!act.isFinishing) prompt(act, ui, rel, openUrl, beforeInstall) { p.laterUpdate = rel.tag; p.laterUpdateAt = now } }
+        }
+    }
+
+    /** Settings "Check for updates": toast when current, else the update dialog. */
+    fun manual(act: Activity, ui: Ui, p: Prefs, openUrl: (String) -> Unit) {
+        Toast.makeText(act, "Checking for updates…", Toast.LENGTH_SHORT).show()
+        check(BuildConfig.VERSION_NAME) { rel ->
+            main.post {
+                if (act.isFinishing) return@post
+                p.lastUpdateCheck = System.currentTimeMillis()
+                // The browser already saved its tabs when the settings screen opened.
+                if (rel == null) Toast.makeText(act, "Ferrow is up to date", Toast.LENGTH_SHORT).show()
+                else prompt(act, ui, rel, openUrl, {})
+            }
         }
     }
 

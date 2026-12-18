@@ -169,7 +169,7 @@ class Sheet(val ui: Ui) {
     }
 
     /** Full-width flat button. */
-    fun button(text: String, primary: Boolean = false, onClick: () -> Unit): TextView = ui.text(text, 15f, if (primary) Color.WHITE else pal.fg, bold = true).apply {
+    fun button(text: String, primary: Boolean = false, onClick: () -> Unit): TextView = ui.text(text, 15f, if (primary) pal.onAccent else pal.fg, bold = true).apply {
         gravity = Gravity.CENTER
         background = ui.ripple(ui.round(if (primary) pal.accent else pal.pill, 22), 22)
         setOnClickListener { onClick() }

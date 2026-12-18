@@ -1,0 +1,30 @@
+{
+ "font": "/System/Library/Fonts/SFNS.ttf",
+ "colors": {
+  "bg_top": "#0E2A3D",
+  "bg_bottom": "#0F1113",
+  "accent": "#38BDF8",
+  "accent2": "#3B82F6",
+  "caption": "#F1F5F9",
+  "ink": "#F1F5F9",
+  "frame": "#262A30"
+ },
+ "caption_case": "as_is",
+ "caption_band": "none",
+ "caption_outline": false,
+ "decor": "glow",
+ "frame_style": "device",
+ "raw_crop_top": 120,
+ "raw_crop_bottom": 50,
+ "feature": {
+  "title": "Ferrow",
+  "subtitle": "",
+  "tagline": "Fast • Light • No ads",
+  "art": "",
+  "screens": [
+   "store/raw/home.png",
+   "store/raw/blocker.png"
+  ],
+  "show_icon": true
+ }
+}

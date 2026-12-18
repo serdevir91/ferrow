@@ -60,7 +60,7 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
     val sp: SharedPreferences = ctx.getSharedPreferences("ferrow", if (multiProcess) Context.MODE_MULTI_PROCESS else Context.MODE_PRIVATE)
 
     var theme by str("theme", "dark")            // system | light | dark | black
-    var accent by str("accent", "orange")
+    var accent by str("accent", "sky")
     var addressTop by bool("addressTop", false)
     var tabStrip by bool("tabStrip", true)
     var bottomBar by bool("bottomBar", false)

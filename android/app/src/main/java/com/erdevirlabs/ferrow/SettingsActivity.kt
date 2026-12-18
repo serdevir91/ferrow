@@ -97,15 +97,7 @@ class SettingsActivity : Activity() {
         section("About")
         action("Free and open source", "No ads, no paid features, no tracking. Ever.") { open("https://github.com/serdevir91/ferrow") }
         action("Ferrow ${BuildConfig.VERSION_NAME}", "Check for updates") {
-            toast("Checking for updates…")
-            Updates.check(BuildConfig.VERSION_NAME) { rel ->
-                runOnUiThread {
-                    if (isFinishing) return@runOnUiThread
-                    p.lastUpdateCheck = System.currentTimeMillis()
-                    // The browser already saved its tabs when this screen opened.
-                    if (rel == null) toast("Ferrow is up to date") else Updates.prompt(this, ui, rel, { open(it) }, {})
-                }
-            }
+            Updates.manual(this, ui, p) { open(it) }
         }
         toggle("Check for updates automatically", "Every 12 hours; you choose when to install", { p.autoUpdate }) { p.autoUpdate = it }
         action("Project page", "github.com/serdevir91/ferrow") { open("https://github.com/serdevir91/ferrow") }

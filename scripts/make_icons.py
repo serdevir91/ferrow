@@ -1,10 +1,10 @@
-"""Draws the Ferrow mark (arrow-shaped "f", rust orange on near-black) into assets/."""
+"""Draws the Ferrow mark (arrow-shaped "f", light blue on near-black) into assets/."""
 import sys
 from pathlib import Path
 from PIL import Image, ImageDraw
 
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "assets")
-BG, FG, TIP = (21, 23, 26, 255), (255, 122, 26, 255), (255, 178, 122, 255)
+BG, FG, TIP = (21, 23, 26, 255), (56, 189, 248, 255), (186, 230, 253, 255)
 
 
 def mark(size: int) -> Image.Image:
