@@ -154,6 +154,11 @@ jobs:
             [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
             [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint c);
             [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Ri, B; }
+            public static IntPtr Main(uint pid) {
+              IntPtr found = IntPtr.Zero;
+              EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h) && GetWindow(h, 4) == IntPtr.Zero) { var t = new StringBuilder(256); GetWindowText(h, t, 256); if (t.ToString().Contains("Ferrow")) { found = h; return false; } } return true; }, IntPtr.Zero);
+              return found;
+            }
             public static List<string> List(uint pid) {
               var o = new List<string>();
               EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) { var c = new StringBuilder(256); GetClassName(h, c, 256); var t = new StringBuilder(256); GetWindowText(h, t, 256); R r; GetWindowRect(h, out r);
@@ -170,11 +175,13 @@ jobs:
           Remove-Item "$data\ui.json" -ErrorAction SilentlyContinue
           function Start-Ferrow {
             $p = Start-Process $exe -PassThru
-            for ($i = 0; $i -lt 30 -and $p.MainWindowHandle -eq 0; $i++) { Start-Sleep 1; $p.Refresh() }
-            if ($p.MainWindowHandle -eq 0) { throw "no Ferrow window" }
+            # The main window by title: tao's visible thread event target can come first in z-order.
+            $h = [IntPtr]::Zero
+            for ($i = 0; $i -lt 30 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep 1; $h = [EW]::Main([uint32]$p.Id) }
+            if ($h -eq [IntPtr]::Zero) { Show-FerrowWindows; throw "no Ferrow window" }
             Start-Sleep 6
-            [W]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 40, 40, 900, 600, 0x0044) | Out-Null
-            [W]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+            [W]::SetWindowPos($h, [IntPtr]::Zero, 40, 40, 900, 600, 0x0044) | Out-Null
+            [W]::SetForegroundWindow($h) | Out-Null
             Start-Sleep 2
             $p
           }
@@ -201,7 +208,7 @@ jobs:
           Get-Process ferrow -ErrorAction SilentlyContinue | Format-Table Id, StartTime, MainWindowTitle | Out-String | Write-Host
           Get-Process ferrow -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
-          $p = Start-Ferrow; $h = $p.MainWindowHandle
+          $p = Start-Ferrow; $h = [EW]::Main([uint32]$p.Id)
           Show-FerrowWindows
           $i = Info $h; $i | Format-List | Out-String | Write-Host
           $bmp = Shot 'normal'
@@ -252,7 +259,7 @@ jobs:
           if (-not $after -or ($before -and $after -le $before)) { throw "close button did not save the session" }
 
           '{"tabs":"left"}' | Set-Content "$data\ui.json"
-          $p = Start-Ferrow; $h = $p.MainWindowHandle
+          $p = Start-Ferrow; $h = [EW]::Main([uint32]$p.Id)
           $i = Info $h; Shot 'tabs-left' | Out-Null
           if ($i.Y - $i.T -lt 20) { throw "tabs on the left: system title bar missing" }
           Stop-Process -Id $p.Id -Force

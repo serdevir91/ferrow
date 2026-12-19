@@ -140,6 +140,11 @@ jobs:
             [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
             [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint c);
             [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Ri, B; }
+            public static IntPtr Main(uint pid) {
+              IntPtr found = IntPtr.Zero;
+              EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h) && GetWindow(h, 4) == IntPtr.Zero) { var t = new StringBuilder(256); GetWindowText(h, t, 256); if (t.ToString().Contains("Ferrow")) { found = h; return false; } } return true; }, IntPtr.Zero);
+              return found;
+            }
             public static List<string> List(uint pid) {
               var o = new List<string>();
               EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) { var c = new StringBuilder(256); GetClassName(h, c, 256); var t = new StringBuilder(256); GetWindowText(h, t, 256); R r; GetWindowRect(h, out r);
@@ -166,7 +171,7 @@ jobs:
             if ($pg[1] -like 'http*') { $args = @($pg[1]) }
             $p = if ($args) { Start-Process $alias -ArgumentList $args -PassThru } else { Start-Process $alias -PassThru }
             $h = [IntPtr]::Zero
-            for ($i = 0; $i -lt 30 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep 1; $h = (Get-Process ferrow -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle }
+            for ($i = 0; $i -lt 30 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep 1; $h = (Get-Process ferrow -ErrorAction SilentlyContinue | ForEach-Object { [EW]::Main([uint32]$_.Id) } | Where-Object { $_ -ne [IntPtr]::Zero } | Select-Object -First 1); if (-not $h) { $h = [IntPtr]::Zero } }
             if (-not $h -or $h -eq [IntPtr]::Zero) {
               Show-FerrowWindows
               Get-ChildItem "$env:LOCALAPPDATA\Packages\$env:PFN\LocalCache\Local\Ferrow" -ErrorAction SilentlyContinue | Format-Table Name, Length, LastWriteTime | Out-String | Write-Host

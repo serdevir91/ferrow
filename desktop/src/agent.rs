@@ -62,9 +62,40 @@ fn bridge_path(data: &Path) -> PathBuf {
     data.join("bridge.json")
 }
 
+/// Port and token of the running Ferrow. A file left by a Ferrow that was killed is removed, so no
+/// one connects to a dead port (Windows takes seconds to refuse a loopback connection).
 fn read_bridge(data: &Path) -> Option<(u16, String)> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(bridge_path(data)).ok()?).ok()?;
+    let pid = u32::try_from(v["pid"].as_u64()?).ok()?;
+    if pid != std::process::id() && !alive(pid) {
+        let _ = std::fs::remove_file(bridge_path(data));
+        return None;
+    }
     Some((u16::try_from(v["port"].as_u64()?).ok()?, v["token"].as_str()?.to_string()))
+}
+
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
+        let _ = CloseHandle(h);
+        ok
+    }
+}
+
+#[cfg(not(windows))]
+fn alive(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let Ok(p) = i32::try_from(pid) else { return false };
+    // Signal 0 only checks; EPERM (1) = alive but another user's.
+    let ok = unsafe { kill(p, 0) } == 0;
+    ok || std::io::Error::last_os_error().raw_os_error() == Some(1)
 }
 
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
