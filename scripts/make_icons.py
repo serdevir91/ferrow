@@ -71,4 +71,20 @@ if __name__ == "__main__":
     for pt in (16, 32, 128, 256, 512):
         mac_icon(pt).save(iconset / f"icon_{pt}x{pt}.png")
         mac_icon(pt * 2).save(iconset / f"icon_{pt}x{pt}@2x.png")
-    print("wrote", OUT / "ferrow.png", OUT / "ferrow.ico", OUT / "ferrow-square.png", iconset)
+    # MSIX (Microsoft Store) logos: plain name = scale-200 copy for packages without resources.pri.
+    msix = Path(__file__).resolve().parent.parent / "packaging/msix/Assets"
+    msix.mkdir(parents=True, exist_ok=True)
+    def tile(w, h, frac):
+        im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        side = round(min(w, h) * frac)
+        im.paste(mark(side), ((w - side) // 2, (h - side) // 2))
+        return im
+    for name, (w, h), frac in (("StoreLogo", (50, 50), 1.0), ("Square44x44Logo", (44, 44), 1.0),
+                               ("Square150x150Logo", (150, 150), 0.66), ("Wide310x150Logo", (310, 150), 0.66)):
+        for sc in (100, 200, 400):
+            tile(w * sc // 100, h * sc // 100, frac).save(msix / f"{name}.scale-{sc}.png")
+        tile(w * 2, h * 2, frac).save(msix / f"{name}.png")
+    for ts in (16, 24, 32, 48, 256):
+        for alt in ("", "_altform-unplated"):
+            tile(ts, ts, 1.0).save(msix / f"Square44x44Logo.targetsize-{ts}{alt}.png")
+    print("wrote", OUT / "ferrow.png", OUT / "ferrow.ico", OUT / "ferrow-square.png", iconset, msix)

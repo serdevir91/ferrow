@@ -39,8 +39,30 @@ fn get(url: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Newest release on GitHub when it is later than `current` (pre-releases count while in beta).
+/// Never for the Microsoft Store package: the Store updates it (Store policy).
 pub fn newer_release(current: &str) -> Option<Release> {
+    if store_package() {
+        return None;
+    }
     newer_release_from(API, current)
+}
+
+/// True when Ferrow runs from an MSIX package (Microsoft Store install).
+#[cfg(windows)]
+pub fn store_package() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentPackageFullName(len: *mut u32, name: *mut u16) -> u32;
+    }
+    const APPMODEL_ERROR_NO_PACKAGE: u32 = 15700;
+    let mut len = 0u32;
+    // Packaged: ERROR_INSUFFICIENT_BUFFER for the length query; unpackaged: APPMODEL_ERROR_NO_PACKAGE.
+    unsafe { GetCurrentPackageFullName(&mut len, std::ptr::null_mut()) != APPMODEL_ERROR_NO_PACKAGE }
+}
+
+#[cfg(not(windows))]
+pub fn store_package() -> bool {
+    false
 }
 
 fn newer_release_from(api: &str, current: &str) -> Option<Release> {

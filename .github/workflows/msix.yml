@@ -1,0 +1,182 @@
+name: msix
+# Builds the Microsoft Store package (MSIX) from a release's portable zip, then tests it on a
+# clean Windows runner: signs a copy with a throwaway certificate, installs it, runs the smoke test
+# through the app execution alias, checks that the self-updater is off, and screenshots the window.
+# The artifact is the UNSIGNED package; the Store signs it on upload (msstore publish on the Mac).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (drafts work too)
+        required: true
+      name:
+        description: Package/Identity/Name from Partner Center (Product identity)
+        required: true
+        default: ErdevirLabs.Ferrow
+      publisher:
+        description: Package/Identity/Publisher from Partner Center
+        required: true
+        default: CN=16B64AA2-AD0A-42FD-BEE3-2DBE64B34A35
+      display:
+        description: Package display name (the reserved Store name)
+        required: true
+        default: Ferrow
+      url:
+        description: Smoke test page
+        required: true
+        default: https://www.theverge.com
+permissions:
+  contents: write  # needed to see draft releases
+jobs:
+  msix:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download portable zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $rels = gh api "repos/${{ github.repository }}/releases?per_page=30" | ConvertFrom-Json
+          $rel = $rels | Where-Object { $_.tag_name -eq '${{ inputs.tag }}' } | Select-Object -First 1
+          if (-not $rel) { throw "release ${{ inputs.tag }} not found" }
+          $asset = $rel.assets | Where-Object { $_.name -like '*-windows-x64.zip' } | Select-Object -First 1
+          if (-not $asset) { throw "no portable zip in release" }
+          New-Item -ItemType Directory dl | Out-Null
+          Invoke-WebRequest -Uri $asset.url -OutFile dl\portable.zip -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/octet-stream' }
+          Expand-Archive dl\portable.zip dl\x
+      - name: Pack MSIX
+        shell: pwsh
+        run: |
+          $v = '${{ inputs.tag }}'.TrimStart('v') -replace '^(\d+\.\d+\.\d+).*', '$1.0'
+          $sdk = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64' | Sort-Object Name -Descending | Select-Object -First 1
+          Write-Host "SDK: $($sdk.FullName), package version $v"
+          $stage = 'stage'
+          $src = Get-ChildItem dl\x -Directory | Select-Object -First 1
+          New-Item -ItemType Directory $stage | Out-Null
+          Copy-Item -Recurse "$($src.FullName)\*" $stage
+          Copy-Item -Recurse packaging\msix\Assets "$stage\Assets"
+          $m = Get-Content packaging\msix\AppxManifest.xml -Raw
+          $m = $m.Replace('@NAME@', '${{ inputs.name }}').Replace('@PUBLISHER@', '${{ inputs.publisher }}').Replace('@VERSION@', $v).Replace('@DISPLAY@', '${{ inputs.display }}')
+          Set-Content "$stage\AppxManifest.xml" $m -Encoding utf8
+          Get-ChildItem -Recurse $stage | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+          & "$($sdk.FullName)\makepri.exe" createconfig /cf priconfig.xml /dq en-US /pv 10.0.0 /o
+          if ($LASTEXITCODE) { throw "makepri createconfig $LASTEXITCODE" }
+          & "$($sdk.FullName)\makepri.exe" new /pr $stage /cf priconfig.xml /mn "$stage\AppxManifest.xml" /of "$stage\resources.pri" /o
+          if ($LASTEXITCODE) { throw "makepri new $LASTEXITCODE" }
+          New-Item -ItemType Directory out | Out-Null
+          $out = "out\Ferrow-$('${{ inputs.tag }}'.TrimStart('v'))-store.msix"
+          & "$($sdk.FullName)\makeappx.exe" pack /d $stage /p $out /o
+          if ($LASTEXITCODE) { throw "makeappx $LASTEXITCODE" }
+          "SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
+          "MSIX=$out" >> $env:GITHUB_ENV
+      - name: Upload MSIX
+        uses: actions/upload-artifact@v4
+        with:
+          name: msix
+          path: out
+      - name: Install a test-signed copy
+        shell: pwsh
+        run: |
+          $cert = New-SelfSignedCertificate -Type Custom -Subject '${{ inputs.publisher }}' -KeyUsage DigitalSignature -FriendlyName 'ferrow msix test' -CertStoreLocation Cert:\CurrentUser\My -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+          $pw = ConvertTo-SecureString -String 'test' -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath test.pfx -Password $pw | Out-Null
+          Export-Certificate -Cert $cert -FilePath test.cer | Out-Null
+          Import-Certificate -FilePath test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          Copy-Item $env:MSIX test.msix
+          & "$env:SDK\signtool.exe" sign /fd SHA256 /f test.pfx /p test test.msix
+          if ($LASTEXITCODE) { throw "signtool $LASTEXITCODE" }
+          Add-AppxPackage test.msix
+          $pkg = Get-AppxPackage '${{ inputs.name }}'
+          if (-not $pkg) { throw "package not installed" }
+          $pkg | Format-List Name, Version, PackageFamilyName, InstallLocation | Out-String | Write-Host
+          "PFN=$($pkg.PackageFamilyName)" >> $env:GITHUB_ENV
+      - name: Smoke test through the alias
+        shell: pwsh
+        run: |
+          $alias = "$env:LOCALAPPDATA\Microsoft\WindowsApps\ferrow.exe"
+          if (-not (Test-Path $alias)) { throw "app execution alias missing" }
+          $p = Start-Process $alias -ArgumentList '--smoke', '${{ inputs.url }}' -Wait -PassThru
+          $roots = @("$env:LOCALAPPDATA\Packages\$env:PFN", "$env:LOCALAPPDATA\Ferrow")
+          $report = Get-ChildItem -Recurse $roots -Filter smoke.txt -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($report) { Write-Host $report.FullName; Get-Content $report.FullName } else { Write-Host "no smoke.txt" }
+          Write-Host "exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "packaged smoke test failed (3 nothing blocked, 4 no load, 7 extension, 8 content script, 9 incognito)" }
+      - name: Self-updater is off in the package
+        shell: pwsh
+        run: |
+          $alias = "$env:LOCALAPPDATA\Microsoft\WindowsApps\ferrow.exe"
+          $p = Start-Process $alias -ArgumentList '--update-test', '0.0.0-test' -Wait -PassThru
+          Write-Host "update-test exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 5) { throw "packaged Ferrow must not self-update (want exit 5 = no newer release, got $($p.ExitCode))" }
+      - name: Store screenshots (1920x1080 window via PrintWindow)
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System; using System.Runtime.InteropServices;
+          public static class P {
+            [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+            [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
+            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+          }
+          '@
+          [P]::SetProcessDPIAware() | Out-Null
+          New-Item -ItemType Directory store-shots -Force | Out-Null
+          $alias = "$env:LOCALAPPDATA\Microsoft\WindowsApps\ferrow.exe"
+          $pages = @(
+            @('1-home', ''),
+            @('2-site', 'https://en.wikipedia.org/wiki/Web_browser'),
+            @('3-news', 'https://www.theverge.com'),
+            @('4-code', 'https://github.com/serdevir91/ferrow')
+          )
+          foreach ($pg in $pages) {
+            $args = @()
+            if ($pg[1] -like 'http*') { $args = @($pg[1]) }
+            $p = if ($args) { Start-Process $alias -ArgumentList $args -PassThru } else { Start-Process $alias -PassThru }
+            $h = [IntPtr]::Zero
+            for ($i = 0; $i -lt 30 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep 1; $h = (Get-Process ferrow -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle }
+            if ($h -eq [IntPtr]::Zero) { throw "no window for $($pg[0])" }
+            [P]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 1920, 1080, 0x0044) | Out-Null
+            Start-Sleep 14
+            $r = New-Object P+RECT; [P]::GetWindowRect($h, [ref]$r) | Out-Null
+            $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
+            $g = [System.Drawing.Graphics]::FromImage($bmp); $dc = $g.GetHdc()
+            [P]::PrintWindow($h, $dc, 2) | Out-Null
+            $g.ReleaseHdc($dc)
+            $bmp.Save("store-shots\$($pg[0]).png")
+            Write-Host "$($pg[0]): $($bmp.Width)x$($bmp.Height)"
+            Get-Process ferrow -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep 2
+          }
+      - name: Upload store screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: store-shots
+          path: store-shots
+          if-no-files-found: ignore
+      - name: Start from the Start menu entry and screenshot
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          Start-Process "shell:AppsFolder\$env:PFN!Ferrow"
+          Start-Sleep 12
+          if (-not (Get-Process ferrow -ErrorAction SilentlyContinue)) { throw "Ferrow did not start from its Start menu entry" }
+          New-Item -ItemType Directory shots -Force | Out-Null
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+          $bmp.Save('shots\store-start.png')
+          Stop-Process -Name ferrow -Force
+          Remove-AppxPackage (Get-AppxPackage '${{ inputs.name }}').PackageFullName
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: msix-shots
+          path: shots
+          if-no-files-found: ignore

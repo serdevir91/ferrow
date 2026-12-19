@@ -1,0 +1,26 @@
+{
+  "language": "en-us",
+  "title": "Ferrow",
+  "short_description": "Fast, light web browser with a strong ad and tracker blocker built in. Free and open source, no ads, ever.",
+  "description": "Ferrow is a fast, light web browser for Windows with a strong ad and tracker blocker built in. It is free and open source, with no ads, no paid features and no tracking. Ever.\n\nBLOCKS ADS AND TRACKERS\n• Built-in blocker powered by a Rust engine and community filter lists (EasyList, EasyPrivacy, uBlock Origin lists), updated automatically.\n• Hides ad boxes and sponsored results on pages, not only the requests behind them.\n• See how much was blocked on every page, with statistics for today, the last 7 days and all time.\n• Turn the blocker off for one site with a single click, or add your own rules and lists.\n\nTABS YOUR WAY\n• Tabs on top, at the bottom, or as a vertical list on the left or right.\n• Tabs you are not using go to sleep and free memory, so dozens of tabs stay smooth.\n• Lock tabs so they are never closed by accident, reopen closed tabs, restore your tabs on start.\n\nSIDEBAR\n• Bookmarks, history, notes and downloads in a side panel.\n• Pin any website as a web panel.\n\nINCOGNITO\n• InPrivate incognito tabs keep no history, cookies or site data.\n\nEXTENSIONS\n• Install many Chrome Web Store extensions.\n\nDOWNLOADS\n• Own download manager with pause, resume after a restart and parallel segments.\n\nMAKE IT YOURS\n• Light, dark or system theme, accent colours and a custom toolbar colour.\n\nPRIVATE BY DESIGN\n• Ferrow has no account and collects no personal data. Your history, bookmarks, notes and settings stay on your PC.\n\nOPEN SOURCE\nFerrow is MIT licensed. The source code is on GitHub: github.com/serdevir91/ferrow\n\nFerrow uses Microsoft Edge WebView2 to show pages, so it stays small and gets security updates with Windows.",
+  "features": [
+    "Built-in ad and tracker blocker (Rust engine, EasyList, EasyPrivacy, uBlock Origin lists)",
+    "Blocked count and statistics per page, day, week and all time",
+    "Tabs on top, bottom, left or right; sleeping tabs free memory",
+    "Sidebar with bookmarks, history, notes, downloads and web panels",
+    "InPrivate incognito tabs",
+    "Chrome Web Store extensions",
+    "Download manager with resume after restart",
+    "Light, dark and system themes with accent colours",
+    "No account, no ads, no tracking; free and open source (MIT)"
+  ],
+  "keywords": ["browser", "ad blocker", "web browser", "privacy", "adblock", "open source", "tracker blocker"],
+  "release_notes": "First Microsoft Store release.",
+  "copyright": "© 2026 Erdevir Labs",
+  "privacy_policy_url": "https://serdevir91.github.io/ferrow/privacy.html",
+  "website": "https://github.com/serdevir91/ferrow",
+  "support_contact": "https://github.com/serdevir91/ferrow/issues",
+  "category": "Productivity",
+  "price": "Free",
+  "restricted_capability_justification": "Ferrow is a desktop web browser (Win32, WebView2). runFullTrust is required for a packaged Win32 desktop app: it hosts WebView2, writes its own profile, downloads and filter lists, and opens http/https links when the user picks it as the default browser."
+}

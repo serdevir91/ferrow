@@ -32,7 +32,7 @@ use tao::window::{Window, WindowBuilder};
 use wry::http::{Request, Response};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
-const VERSION: &str = "0.0.16-beta";
+const VERSION: &str = "0.0.17-beta";
 const MAX_LIVE: usize = 6;
 const HOME: &str = "ferrow://home/";
 const HOME_PRIVATE: &str = "ferrow://home/?incognito";
@@ -1222,6 +1222,7 @@ fn main() {
                     if manual {
                         app.status = match &tag {
                             Some(r) => format!("Ferrow {} is available. Click \"Update to {}\" in the toolbar to install it.", r.tag, r.tag),
+                            None if update::store_package() => "Microsoft Store keeps Ferrow up to date.".into(),
                             None => "Ferrow is up to date.".into(),
                         };
                         app.render_settings();
