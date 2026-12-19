@@ -141,6 +141,28 @@ jobs:
             [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
           }
           '@
+          Add-Type @'
+          using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+          public static class EW {
+            delegate bool Cb(IntPtr h, IntPtr l);
+            [DllImport("user32.dll")] static extern bool EnumWindows(Cb cb, IntPtr l);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+            [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint c);
+            [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Ri, B; }
+            public static List<string> List(uint pid) {
+              var o = new List<string>();
+              EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) { var c = new StringBuilder(256); GetClassName(h, c, 256); var t = new StringBuilder(256); GetWindowText(h, t, 256); R r; GetWindowRect(h, out r);
+                o.Add(String.Format("{0} vis={1} hung={2} owner={3} class={4} title='{5}' rect={6},{7},{8},{9}", h, IsWindowVisible(h), IsHungAppWindow(h), GetWindow(h, 4), c, t, r.L, r.T, r.Ri, r.B)); } return true; }, IntPtr.Zero);
+              return o;
+            }
+          }
+          '@
+          function Show-FerrowWindows { Get-Process ferrow -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "pid $($_.Id) start $($_.StartTime) main $($_.MainWindowHandle)"; [EW]::List([uint32]$_.Id) | ForEach-Object { Write-Host "  $_" } } }
           [W]::SetProcessDPIAware() | Out-Null
           New-Item -ItemType Directory shots -Force | Out-Null
           $data = "$env:LOCALAPPDATA\Ferrow"
@@ -180,7 +202,7 @@ jobs:
           Get-Process ferrow -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
           $p = Start-Ferrow; $h = $p.MainWindowHandle
-          Get-Process ferrow -ErrorAction SilentlyContinue | Format-Table Id, StartTime, MainWindowHandle, MainWindowTitle | Out-String | Write-Host
+          Show-FerrowWindows
           $i = Info $h; $i | Format-List | Out-String | Write-Host
           $bmp = Shot 'normal'
           if ($i.Y - $i.T -gt 10) { throw "title bar still there: client starts $($i.Y - $i.T) px below the window top" }

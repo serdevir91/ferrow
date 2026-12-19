@@ -127,6 +127,28 @@ jobs:
             [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
           }
           '@
+          Add-Type @'
+          using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+          public static class EW {
+            delegate bool Cb(IntPtr h, IntPtr l);
+            [DllImport("user32.dll")] static extern bool EnumWindows(Cb cb, IntPtr l);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+            [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint c);
+            [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Ri, B; }
+            public static List<string> List(uint pid) {
+              var o = new List<string>();
+              EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) { var c = new StringBuilder(256); GetClassName(h, c, 256); var t = new StringBuilder(256); GetWindowText(h, t, 256); R r; GetWindowRect(h, out r);
+                o.Add(String.Format("{0} vis={1} hung={2} owner={3} class={4} title='{5}' rect={6},{7},{8},{9}", h, IsWindowVisible(h), IsHungAppWindow(h), GetWindow(h, 4), c, t, r.L, r.T, r.Ri, r.B)); } return true; }, IntPtr.Zero);
+              return o;
+            }
+          }
+          '@
+          function Show-FerrowWindows { Get-Process ferrow -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "pid $($_.Id) start $($_.StartTime) main $($_.MainWindowHandle)"; [EW]::List([uint32]$_.Id) | ForEach-Object { Write-Host "  $_" } } }
           [P]::SetProcessDPIAware() | Out-Null
           # Apps started through the alias may not see CI: answer the default-browser question up front.
           New-Item -ItemType Directory "$env:LOCALAPPDATA\Ferrow" -Force | Out-Null
@@ -145,7 +167,11 @@ jobs:
             $p = if ($args) { Start-Process $alias -ArgumentList $args -PassThru } else { Start-Process $alias -PassThru }
             $h = [IntPtr]::Zero
             for ($i = 0; $i -lt 30 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep 1; $h = (Get-Process ferrow -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle }
-            if ($h -eq [IntPtr]::Zero) { throw "no window for $($pg[0])" }
+            if (-not $h -or $h -eq [IntPtr]::Zero) {
+              Show-FerrowWindows
+              Get-ChildItem "$env:LOCALAPPDATA\Packages\$env:PFN\LocalCache\Local\Ferrow" -ErrorAction SilentlyContinue | Format-Table Name, Length, LastWriteTime | Out-String | Write-Host
+              throw "no window for $($pg[0])"
+            }
             [P]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 1920, 1080, 0x0044) | Out-Null
             Start-Sleep 14
             $r = New-Object P+RECT; [P]::GetWindowRect($h, [ref]$r) | Out-Null

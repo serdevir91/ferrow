@@ -1092,7 +1092,7 @@ fn main() {
         }
         agent::ENABLED.store(app.look.ai_agents, Ordering::Relaxed);
         agent::start(&data, proxy.clone());
-        system::refresh_registration();
+        std::thread::spawn(system::refresh_registration);
         // Tests and CI never see the default-browser question.
         if !app.look.default_asked && std::env::var_os("FERROW_DATA").is_none() && std::env::var_os("CI").is_none() {
             let p = proxy.clone();

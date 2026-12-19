@@ -150,7 +150,7 @@ pub fn serve_file(uri: &str) -> Option<(&'static str, Vec<u8>)> {
 mod win {
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ};
+    use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ};
     use windows::Win32::UI::Shell::{AssocQueryStringW, SHChangeNotify, ShellExecuteW, ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO, SW_SHOWNORMAL};
 
@@ -216,8 +216,24 @@ mod win {
         unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
     }
 
+    /// A key's default string value (None = missing).
+    fn get(key: &str) -> Option<String> {
+        unsafe {
+            let mut buf = [0u16; 1024];
+            let mut len = (buf.len() * 2) as u32;
+            RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), PCWSTR::null(), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)).ok().ok()?;
+            Some(String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]))
+        }
+    }
+
+    /// Re-registers only when Ferrow moved (another install folder): `SHChangeNotify` makes Explorer
+    /// rebuild its association caches, so it never runs on a plain start.
     pub fn refresh() {
-        if !crate::update::store_package() && exists(CLIENT) {
+        if crate::update::store_package() || !exists(CLIENT) {
+            return;
+        }
+        let want = format!("\"{}\" \"%1\"", exe());
+        if get(r"Software\Classes\FerrowURL\shell\open\command").as_deref() != Some(want.as_str()) {
             register();
         }
     }
