@@ -110,7 +110,7 @@ jobs:
             [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
             $bmp.Save("shots\$name.png"); $bmp
           }
-          function Dark($bmp, $x, $y) { $c = $bmp.GetPixel([int]$x, [int]$y); ($c.R + $c.G + $c.B) / 3 -lt 90 }
+          function Same($bmp, $x, $y1, $y2) { $a = $bmp.GetPixel([int]$x, [int]$y1); $b = $bmp.GetPixel([int]$x, [int]$y2); [math]::Abs($a.R - $b.R) + [math]::Abs($a.G - $b.G) + [math]::Abs($a.B - $b.B) -lt 12 }
           function Btn($i, $n) { @(($i.X + $i.CW - (23 + 46 * $n) * $i.S), ($i.Y + 17 * $i.S)) } # n: 0 close, 1 max, 2 min
           function DragPt($i) { @(($i.X + $i.CW - 160 * $i.S), ($i.Y + 20 * $i.S)) }
 
@@ -118,7 +118,8 @@ jobs:
           $i = Info $h; $i | Format-List | Out-String | Write-Host
           $bmp = Shot 'normal'
           if ($i.Y - $i.T -gt 10) { throw "title bar still there: client starts $($i.Y - $i.T) px below the window top" }
-          if (-not (Dark $bmp ($i.X + $i.CW / 2) ($i.Y + 3))) { throw "light strip above the tab row (no own frame?)" }
+          # Top 3 px of the client = tab-row background (a system caption would differ).
+          if (-not (Same $bmp ($i.X + $i.CW / 2) ($i.T + 2) ($i.Y + 20 * $i.S))) { throw "strip above the tab row differs from the tab row (no own frame?)" }
 
           $b = Btn $i 1; Click $b[0] $b[1]
           $m = Info $h; Shot 'maximized' | Out-Null
