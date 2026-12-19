@@ -176,7 +176,11 @@ jobs:
           function Btn($i, $n) { @(($i.X + $i.CW - (23 + 46 * $n) * $i.S), ($i.Y + 17 * $i.S)) } # n: 0 close, 1 max, 2 min
           function DragPt($i) { @(($i.X + $i.CW - 160 * $i.S), ($i.Y + 20 * $i.S)) }
 
+          Get-Process ferrow -ErrorAction SilentlyContinue | Format-Table Id, StartTime, MainWindowTitle | Out-String | Write-Host
+          Get-Process ferrow -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
           $p = Start-Ferrow; $h = $p.MainWindowHandle
+          Get-Process ferrow -ErrorAction SilentlyContinue | Format-Table Id, StartTime, MainWindowHandle, MainWindowTitle | Out-String | Write-Host
           $i = Info $h; $i | Format-List | Out-String | Write-Host
           $bmp = Shot 'normal'
           if ($i.Y - $i.T -gt 10) { throw "title bar still there: client starts $($i.Y - $i.T) px below the window top" }
