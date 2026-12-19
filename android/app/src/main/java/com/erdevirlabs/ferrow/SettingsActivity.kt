@@ -47,7 +47,14 @@ class SettingsActivity : Activity() {
 
     private fun rebuild() { list.removeAllViews(); build() }
 
+    /** Back from the system's default apps screen: show the new state. */
+    override fun onRestart() { super.onRestart(); rebuild() }
+
     private fun build() {
+        section("Default browser")
+        if (DefaultBrowser.isDefault(this)) action("Ferrow is your default browser", "Links from other apps open in Ferrow") { DefaultBrowser.request(this) }
+        else action("Make Ferrow the default browser", "Links from other apps open in Ferrow") { DefaultBrowser.request(this) }
+
         section("Appearance")
         choice("Theme", listOf("system" to "Follow system", "light" to "Light", "dark" to "Dark", "black" to "Black (AMOLED)"),
             { p.theme }) { p.theme = it; recreate() }
@@ -62,6 +69,7 @@ class SettingsActivity : Activity() {
         action("Bottom toolbar buttons", p.barButtons.joinToString(" · ") { it.label }) { editButtons(false) }
         toggle("Ad blocker count in the address bar", "The menu always shows it", { p.shieldInAddress }) { p.shieldInAddress = it }
         toggle("Ferrow video player", "Full-screen videos open in Ferrow's player, with quality and subtitle choices when the video has them", { p.videoPlayer }) { p.videoPlayer = it }
+        toggle("Open PDFs in Ferrow", "PDF links open in Ferrow's viewer (zoom, search, download). Off: they download", { p.pdfViewer }) { p.pdfViewer = it }
         toggle("Block tap-to-ad pop-ups", "Pop-ups and redirects to ad sites from a tap anywhere on the page", { p.blockTapAds }) { p.blockTapAds = it }
         toggle("Edge swipes: left back, right forward", "Gesture navigation on Android 14 or newer. Off: both edges go back", { p.edgeForward }) { p.edgeForward = it }
         toggle("Swipe toolbar to switch tabs", "Swipe left or right on the toolbar; swipe toward the page opens the tab manager", { p.swipeTabs }) { p.swipeTabs = it }
@@ -124,6 +132,7 @@ class SettingsActivity : Activity() {
     @Deprecated("Simple activity results")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        if (DefaultBrowser.onResult(this, requestCode)) { rebuild(); return }
         val url = data?.getStringExtra("url")
         if (resultCode == RESULT_OK && url != null) open(url) else rebuild()
     }
@@ -287,6 +296,8 @@ class SettingsActivity : Activity() {
             "EasyList, EasyPrivacy (The EasyList authors) - GPLv3 / CC BY-SA 3.0\n" +
             "uBlock Origin filter lists, uAssets (Raymond Hill and contributors) - GPLv3, downloaded at runtime\n" +
             "jni-rs - MIT / Apache-2.0\n" +
+            "pdf.js (Mozilla) - Apache-2.0; OpenJPEG - BSD-2; PDFium JBIG2, Foxit fonts - BSD-3; qcms - MIT\n" +
+            "hls.js (Dailymotion and contributors) - Apache-2.0\n" +
             "Material icons (Google) - Apache-2.0\n\n" +
             "Pages are shown by Android System WebView (Chromium)."
     }

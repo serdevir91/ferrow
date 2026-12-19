@@ -317,6 +317,7 @@ impl App {
                 if !self.look.set(&m.k, &m.data) {
                     return;
                 }
+                crate::agent::ENABLED.store(self.look.ai_agents, std::sync::atomic::Ordering::Relaxed);
                 if self.look.sidebar.is_none() {
                     self.look.panel.clear();
                 }

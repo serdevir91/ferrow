@@ -2,7 +2,7 @@
 
 A fast, light browser with a Rust core and built-in ad and tracker blocking.
 
-> **Status: 0.0.9 beta.** Ferrow is early software. Expect bugs and missing features.
+> **Status: 0.0.19 beta.** Ferrow is early software. Expect bugs and missing features.
 > Download from [Releases](https://github.com/serdevir91/ferrow/releases).
 
 Ferrow uses the engine that is already on your device: Android System WebView on Android,
@@ -11,7 +11,7 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 
 **Free for good: no ads, no paid features, no tracking, no account.**
 
-## Features in 0.0.11 beta
+## Features in 0.0.19 beta
 
 ### Both platforms
 - **Ad and tracker blocking** with uBlock Origin filter lists (uBO filters, privacy, badware,
@@ -29,6 +29,11 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   incognito tab closes. Links from an incognito tab stay incognito.
 - **Extensions**, see below per platform.
 - Tabs that sleep in the background to save memory; the session is restored on restart.
+- **Default browser**: Ferrow asks once whether it should be your default browser and opens the
+  system screen for it; Settings has the same button.
+- **PDF**: PDFs open inside Ferrow, sharp and searchable (Android: pdf.js viewer with search, zoom,
+  page jump and download; desktop: the system web engine's own PDF viewer). Files open from the
+  Files app / Finder / Explorer too.
 - **In-app updates**: Ferrow checks GitHub releases at start and every 12 hours. One tap
   downloads the new version, checks it against `SHA256SUMS.txt` and installs it; your tabs are kept.
   On Windows this works for the installed version (the portable zip opens the download page).
@@ -89,6 +94,13 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   pause, resume, retry, continues after a lost connection or a restart, SHA-256 on demand.
 - **Lock tabs**: right-click a tab, Lock tab. Locked tabs skip `Ctrl+W`, close others and close all.
 - Bookmarks (star in the address bar) and history.
+- **AI agents (MCP)**: Claude Code, Claude Desktop and other MCP clients can use Ferrow: open tabs,
+  read pages, click, type, scroll and take screenshots. No browser extension and no pairing: the
+  agent runs `ferrow --mcp`, which starts Ferrow when it is not running. Settings > AI agents has
+  "Add to Claude Code", "Add to Claude Desktop", the config for other clients and an off switch.
+  Agents never see incognito tabs or Ferrow's own pages; an "AI agent" mark shows while one works.
+  Manual setup: `claude mcp add --scope user ferrow -- /Applications/Ferrow.app/Contents/MacOS/ferrow --mcp`
+  (Windows: `"%LOCALAPPDATA%\Programs\Ferrow\ferrow.exe"`, Store version: `ferrow`).
 
 ### Windows 10/11 (x64)
 - Settings page (`ferrow://settings`).

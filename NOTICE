@@ -12,6 +12,11 @@ uBlock Origin filter lists, uAssets (Raymond Hill and contributors) - GPLv3
   https://github.com/uBlockOrigin/uAssets
   Downloaded by the apps at runtime; not part of this repository or the release files.
 
+pdf.js (Mozilla) - Apache-2.0, in the Android app's PDF viewer (assets/pdf/pdfjs, LICENSE there)
+  https://github.com/mozilla/pdf.js
+  With OpenJPEG (BSD-2), PDFium JBIG2 and Foxit fonts (BSD-3) and qcms (MIT); license files in assets/pdf/pdfjs.
+hls.js (Dailymotion and contributors) - Apache-2.0, in the Android app's video player
+
 wry and tao (Tauri Programme) - MIT / Apache-2.0
 webview2-com (Bill Avery) and windows-rs (Microsoft) - MIT / Apache-2.0
 jni (jni-rs contributors) - MIT / Apache-2.0

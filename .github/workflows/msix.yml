@@ -128,6 +128,9 @@ jobs:
           }
           '@
           [P]::SetProcessDPIAware() | Out-Null
+          # Apps started through the alias may not see CI: answer the default-browser question up front.
+          New-Item -ItemType Directory "$env:LOCALAPPDATA\Ferrow" -Force | Out-Null
+          '{"default_asked":true}' | Set-Content "$env:LOCALAPPDATA\Ferrow\ui.json"
           New-Item -ItemType Directory store-shots -Force | Out-Null
           $alias = "$env:LOCALAPPDATA\Microsoft\WindowsApps\ferrow.exe"
           $pages = @(

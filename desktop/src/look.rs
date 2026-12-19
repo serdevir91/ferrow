@@ -46,6 +46,10 @@ pub struct Prefs {
     /// Optional chrome background `#RRGGBB`; empty = theme default.
     pub chrome_bg: String,
     pub web_panels: Vec<WebPanel>,
+    /// Settings > AI agents: local MCP bridge answers tool calls.
+    pub ai_agents: bool,
+    /// The default-browser question was shown once.
+    pub default_asked: bool,
 }
 
 impl Default for Prefs {
@@ -60,6 +64,8 @@ impl Default for Prefs {
             accent: DEFAULT_ACCENT.into(),
             chrome_bg: String::new(),
             web_panels: Vec::new(),
+            ai_agents: true,
+            default_asked: false,
         }
     }
 }
@@ -108,6 +114,7 @@ impl Prefs {
             "theme" => self.theme = value.into(),
             "accent" => self.accent = value.into(),
             "chromeBg" => self.chrome_bg = value.into(),
+            "aiAgents" => self.ai_agents = value == "true",
             _ => return false,
         }
         self.sanitize();
@@ -120,7 +127,7 @@ impl Prefs {
             "tabs": self.tabs, "sidebar": self.sidebar, "panel": self.panel, "theme": self.theme,
             "accent": self.accent, "onAccent": on_accent(&self.accent), "chromeBg": self.chrome_bg,
             "chromeFg": if self.chrome_bg.is_empty() { "" } else { on_background(&self.chrome_bg) },
-            "webPanels": self.web_panels, "presets": PRESETS.iter().map(|(n, c)| serde_json::json!({"name": n, "color": c})).collect::<Vec<_>>(),
+            "webPanels": self.web_panels, "aiAgents": self.ai_agents, "presets": PRESETS.iter().map(|(n, c)| serde_json::json!({"name": n, "color": c})).collect::<Vec<_>>(),
         })
     }
 }

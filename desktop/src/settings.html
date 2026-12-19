@@ -38,6 +38,8 @@ input[type=color]::-webkit-color-swatch{border:0;border-radius:5px}
 .add{display:flex;gap:8px;margin-top:10px}
 .add input{flex:1;height:36px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);padding:0 12px;font:inherit;outline:none}
 .add input:focus{border-color:var(--accent)}
+#aicfg{background:var(--line);border-radius:8px;padding:10px 12px;font-size:12px;overflow:auto;white-space:pre;margin:8px 0 0}
+#aistatus{margin-top:8px;color:var(--muted);font-size:13px}
 button.small{padding:5px 11px;font-size:13px;font-weight:500;margin:0}
 </style></head>
 <body><main>
@@ -56,6 +58,20 @@ button.small{padding:5px 11px;font-size:13px;font-weight:500;margin:0}
   <p>Sites shown in the sidebar, for example a chat or a music player.</p>
   <div id="webpanels"></div>
   <div class="add"><input id="wpurl" placeholder="Address, e.g. chat.example.com" spellcheck="false"><button id="wpadd">Add</button></div>
+</section>
+<section>
+  <h2>Default browser</h2>
+  <p id="defstate">Links from other apps open in your default browser.</p>
+  <button id="makedef" onclick="send('makeDefault')">Make Ferrow the default browser</button>
+</section>
+<section>
+  <h2>AI agents</h2>
+  <p>AI assistants such as Claude Code and Claude Desktop can open tabs, read pages, click, type and take screenshots in Ferrow. They connect through MCP: no browser extension, nothing to pair. Ferrow starts by itself when an agent needs it. Agents never see incognito tabs or Ferrow's own pages, and a mark in the toolbar shows when an agent is working.</p>
+  <div class="opt"><span>Let AI agents use Ferrow<small>Off: every agent request is refused.</small></span><button id="aitoggle" class="ghost small">Turn off</button></div>
+  <div class="opt"><span>Connect an assistant<small>Adds Ferrow to its MCP servers. Restart the assistant afterwards.</small></span><div class="row"><button class="small" onclick="send('aiConnect',{k:'code'})">Add to Claude Code</button><button class="ghost small" onclick="send('aiConnect',{k:'desktop'})">Add to Claude Desktop</button></div></div>
+  <div class="opt"><span>Other assistants<small>MCP server entry for any client that reads <code>mcpServers</code>.</small></span><button class="ghost small" id="aicopy">Copy config</button></div>
+  <pre id="aicfg"></pre>
+  <div id="aistatus"></div>
 </section>
 <section>
   <h2>Ad and tracker blocking</h2>
@@ -122,9 +138,23 @@ function renderLook(l) {
   document.getElementById('bgreset').style.display = l.chromeBg ? '' : 'none';
   document.getElementById('webpanels').innerHTML = l.webPanels.map(p => `<div class="wp"><span>${esc(p.title || p.url)} <small>${esc(p.title ? p.url : '')}</small></span><button class="ghost small" data-rm="${p.id}">Remove</button></div>`).join('');
 }
+let aiOn = true;
+document.getElementById('aitoggle').onclick = () => look('aiAgents', aiOn ? 'false' : 'true');
+document.getElementById('aicopy').onclick = () => {
+  const t = document.getElementById('aicfg').textContent, done = () => { document.getElementById('aistatus').textContent = 'Copied.'; };
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(done, () => {});
+  else { const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select(); document.execCommand('copy'); a.remove(); done(); }
+};
 window.F = {
   state(s) {
     if (s.look) renderLook(s.look);
+    if (s.look) { aiOn = s.look.aiAgents !== false; document.getElementById('aitoggle').textContent = aiOn ? 'Turn off' : 'Turn on'; }
+    if ('isDefault' in s) {
+      document.getElementById('defstate').textContent = s.isDefault ? 'Ferrow is your default browser.' : 'Links from other apps open in your default browser.';
+      document.getElementById('makedef').style.display = s.isDefault ? 'none' : '';
+    }
+    if (s.mcp) document.getElementById('aicfg').textContent = JSON.stringify(s.mcp, null, 2);
+    if (s.agentStatus) document.getElementById('aistatus').textContent = s.agentStatus;
     document.getElementById('version').textContent = `Version ${s.version} · ${s.lists}`;
     document.getElementById('toggle').textContent = s.adblock ? 'Turn off' : 'Turn on';
     if (s.status) document.getElementById('status').textContent = s.status;

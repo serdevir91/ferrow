@@ -174,7 +174,11 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         CookieManager.getInstance().setAcceptCookie(true)
         registerBack()
         if (!incognito) Downloads.resumeAll(this)
-        main.postDelayed({ if (!isFinishing) gestureTip() }, 1500)
+        main.postDelayed({
+            if (isFinishing) return@postDelayed
+            // First start: default browser question; the gesture tip waits for the next start.
+            if (!incognito && !autoMode && !p.defaultAsked) DefaultBrowser.offer(this, ui, p) else gestureTip()
+        }, 1500)
 
         @Suppress("DEPRECATION") val retained = lastNonConfigurationInstance as? Retained
         val urls = intent.getStringExtra("urls")
@@ -1776,6 +1780,11 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 openPlayer(tab, JSONObject().put("src", url).put("title", Uri.parse(url).lastPathSegment ?: ""))
                 return@setDownloadListener
             }
+            if (p.pdfViewer && (url.startsWith("http://") || url.startsWith("https://")) && PdfActivity.isPdf(url, mime, disposition)) {
+                openPdf(url, ua, disposition, pageUrl[this])
+                afterDownload(tab, this, url)
+                return@setDownloadListener
+            }
             Downloads.start(this@MainActivity, this, url, ua, disposition, mime, pageUrl[this])
             afterDownload(tab, this, url)
         }
@@ -2072,6 +2081,15 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         return cfg.put("candidates", JSONArray(list))
     }
 
+    /** Opens a PDF in Ferrow's viewer (instead of downloading it); its links open in new tabs here. */
+    private fun openPdf(url: String, ua: String?, disposition: String?, referer: String?) {
+        PdfActivity.openUrl = { u -> main.post { newTab(u, next = true) } }
+        try {
+            startActivity(Intent(this, if (incognito) IncognitoPdfActivity::class.java else PdfActivity::class.java)
+                .setData(Uri.parse(url)).putExtra("ua", ua ?: "").putExtra("disposition", disposition).putExtra("referer", referer ?: ""))
+        } catch (e: Exception) {}
+    }
+
     /** Hands a video to PlayerActivity; the page's own video is paused and gets the position back afterwards. */
     private fun openPlayer(tab: Tab, cfg: JSONObject, fromDoc: Boolean = false) {
         val v = tab.view
@@ -2165,6 +2183,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     @Deprecated("Simple activity results")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        if (DefaultBrowser.onResult(this, requestCode)) return
         when (requestCode) {
             REQ_FILE -> {
                 fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))

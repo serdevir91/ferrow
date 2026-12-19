@@ -90,6 +90,23 @@
             android:resizeableActivity="true"
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
+        <!-- PDF viewer (pdf.js page, PdfActivity.kt): PDF links from tabs, and PDF files other apps open with Ferrow. -->
+        <activity
+            android:name=".PdfActivity"
+            android:exported="true"
+            android:label="Ferrow PDF"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="application/pdf" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".IncognitoPdfActivity"
+            android:exported="false"
+            android:process=":incognito"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
         <!-- Incognito: own process so WebView gets its own data directory (cookies, storage, cache). -->
         <activity
             android:name=".IncognitoActivity"

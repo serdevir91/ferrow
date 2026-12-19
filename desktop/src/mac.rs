@@ -804,3 +804,66 @@ fn host(url: &str) -> &str {
     let h = rest.split(['/', '?', '#']).next().unwrap_or_default();
     h.rsplit_once('@').map(|(_, h)| h).unwrap_or(h).split(':').next().unwrap_or_default()
 }
+
+/// Agent screenshot: the webview's visible area as PNG.
+pub fn snapshot_png(v: &WebView, done: Box<dyn FnOnce(Result<Vec<u8>, String>)>) {
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
+    let done = RefCell::new(Some(done));
+    let block = RcBlock::new(move |img: *mut NSImage, _err: *mut NSError| {
+        let Some(done) = done.borrow_mut().take() else { return };
+        // SAFETY: WebKit passes a valid NSImage (or null) for the duration of the call.
+        let img = unsafe { img.as_ref() };
+        let png = img
+            .and_then(|i| i.TIFFRepresentation())
+            .and_then(|tiff| NSBitmapImageRep::imageRepWithData(&tiff))
+            .and_then(|rep| unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &objc2_foundation::NSDictionary::new()) });
+        done(png.map(|d| d.to_vec()).ok_or_else(|| "Screenshot failed.".to_string()));
+    });
+    let wk = v.webview();
+    unsafe { wk.takeSnapshotWithConfiguration_completionHandler(None, &block) };
+}
+
+const BUNDLE_ID: &str = "com.erdevirlabs.ferrow.desktop";
+
+#[link(name = "CoreServices", kind = "framework")]
+unsafe extern "C" {
+    fn LSCopyDefaultHandlerForURLScheme(scheme: *const NSString) -> *mut NSString;
+    fn LSSetDefaultHandlerForURLScheme(scheme: *const NSString, handler: *const NSString) -> i32;
+    fn LSSetDefaultRoleHandlerForContentType(content_type: *const NSString, role: u32, handler: *const NSString) -> i32;
+}
+
+/// Ferrow opens http links (LaunchServices default handler).
+pub fn is_default_browser() -> bool {
+    let scheme = NSString::from_str("http");
+    // SAFETY: CFStringRef and NSString are toll-free bridged; the copy is returned +1.
+    let h = unsafe { LSCopyDefaultHandlerForURLScheme(&*scheme) };
+    if h.is_null() {
+        return false;
+    }
+    let h = unsafe { Retained::from_raw(h) }.map(|s| s.to_string()).unwrap_or_default();
+    h.eq_ignore_ascii_case(BUNDLE_ID)
+}
+
+/// Asks macOS to make Ferrow the default browser (macOS shows its own confirmation).
+pub fn make_default_browser() {
+    let id = NSString::from_str(BUNDLE_ID);
+    for s in ["http", "https"] {
+        let scheme = NSString::from_str(s);
+        unsafe { LSSetDefaultHandlerForURLScheme(&*scheme, &*id) };
+    }
+    // kLSRolesViewer: HTML files too.
+    let html = NSString::from_str("public.html");
+    unsafe { LSSetDefaultRoleHandlerForContentType(&*html, 0x0000_0002, &*id) };
+}
+
+/// One-time question on start. True = the user chose "Make default".
+pub fn ask_default_browser() -> bool {
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str("Make Ferrow your default browser?"));
+    alert.setInformativeText(&NSString::from_str("Links from other apps then open in Ferrow, with ad blocking. You can change this any time in Settings."));
+    alert.addButtonWithTitle(&NSString::from_str("Make default"));
+    alert.addButtonWithTitle(&NSString::from_str("Not now"));
+    alert.runModal() == NSAlertFirstButtonReturn
+}

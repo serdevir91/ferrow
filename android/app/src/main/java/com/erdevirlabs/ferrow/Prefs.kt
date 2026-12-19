@@ -83,9 +83,13 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
     var shieldInAddress by bool("shieldInAddress", false)
     /** Full-screen videos and video links open in Ferrow's own player. */
     var videoPlayer by bool("videoPlayer", true)
+    /** PDF links open in Ferrow's PDF viewer instead of downloading. */
+    var pdfViewer by bool("pdfViewer", true)
     /** Blocks pop-ups and redirects that a tap anywhere on the page opens (ad click-jacking). */
     var blockTapAds by bool("blockTapAds", true)
     var gestureTipShown by bool("gestureTipShown", false)
+    /** The one-time "make Ferrow your default browser?" question was shown. */
+    var defaultAsked by bool("defaultAsked", false)
     var newTabNext by bool("newTabNext", true)
     /** Password manager: offer to save logins, show the fill bar on login fields. */
     var savePasswords by bool("savePasswords", true)

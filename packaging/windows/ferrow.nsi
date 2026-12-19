@@ -76,6 +76,36 @@ Section "Ferrow" SecMain
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" "$0"
 
+  ; Browser registration (Default apps list, "Open with"); Ferrow writes the same keys at start.
+  !define CLIENT "Software\Clients\StartMenuInternet\Ferrow"
+  WriteRegStr HKCU "${CLIENT}" "" "Ferrow"
+  WriteRegStr HKCU "${CLIENT}\DefaultIcon" "" '"$INSTDIR\ferrow.exe",0'
+  WriteRegStr HKCU "${CLIENT}\shell\open\command" "" '"$INSTDIR\ferrow.exe"'
+  WriteRegStr HKCU "${CLIENT}\Capabilities" "ApplicationName" "Ferrow"
+  WriteRegStr HKCU "${CLIENT}\Capabilities" "ApplicationDescription" "Fast, private browser with built-in ad blocking."
+  WriteRegStr HKCU "${CLIENT}\Capabilities" "ApplicationIcon" '"$INSTDIR\ferrow.exe",0'
+  WriteRegStr HKCU "${CLIENT}\Capabilities\StartMenu" "StartMenuInternet" "Ferrow"
+  WriteRegStr HKCU "${CLIENT}\Capabilities\URLAssociations" "http" "FerrowURL"
+  WriteRegStr HKCU "${CLIENT}\Capabilities\URLAssociations" "https" "FerrowURL"
+  !macro FERROW_EXT EXT
+    WriteRegStr HKCU "${CLIENT}\Capabilities\FileAssociations" "${EXT}" "FerrowHTML"
+    WriteRegStr HKCU "Software\Classes\${EXT}\OpenWithProgids" "FerrowHTML" ""
+  !macroend
+  !insertmacro FERROW_EXT ".htm"
+  !insertmacro FERROW_EXT ".html"
+  !insertmacro FERROW_EXT ".xhtml"
+  !insertmacro FERROW_EXT ".pdf"
+  !insertmacro FERROW_EXT ".svg"
+  WriteRegStr HKCU "Software\RegisteredApplications" "Ferrow" "${CLIENT}\Capabilities"
+  WriteRegStr HKCU "Software\Classes\FerrowURL" "" "Ferrow URL"
+  WriteRegStr HKCU "Software\Classes\FerrowURL" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\FerrowURL\DefaultIcon" "" '"$INSTDIR\ferrow.exe",0'
+  WriteRegStr HKCU "Software\Classes\FerrowURL\shell\open\command" "" '"$INSTDIR\ferrow.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\FerrowHTML" "" "Ferrow document"
+  WriteRegStr HKCU "Software\Classes\FerrowHTML\DefaultIcon" "" '"$INSTDIR\ferrow.exe",0'
+  WriteRegStr HKCU "Software\Classes\FerrowHTML\shell\open\command" "" '"$INSTDIR\ferrow.exe" "%1"'
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+
   ; In-app update (setup.exe /S /UPDATE): start Ferrow again. Plain /S does not.
   ${GetParameters} $R0
   ClearErrors
@@ -102,5 +132,16 @@ Section "Uninstall"
   Delete "$DESKTOP\Ferrow.lnk"
   DeleteRegKey HKCU "${UNINST_KEY}"
   DeleteRegKey HKCU "Software\Ferrow"
+  DeleteRegKey HKCU "Software\Clients\StartMenuInternet\Ferrow"
+  DeleteRegValue HKCU "Software\RegisteredApplications" "Ferrow"
+  DeleteRegKey HKCU "Software\Classes\FerrowURL"
+  DeleteRegKey HKCU "Software\Classes\FerrowHTML"
+  DeleteRegValue HKCU "Software\Classes\.htm\OpenWithProgids" "FerrowHTML"
+  DeleteRegValue HKCU "Software\Classes\.html\OpenWithProgids" "FerrowHTML"
+  DeleteRegValue HKCU "Software\Classes\.xhtml\OpenWithProgids" "FerrowHTML"
+  DeleteRegValue HKCU "Software\Classes\.pdf\OpenWithProgids" "FerrowHTML"
+  DeleteRegValue HKCU "Software\Classes\.svg\OpenWithProgids" "FerrowHTML"
+  ; MCP server entries other apps (Claude Code / Desktop) keep pointing at ferrow.exe: they fail cleanly.
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ; Browsing data, session and downloaded filter lists stay in %LOCALAPPDATA%\Ferrow.
 SectionEnd

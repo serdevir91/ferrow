@@ -5,6 +5,7 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod agent;
 mod blocking;
 mod layout;
 mod look;
@@ -14,6 +15,7 @@ mod downloads;
 #[cfg(target_os = "macos")]
 mod mac;
 mod stats;
+mod system;
 mod update;
 #[cfg(windows)]
 mod win;
@@ -32,7 +34,7 @@ use tao::window::{Window, WindowBuilder};
 use wry::http::{Request, Response};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
-const VERSION: &str = "0.0.18-beta";
+const VERSION: &str = "0.0.19-beta";
 const MAX_LIVE: usize = 6;
 const HOME: &str = "ferrow://home/";
 const HOME_PRIVATE: &str = "ferrow://home/?incognito";
@@ -88,6 +90,14 @@ enum Ev {
     SmokeDone,
     #[cfg(target_os = "macos")]
     Mac(mac::MacEv),
+    /// An AI agent's request (`agent.rs`) and where its answer goes.
+    Agent(agent::Cmd, agent::Reply),
+    /// A second launch handed over URLs or files.
+    External(Vec<String>),
+    /// Once after start: offer to become the default browser.
+    AskDefault,
+    /// Result line of an "Add to Claude" button.
+    AgentStatus(String),
 }
 
 #[derive(Deserialize)]
@@ -181,6 +191,10 @@ struct App {
     look: look::Prefs,
     views: shell::Views,
     stores: sidebar::Stores,
+    /// Agents waiting for a page load.
+    agent_waits: agent::Waits,
+    /// Result line of the last "Add to Claude" button in Settings.
+    agent_status: String,
 }
 
 /// `%LOCALAPPDATA%\Ferrow`, `~/Library/Application Support/Ferrow` on macOS; `FERROW_DATA` overrides it (tests).
@@ -221,6 +235,12 @@ fn is_internal(url: &str) -> bool {
 
 fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let uri = req.uri().to_string();
+    if uri.starts_with("ferrow://file/") || uri.starts_with("http://ferrow.file/") {
+        return match system::serve_file(&uri) {
+            Some((ctype, bytes)) => Response::builder().header("Content-Type", ctype).header("Cache-Control", "no-store").body(Cow::Owned(bytes)).unwrap(),
+            None => Response::builder().status(404).header("Content-Type", "text/plain").body(Cow::Borrowed(&b"This file is no longer open. Open it again from your files."[..])).unwrap(),
+        };
+    }
     if uri.contains("downloads") {
         // The page polls its state; actions go over IPC.
         let (ctype, body) = if uri.contains("state.json") {
@@ -426,6 +446,8 @@ impl App {
             .map(|(i, t)| {
                 let title = if !t.title.is_empty() {
                     t.title.clone()
+                } else if t.url.starts_with("ferrow://file/") {
+                    system::file_name(&t.url)
                 } else if t.url.starts_with(HOME) {
                     if t.private { "Incognito tab".into() } else { "New tab".into() }
                 } else {
@@ -445,7 +467,7 @@ impl App {
         let mut state = serde_json::json!({
             "tabs": tabs, "url": url, "blocked": blocked, "private": self.active_private(), "store": store && !self.ext_busy && !mac, "mac": mac,
             "adblock": blocking::enabled(), "update": self.update.as_ref().map(|r| r.tag.clone()), "updating": self.updating,
-            "downloads": downloads::badge(),
+            "downloads": downloads::badge(), "agent": agent::active(),
         });
         self.extend_state(&mut state);
         self.send_chrome(&format!("window.F&&F.render({state})"));
@@ -459,7 +481,8 @@ impl App {
     fn render_settings(&self) {
         let settings = serde_json::json!({
             "version": VERSION, "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
-            "look": self.look.json(),
+            "look": self.look.json(), "isDefault": system::is_default(), "mcp": agent::config_json(),
+            "agentStatus": self.agent_status,
         });
         let stats = serde_json::json!({
             "stats": stats::snapshot(), "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
@@ -793,6 +816,20 @@ impl App {
                 }
             }
             "adblock" => self.toggle_adblock(),
+            "makeDefault" => {
+                system::make_default();
+                self.render_settings();
+            }
+            "aiConnect" => {
+                self.agent_status = "Adding Ferrow…".into();
+                self.render_settings();
+                let p = self.proxy.clone();
+                let desktop = m.k == "desktop";
+                std::thread::spawn(move || {
+                    let msg = if desktop { agent::connect_claude_desktop() } else { agent::connect_claude_code() };
+                    let _ = p.send_event(Ev::AgentStatus(msg));
+                });
+            }
             "updateLists" => {
                 self.status = "Downloading filter lists…".into();
                 self.render_settings();
@@ -821,8 +858,8 @@ impl App {
         if self.smoke.is_some() {
             return;
         }
-        // Incognito tabs are never saved.
-        let normal: Vec<&Tab> = self.tabs.iter().filter(|t| !t.private).collect();
+        // Incognito tabs are never saved, nor files opened on macOS (their token ends with this run).
+        let normal: Vec<&Tab> = self.tabs.iter().filter(|t| !t.private && !t.url.starts_with("ferrow://file/")).collect();
         let active = self.tabs.get(self.active).and_then(|a| normal.iter().position(|t| t.id == a.id)).unwrap_or(0);
         let s = Session { tabs: normal.iter().map(|t| t.url.clone()).collect(), active, locked: normal.iter().map(|t| t.locked).collect() };
         if let Ok(json) = serde_json::to_string(&s) {
@@ -914,9 +951,28 @@ fn mac_probe_blocked() -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let smoke_url = args.iter().position(|a| a == "--smoke").and_then(|i| args.get(i + 1)).cloned();
-    let open_url = args.iter().skip(1).find(|a| a.starts_with("http")).cloned();
     let data = data_dir();
+    if args.iter().any(|a| a == "--mcp") {
+        std::process::exit(agent::stdio(&data));
+    }
+    let smoke_url = args.iter().position(|a| a == "--smoke").and_then(|i| args.get(i + 1)).cloned();
+    // URLs and files to open: arguments that are not flags or flag values.
+    let mut targets = Vec::new();
+    let mut skip = false;
+    for a in args.iter().skip(1) {
+        if skip {
+            skip = false;
+        } else if a == "--smoke" || a == "--update-test" || a == "--update-marker" {
+            skip = true;
+        } else if !a.starts_with("--") && !a.starts_with("-psn_") {
+            targets.push(a.clone());
+        }
+    }
+    // One Ferrow per data folder: a second launch hands its targets over and exits. Not the Mac
+    // updater's new app (`--update-marker`): the old one still runs until the new one has started.
+    if smoke_url.is_none() && !args.iter().any(|a| a == "--new-instance" || a == "--update-test" || a == "--update-marker") && agent::forward(&data, &targets) {
+        return;
+    }
     if let Some(v) = args.iter().position(|a| a == "--update-test").and_then(|i| args.get(i + 1)) {
         std::process::exit(update::self_test(v, &data));
     }
@@ -999,6 +1055,8 @@ fn main() {
         look,
         views: shell::Views::default(),
         stores: sidebar::Stores::load(&data),
+        agent_waits: agent::Waits::default(),
+        agent_status: String::new(),
     };
     app.relayout();
 
@@ -1027,8 +1085,21 @@ fn main() {
             app.active = usize::MAX;
             app.switch_to(session.active.min(app.tabs.len() - 1));
         }
-        if let Some(u) = open_url {
-            app.new_tab(&u);
+        for t in &targets {
+            if let Some(u) = system::target_url(t) {
+                app.new_tab(&u);
+            }
+        }
+        agent::ENABLED.store(app.look.ai_agents, Ordering::Relaxed);
+        agent::start(&data, proxy.clone());
+        system::refresh_registration();
+        // Tests and CI never see the default-browser question.
+        if !app.look.default_asked && std::env::var_os("FERROW_DATA").is_none() && std::env::var_os("CI").is_none() {
+            let p = proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                let _ = p.send_event(Ev::AskDefault);
+            });
         }
         // Automatic update check: soon after start, then every 12 hours.
         let p = proxy.clone();
@@ -1063,11 +1134,14 @@ fn main() {
             Event::LoopDestroyed if !smoke_run => {
                 app.save_session();
                 stats::save();
+                agent::shutdown(&app.data);
             }
             #[cfg(target_os = "macos")]
             Event::Opened { urls } => {
                 for u in urls {
-                    app.new_tab(u.as_str());
+                    if let Some(t) = system::target_url(u.as_str()) {
+                        app.new_tab(&t);
+                    }
                 }
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Ev::Quit) => {
@@ -1075,6 +1149,9 @@ fn main() {
                 stats::save();
                 app.stores.flush(true);
                 downloads::shutdown();
+                if app.smoke.is_none() {
+                    agent::shutdown(&app.data);
+                }
                 *control_flow = ControlFlow::ExitWithCode(app.exit_code);
             }
             Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => app.window_changed(),
@@ -1093,6 +1170,7 @@ fn main() {
                         }
                         if finished {
                             downloads::page_loaded(id, &url);
+                            app.agent_waits.loaded(id);
                         }
                         if finished && !is_internal(&url) && blocking::enabled() {
                             if let (Some(engine), Some(v)) = (blocking::current(), &app.tabs[i].view) {
@@ -1249,6 +1327,37 @@ fn main() {
                             app.status = format!("Update failed: {e}");
                             app.new_tab(&format!("{RELEASES}/tag/{tag}"));
                             app.render();
+                        }
+                    }
+                }
+                Ev::Agent(cmd, tx) => app.on_agent(cmd, tx),
+                Ev::AgentStatus(msg) => {
+                    app.agent_status = msg;
+                    app.render_settings();
+                }
+                Ev::External(targets) => {
+                    let mut opened = false;
+                    for t in &targets {
+                        if let Some(u) = system::target_url(t) {
+                            app.new_tab(&u);
+                            opened = true;
+                        }
+                    }
+                    if !opened && targets.is_empty() {
+                        app.new_tab(HOME);
+                    }
+                    app.window.set_minimized(false);
+                    app.window.set_visible(true);
+                    app.window.set_focus();
+                    app.render();
+                }
+                Ev::AskDefault => {
+                    // Not while an agent works (a modal question would block its first run); asked next start.
+                    if !app.look.default_asked && !agent::active() {
+                        app.look.default_asked = true;
+                        app.look.save(&app.data.join("ui.json"));
+                        if !system::is_default() && system::ask(&app.window) {
+                            system::make_default();
                         }
                     }
                 }
