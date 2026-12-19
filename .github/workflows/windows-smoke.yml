@@ -1,7 +1,8 @@
 name: windows-smoke
 # Installs a release's Windows setup on a clean Windows runner, opens a page with ads
 # and checks that the page loads, the ad blocker blocked requests, a test extension installs and
-# runs, and an incognito (InPrivate) tab opens.
+# runs, an incognito (InPrivate) tab opens, and the own window frame (tabs on top) works:
+# buttons, drag, double-click, top-edge resize, close saves the session.
 on:
   workflow_dispatch:
     inputs:
@@ -13,6 +14,10 @@ on:
         description: Test page
         required: true
         default: https://www.theverge.com
+      frame:
+        description: Test the own window frame (0.0.16+)
+        type: boolean
+        default: true
 permissions:
   contents: write  # needed to see draft releases
 jobs:
@@ -52,6 +57,125 @@ jobs:
           if ($report) { Get-Content $report.FullName } else { Write-Host "no smoke.txt" }
           Write-Host "exit code: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { throw "smoke test failed (3 = nothing blocked, 4 = page did not load, 7 = test extension did not install, 8 = its content script did not run, 9 = incognito tab did not load)" }
+      - name: Window frame (tabs on top)
+        if: ${{ inputs.frame }}
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          Add-Type @'
+          using System; using System.Runtime.InteropServices;
+          public static class W {
+            [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+            [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+            [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+            [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+            [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+            [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+          }
+          '@
+          [W]::SetProcessDPIAware() | Out-Null
+          New-Item -ItemType Directory shots -Force | Out-Null
+          $data = "$env:LOCALAPPDATA\Ferrow"
+          $exe = "$env:LOCALAPPDATA\Programs\Ferrow\ferrow.exe"
+          Remove-Item "$data\ui.json" -ErrorAction SilentlyContinue
+          function Start-Ferrow {
+            $p = Start-Process $exe -PassThru
+            for ($i = 0; $i -lt 30 -and $p.MainWindowHandle -eq 0; $i++) { Start-Sleep 1; $p.Refresh() }
+            if ($p.MainWindowHandle -eq 0) { throw "no Ferrow window" }
+            Start-Sleep 6
+            [W]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 40, 40, 900, 600, 0x0044) | Out-Null
+            [W]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+            Start-Sleep 2
+            $p
+          }
+          function Info($h) {
+            $w = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$w) | Out-Null
+            $c = New-Object W+RECT; [W]::GetClientRect($h, [ref]$c) | Out-Null
+            $o = New-Object W+POINT; [W]::ClientToScreen($h, [ref]$o) | Out-Null
+            [pscustomobject]@{ L = $w.L; T = $w.T; R = $w.R; B = $w.B; X = $o.X; Y = $o.Y; CW = $c.R; CH = $c.B; S = [W]::GetDpiForWindow($h) / 96.0; Max = [W]::IsZoomed($h) }
+          }
+          function Down { [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
+          function Up { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+          function Click($x, $y) { [W]::SetCursorPos([int]$x, [int]$y) | Out-Null; Start-Sleep -Milliseconds 200; Down; Start-Sleep -Milliseconds 60; Up; Start-Sleep 2 }
+          function Glide($x, $y) { [W]::SetCursorPos([int]$x, [int]$y) | Out-Null; Start-Sleep -Milliseconds 40 }
+          function Shot($name) {
+            $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+            $bmp.Save("shots\$name.png"); $bmp
+          }
+          function Dark($bmp, $x, $y) { $c = $bmp.GetPixel([int]$x, [int]$y); ($c.R + $c.G + $c.B) / 3 -lt 90 }
+          function Btn($i, $n) { @(($i.X + $i.CW - (23 + 46 * $n) * $i.S), ($i.Y + 17 * $i.S)) } # n: 0 close, 1 max, 2 min
+          function DragPt($i) { @(($i.X + $i.CW - 160 * $i.S), ($i.Y + 20 * $i.S)) }
+
+          $p = Start-Ferrow; $h = $p.MainWindowHandle
+          $i = Info $h; $i | Format-List | Out-String | Write-Host
+          $bmp = Shot 'normal'
+          if ($i.Y - $i.T -gt 10) { throw "title bar still there: client starts $($i.Y - $i.T) px below the window top" }
+          if (-not (Dark $bmp ($i.X + $i.CW / 2) ($i.Y + 3))) { throw "light strip above the tab row (no own frame?)" }
+
+          $b = Btn $i 1; Click $b[0] $b[1]
+          $m = Info $h; Shot 'maximized' | Out-Null
+          if (-not $m.Max) { throw "maximize button did not maximize" }
+          $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+          Write-Host "maximized client: $($m.X),$($m.Y) $($m.CW)x$($m.CH); work area: $wa"
+          if ($m.Y -lt $wa.Top - 1 -or $m.Y + $m.CH -gt $wa.Bottom + 1) { throw "maximized window clips the tab row or covers the taskbar" }
+          $b = Btn $m 1; Click $b[0] $b[1]
+          if ((Info $h).Max) { throw "restore button did not restore" }
+
+          $i = Info $h; $d = DragPt $i
+          Glide $d[0] $d[1]; Down; for ($k = 1; $k -le 12; $k++) { Glide ($d[0] + 10 * $k) ($d[1] + 6 * $k) }; Up; Start-Sleep 1
+          $j = Info $h
+          Write-Host "drag moved by $($j.L - $i.L),$($j.T - $i.T)"
+          if ([math]::Abs($j.L - $i.L - 120) -gt 20 -or [math]::Abs($j.T - $i.T - 72) -gt 20) { throw "dragging the empty tab row did not move the window" }
+
+          $d = DragPt $j; Click $d[0] $d[1]
+          for ($k = 1; $k -le 10; $k++) { Glide ($d[0] + 25 * $k) ($d[1] + 15 * $k) }; Start-Sleep 1
+          $q = Info $h
+          if ($q.L -ne $j.L -or $q.T -ne $j.T) { throw "window stayed glued to the cursor after a quick click" }
+
+          $d = DragPt $q
+          [W]::SetCursorPos([int]$d[0], [int]$d[1]) | Out-Null; Start-Sleep -Milliseconds 200
+          Down; Start-Sleep -Milliseconds 40; Up; Start-Sleep -Milliseconds 90; Down; Start-Sleep -Milliseconds 40; Up
+          Start-Sleep 3
+          $dz = Info $h; Shot 'doubleclick' | Out-Null
+          if (-not $dz.Max) { throw "double-click on the tab row did not maximize (or bounced back)" }
+          $b = Btn $dz 1; Click $b[0] $b[1]
+          if ((Info $h).Max) { throw "restore after double-click failed" }
+
+          $i = Info $h; $x = $i.X + $i.CW / 2
+          Glide $x ($i.Y + 1); Start-Sleep -Milliseconds 200; Down; for ($k = 1; $k -le 10; $k++) { Glide $x ($i.Y + 1 - 6 * $k) }; Up; Start-Sleep 1
+          $t = Info $h
+          Write-Host "top resize: height $($i.CH) -> $($t.CH)"
+          if ($t.CH - $i.CH -lt 40) { throw "top-edge resize did not grow the window" }
+
+          $before = (Get-Item "$data\session.json" -ErrorAction SilentlyContinue).LastWriteTimeUtc
+          $b = Btn $t 0; Click $b[0] $b[1]
+          if (-not $p.WaitForExit(10000)) { throw "close button did not close Ferrow" }
+          if ($p.ExitCode -ne 0) { throw "close exit code $($p.ExitCode)" }
+          $after = (Get-Item "$data\session.json" -ErrorAction SilentlyContinue).LastWriteTimeUtc
+          if (-not $after -or ($before -and $after -le $before)) { throw "close button did not save the session" }
+
+          '{"tabs":"left"}' | Set-Content "$data\ui.json"
+          $p = Start-Ferrow; $h = $p.MainWindowHandle
+          $i = Info $h; Shot 'tabs-left' | Out-Null
+          if ($i.Y - $i.T -lt 20) { throw "tabs on the left: system title bar missing" }
+          Stop-Process -Id $p.Id -Force
+          Remove-Item "$data\ui.json"
+          Write-Host "window frame OK"
+      - name: Frame screenshots
+        if: ${{ always() && inputs.frame }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: frame-shots
+          path: shots
+          if-no-files-found: ignore
       - name: Update install restarts Ferrow (/S /UPDATE)
         shell: pwsh
         run: |

@@ -32,7 +32,7 @@ use tao::window::{Window, WindowBuilder};
 use wry::http::{Request, Response};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
-const VERSION: &str = "0.0.15-beta";
+const VERSION: &str = "0.0.16-beta";
 const MAX_LIVE: usize = 6;
 const HOME: &str = "ferrow://home/";
 const HOME_PRIVATE: &str = "ferrow://home/?incognito";
@@ -59,6 +59,8 @@ if(k&&window.ipc){e.preventDefault();window.ipc.postMessage(JSON.stringify({t:'k
 #[derive(Debug)]
 enum Ev {
     Ui(String),
+    /// The custom window frame's close button (same path as `CloseRequested`).
+    Quit,
     /// IPC from a tab: (tab id, body, page URL).
     TabIpc(u32, String, String),
     Load(u32, bool, String),
@@ -949,6 +951,7 @@ fn main() {
             }
         });
     }
+    let look = look::Prefs::load(&data.join("ui.json"));
     let window = WindowBuilder::new()
         .with_title("Ferrow")
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
@@ -959,12 +962,17 @@ fn main() {
         use tao::platform::macos::WindowBuilderExtMacOS;
         window.with_automatic_window_tabbing(false)
     };
+    // Tabs on top: Chrome-style frame, the window buttons sit in the tab row (`shell::frameless`).
+    #[cfg(windows)]
+    let window = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        window.with_decorations(look.tabs != layout::TabSide::Top).with_undecorated_shadow(true)
+    };
     let window = window
         .build(&event_loop)
         .expect("window");
 
     let mut ctx = WebContext::new(Some(data.join("WebView2")));
-    let look = look::Prefs::load(&data.join("ui.json"));
     look::set_current(&look);
     let ui = shell::chrome_view(&window, &mut ctx, &proxy, "bar", shell::to_rect(layout::Px { x: 0, y: 0, w: 1, h: 1 })).expect("ui webview");
     #[cfg(target_os = "macos")]
@@ -1062,15 +1070,16 @@ fn main() {
                     app.new_tab(u.as_str());
                 }
             }
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Ev::Quit) => {
                 app.save_session();
                 stats::save();
                 app.stores.flush(true);
                 downloads::shutdown();
                 *control_flow = ControlFlow::ExitWithCode(app.exit_code);
             }
-            Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => app.relayout(),
+            Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => app.window_changed(),
             Event::UserEvent(ev) => match ev {
+                Ev::Quit => {} // handled with CloseRequested above
                 Ev::Ui(body) => app.on_ui(&body),
                 Ev::TabIpc(id, body, uri) => app.on_tab_ipc(id, &body, &uri),
                 Ev::Panel(body, uri) => app.on_panel_ipc(&body, &uri),

@@ -32,6 +32,8 @@ pub struct Views {
     panel_edge: Option<Edge>,
     /// Search text of the bookmarks/history panel.
     query: String,
+    /// Maximized state last sent to the chrome (window buttons show restore or maximize).
+    maxed: bool,
 }
 
 pub fn to_rect(p: Px) -> Rect {
@@ -112,7 +114,28 @@ impl App {
     }
 
     /// Places every webview; creates or drops the tab list, strip and panel webviews as needed.
+    /// Windows with tabs on top draws its own frame (Chrome style): no title bar, the window
+    /// buttons sit at the end of the tab row, empty tab-row space drags the window. Left, right and
+    /// bottom resize use the system's invisible borders (undecorated shadow); the top edge is a
+    /// 4 px strip in `ui.html` that calls `drag_resize_window`.
+    pub fn frameless(&self) -> bool {
+        cfg!(windows) && self.look.tabs == layout::TabSide::Top
+    }
+
+    /// Resize, maximize, restore or DPI change.
+    pub fn window_changed(&mut self) {
+        self.relayout();
+        let max = self.window.is_maximized();
+        if self.frameless() && max != self.views.maxed {
+            self.views.maxed = max;
+            self.render();
+        }
+    }
+
     pub fn relayout(&mut self) {
+        if self.frameless() == self.window.is_decorated() {
+            self.window.set_decorations(!self.frameless());
+        }
         let l = self.layout();
         let _ = self.ui.set_bounds(to_rect(l.chrome));
         if let Some(v) = self.active_view() {
@@ -194,6 +217,8 @@ impl App {
     pub fn extend_state(&self, state: &mut serde_json::Value) {
         let url = self.tabs.get(self.active).filter(|t| !t.private).map(|t| t.url.as_str()).unwrap_or("");
         state["look"] = self.look.json();
+        state["frame"] = self.frameless().into();
+        state["max"] = self.window.is_maximized().into();
         state["bookmarked"] = self.stores.is_bookmarked(url).into();
     }
 
@@ -209,6 +234,20 @@ impl App {
     pub fn on_shell_ui(&mut self, m: &Msg) -> bool {
         match m.t.as_str() {
             "tabMenu" => self.tab_menu(m.id),
+            "win" if self.frameless() => match m.k.as_str() {
+                "min" => self.window.set_minimized(true),
+                "max" => self.window.set_maximized(!self.window.is_maximized()),
+                "close" => {
+                    let _ = self.proxy.send_event(Ev::Quit);
+                }
+                "drag" => {
+                    let _ = self.window.drag_window();
+                }
+                "top" if !self.window.is_maximized() => {
+                    let _ = self.window.drag_resize_window(tao::window::ResizeDirection::North);
+                }
+                _ => {}
+            },
             "panel" => self.toggle_panel(&m.k),
             "panelMenu" => self.panel_menu(&m.k),
             "bookmark" => {

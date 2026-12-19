@@ -37,6 +37,14 @@ body[data-role=strip] #strip{display:flex}
 .tbtn:hover{background:var(--hover);color:var(--fg)}
 .tbtn.new{color:var(--accent)}
 .tbtn.inc:hover{color:#b9a8e0}
+/* Own window frame (Windows, tabs on top): buttons at the end of the tab row, empty space drags. */
+.drag{flex:1 0 32px;align-self:stretch;margin-top:-6px}
+#winctl{display:flex;align-self:flex-start;margin:-6px -8px 0 0;flex:none}
+.wc{width:46px;height:34px;display:grid;place-items:center;color:var(--fg)}
+.wc:hover{background:var(--hover)}
+.wc.x:hover{background:#e81123;color:#fff}
+#rz{position:fixed;left:0;right:0;top:0;height:4px;cursor:n-resize;z-index:9}
+body.frame:not(.max) #rz{display:block}
 /* Vertical tab list (left or right). */
 #tabs.v{flex-direction:column;height:100%;padding:8px 6px;gap:2px;overflow-y:auto;scrollbar-width:thin}
 #tabs.v.left{border-right:1px solid var(--line)}
@@ -105,6 +113,7 @@ body.private #addr:focus{border-color:#a78bfa}
   <div class="btn" id="menu" title="Settings">⋯</div>
 </div>
 <div id="strip"></div>
+<div id="rz"></div>
 <script>
 const ROLE = window.FERROW_ROLE || 'bar';
 document.body.dataset.role = ROLE;
@@ -161,7 +170,8 @@ function tabHtml(t) {
 
 function renderTabs(s) {
   const side = s.look.tabs;
-  const key = JSON.stringify([side, s.tabs]);
+  const frame = !!s.frame && side === 'top' && ROLE === 'bar';
+  const key = JSON.stringify([side, s.tabs, frame, !!s.max]);
   if (key === lastTabs) return;
   lastTabs = key;
   const el = $('tabs');
@@ -173,8 +183,16 @@ function renderTabs(s) {
     el.querySelector('.vbtns .inc').style.flex = '0 0 40px';
     el.querySelector('.tab.on')?.scrollIntoView({block: 'nearest'});
   } else {
-    el.innerHTML = s.tabs.map(tabHtml).join('') + newBtn + incBtn;
+    el.innerHTML = s.tabs.map(tabHtml).join('') + newBtn + incBtn + (frame ? winButtons(s.max) : '');
   }
+}
+
+const wsvg = d => `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1">${d}</svg>`;
+function winButtons(max) {
+  return '<div class="drag"></div><div id="winctl">' +
+    `<div class="wc" data-wc="min" title="Minimize">${wsvg('<path d="M0 5.5h10"/>')}</div>` +
+    `<div class="wc" data-wc="max" title="${max ? 'Restore' : 'Maximize'}">${wsvg(max ? '<path d="M2.5 2.5V.5h7v7h-2M.5 2.5h7v7h-7z"/>' : '<rect x=".5" y=".5" width="9" height="9"/>')}</div>` +
+    `<div class="wc x" data-wc="close" title="Close">${wsvg('<path d="M.5 .5l9 9M9.5 .5l-9 9"/>')}</div></div>`;
 }
 
 function renderStrip(s) {
@@ -205,6 +223,8 @@ window.F = {
     applyLook(s.look);
     document.body.classList.toggle('tabs-top', s.look.tabs === 'top');
     document.body.classList.toggle('tabs-off-top', s.look.tabs !== 'top');
+    document.body.classList.toggle('frame', !!s.frame && ROLE === 'bar');
+    document.body.classList.toggle('max', !!s.max);
     if (ROLE === 'strip') return renderStrip(s);
     if (ROLE === 'tabs' || s.look.tabs === 'top') renderTabs(s);
     if (ROLE !== 'bar') return;
@@ -248,6 +268,12 @@ function pretty(u) {
 }
 $('tabs').addEventListener('mousedown', e => {
   if (e.button === 2) return;
+  if (e.target.closest('.wc')) return; // acts on click, like system buttons
+  const el = e.currentTarget;
+  if (document.body.classList.contains('frame') && (e.target === el || e.target.matches('.drag,#winctl'))) {
+    if (e.button === 0) send({t: 'win', k: e.detail === 2 ? 'max' : 'drag'});
+    return;
+  }
   const act = e.target.closest('[data-act]');
   if (act) { send({t: act.dataset.act}); return; }
   const close = e.target.closest('[data-close]');
@@ -256,6 +282,11 @@ $('tabs').addEventListener('mousedown', e => {
   if (tab && e.button === 1) { send({t: 'close', id: +tab.dataset.id}); return; }
   if (tab) send({t: 'switch', id: +tab.dataset.id});
 });
+$('tabs').addEventListener('click', e => {
+  const b = e.target.closest('.wc');
+  if (b) send({t: 'win', k: b.dataset.wc});
+});
+$('rz').addEventListener('mousedown', e => { if (e.button === 0) send({t: 'win', k: 'top'}); });
 $('tabs').addEventListener('contextmenu', e => {
   e.preventDefault();
   const tab = e.target.closest('.tab');
