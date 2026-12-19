@@ -59,6 +59,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -1982,10 +1983,10 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                         main.postDelayed({ pickVideo(wv, v, callback, n + 1) }, 80)
                         return@evaluateJavascript
                     }
-                    val cfg = playerConfig(tab, res)
-                    if (cfg == null) { showFullscreen(v, callback); return@evaluateJavascript }
-                    try { callback.onCustomViewHidden() } catch (e: Exception) {}
-                    openPlayer(tab, cfg)
+                    // The page stays in its own full screen under the player: if the player cannot play the
+                    // video, the page plays it there; when the player closes, the page leaves full screen.
+                    showFullscreen(v, callback)
+                    playerConfig(tab, res)?.let { openPlayer(tab, it) }
                 }
             }
 
@@ -2053,7 +2054,9 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     private fun playerConfig(tab: Tab, res: String?): JSONObject? {
         val o = try { JSONObject(res ?: "") } catch (e: Exception) { return null }
         val kind = o.optString("kind")
-        if (kind != "video" && kind != "frame") return null
+        // A player inside a frame keeps the page's full screen: Ferrow cannot hand the position back into
+        // another site's frame, so the video would start over after the player.
+        if (kind != "video") return null
         val src = o.optString("src")
         val cfg = JSONObject().put("t", o.optDouble("t", 0.0)).put("title", o.optString("title").ifEmpty { tab.title })
         if (kind == "video" && src.startsWith("http")) {
@@ -2062,10 +2065,8 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             o.optJSONArray("sources")?.let { cfg.put("sources", it) }
             return cfg
         }
-        // blob: (MSE) or a video inside a frame: the playlists and files the page loaded.
-        val seen = tab.media.toList()
-        val list = seen.filter { (Uri.parse(it).path ?: "").lowercase().endsWith(".m3u8") } +
-            (if (kind == "frame") seen.filter { !(Uri.parse(it).path ?: "").lowercase().endsWith(".m3u8") } else emptyList())
+        // blob: (MSE): the playlists the page loaded.
+        val list = tab.media.toList().filter { (Uri.parse(it).path ?: "").lowercase().endsWith(".m3u8") }
         if (list.isEmpty()) return null
         o.optJSONArray("tracks")?.let { cfg.put("tracks", it) }
         return cfg.put("candidates", JSONArray(list))
@@ -2081,18 +2082,22 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             main.post {
                 val w = tab.view
                 if (PlayerActivity.fallbackUrl != null) {
+                    // The player could not play it: the page plays it in its own full screen (still open).
                     PlayerActivity.fallbackUrl = null
                     tab.pagePlaysVideo = true
                     snackText("Playing on the page")
+                    w?.evaluateJavascript(SEEK_PAGE_VIDEO_JS.format(Locale.ROOT, t, "true"), null)
+                    return@post
                 }
                 // The bare video page is no use after the player: back to the page before it, or close a fresh tab.
-                else if (fromDoc && w != null && tab.view === w) {
+                if (fromDoc && w != null && tab.view === w) {
+                    if (fullscreen != null) exitFullscreen(true)
                     val i = tabs.indexOf(tab)
                     if (w.canGoBack()) w.goBack() else if (i >= 0 && !tab.locked && tabs.size > 1) closeTab(i)
                     return@post
                 }
-                if (w != null && t >= 0) w.evaluateJavascript(
-                    "(function(t){var v=document.querySelector('video[data-ferrow-player]');if(v){try{v.currentTime=t}catch(e){}}})($t)", null)
+                if (fullscreen != null) exitFullscreen(true)
+                w?.evaluateJavascript(SEEK_PAGE_VIDEO_JS.format(Locale.ROOT, t, PlayerActivity.lastPlaying.toString()), null)
             }
         }
         try {
@@ -2291,6 +2296,9 @@ return {kind:'video',src:v.currentSrc||v.src||'',t:v.currentTime||0,tracks:track
         private const val VIDEO_SIZE_JS = """(function(){var f=document.fullscreenElement||document.webkitFullscreenElement;
 var v=f&&(f.tagName==='VIDEO'?f:f.querySelector('video'))||document.querySelector('video');
 return v?(v.videoWidth+'x'+v.videoHeight):(f&&(f.tagName==='IFRAME'||f.querySelector('iframe'))?'16x9':'0x0');})()"""
+
+        /** Puts the page's handed-over video at %1 s (skipped when < 0) and plays it when %2 is true. */
+        private const val SEEK_PAGE_VIDEO_JS = "(function(t,p){var v=document.querySelector('video[data-ferrow-player]');if(!v)return;try{if(t>=0)v.currentTime=t;if(p)v.play()}catch(e){}})(%1${'$'}f,%2${'$'}s)"
 
         private const val PAUSE_MEDIA_JS = "(function(){[].forEach.call(document.querySelectorAll('video,audio'),function(m){try{m.pause()}catch(e){}});})()"
 

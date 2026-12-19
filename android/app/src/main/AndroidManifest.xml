@@ -72,17 +72,14 @@
             android:authorities="${applicationId}.downloads"
             android:exported="false"
             android:grantUriPermissions="true" />
-        <!-- Video player: own task (picture in picture), WebView page with Safari-like controls (PlayerActivity.kt). -->
+        <!-- Video player: same task as the browser (one recents entry; PiP moves it to its own window), WebView page with Safari-like controls (PlayerActivity.kt). -->
         <activity
             android:name=".PlayerActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
             android:supportsPictureInPicture="true"
             android:resizeableActivity="true"
-            android:launchMode="singleTask"
-            android:taskAffinity="${applicationId}.player"
-            android:excludeFromRecents="true"
-            android:autoRemoveFromRecents="true"
+            android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
         <activity
             android:name=".IncognitoPlayerActivity"
@@ -91,10 +88,7 @@
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
             android:supportsPictureInPicture="true"
             android:resizeableActivity="true"
-            android:launchMode="singleTask"
-            android:taskAffinity="${applicationId}.incognito_player"
-            android:excludeFromRecents="true"
-            android:autoRemoveFromRecents="true"
+            android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
         <!-- Incognito: own process so WebView gets its own data directory (cookies, storage, cache). -->
         <activity

@@ -33,7 +33,7 @@ import java.net.URL
  * reaches the network; media requests go through [proxy] with the page's cookies, Referer and user agent, so there
  * is no CORS and hotlink checks see the page that showed the video.
  *
- * Own task (PiP needs that), so the result goes back through [onClosed] instead of an activity result.
+ * Same task as the browser (PiP moves it to its own window); the result goes back through [onClosed].
  * [IncognitoPlayerActivity] is the same in the incognito process (incognito cookies, nothing written).
  */
 open class PlayerActivity : Activity() {
@@ -109,6 +109,7 @@ open class PlayerActivity : Activity() {
         if (isFinishing) return
         val cb = onClosed
         onClosed = null
+        lastPlaying = playing
         cb?.invoke(t)
         finish()
     }
@@ -150,6 +151,7 @@ open class PlayerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (onClosed != null) lastPlaying = false
         onClosed?.invoke(-1.0)
         onClosed = null
         (web.parent as? android.view.ViewGroup)?.removeView(web)
@@ -251,6 +253,8 @@ open class PlayerActivity : Activity() {
         @Volatile var onClosed: ((Double) -> Unit)? = null
         /** Set by fallback(): the page should play the video itself. */
         @Volatile var fallbackUrl: String? = null
+        /** The player was playing when it closed: the page's video goes on playing. */
+        @Volatile var lastPlaying = false
     }
 }
 
