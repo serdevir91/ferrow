@@ -36,6 +36,10 @@ pub struct Views {
     query: String,
     /// Maximized state last sent to the chrome (window buttons show restore or maximize).
     maxed: bool,
+    /// Full-screen state last sent to the chrome (macOS: no window buttons in full screen).
+    fs: bool,
+    /// Title bar mode applied to the macOS window (`mac::unified_titlebar`), None before the first layout.
+    unified: Option<bool>,
 }
 
 pub fn to_rect(p: Px) -> Rect {
@@ -186,12 +190,19 @@ impl App {
         cfg!(windows) && self.look.tabs == layout::TabSide::Top
     }
 
+    /// macOS with tabs on top: transparent title bar, the window buttons sit at the start of the tab row.
+    pub fn mac_frame(&self) -> bool {
+        cfg!(target_os = "macos") && self.look.tabs == layout::TabSide::Top
+    }
+
     /// Resize, maximize, restore or DPI change.
     pub fn window_changed(&mut self) {
         self.relayout();
         let max = self.window.is_maximized();
-        if self.frameless() && max != self.views.maxed {
+        let fs = self.window.fullscreen().is_some();
+        if (self.frameless() && max != self.views.maxed) || (self.mac_frame() && fs != self.views.fs) {
             self.views.maxed = max;
+            self.views.fs = fs;
             self.render();
         }
     }
@@ -199,6 +210,11 @@ impl App {
     pub fn relayout(&mut self) {
         if self.frameless() == self.window.is_decorated() {
             self.window.set_decorations(!self.frameless());
+        }
+        #[cfg(target_os = "macos")]
+        if self.views.unified != Some(self.mac_frame()) {
+            self.views.unified = Some(self.mac_frame());
+            crate::mac::unified_titlebar(&self.window, self.mac_frame());
         }
         apply_window_theme(&self.window, &self.look.theme);
         let l = self.layout();
@@ -284,6 +300,7 @@ impl App {
         let url = self.tabs.get(self.active).filter(|t| !t.private).map(|t| t.url.as_str()).unwrap_or("");
         state["look"] = self.look.json();
         state["frame"] = self.frameless().into();
+        state["macframe"] = (self.mac_frame() && self.window.fullscreen().is_none()).into();
         state["max"] = self.window.is_maximized().into();
         state["bookmarked"] = self.stores.is_bookmarked(url).into();
         state["glass"] = look::glass_mode().into();
@@ -328,7 +345,7 @@ impl App {
             "tabMenu" => self.tab_menu(m.id),
             "profileMenu" => self.profile_menu(),
             "mainMenu" => self.main_menu(),
-            "win" if self.frameless() => match m.k.as_str() {
+            "win" if self.frameless() || self.mac_frame() => match m.k.as_str() {
                 "min" => self.window.set_minimized(true),
                 "max" => self.window.set_maximized(!self.window.is_maximized()),
                 "close" => {

@@ -629,6 +629,52 @@ pub fn vibrancy(window: &tao::window::Window) -> bool {
     true
 }
 
+/// Window buttons in the tab row (tabs on top): left edge and top gap, logical points. The tab row
+/// is 40 pt high with tabs from 6 to 40; AppKit centres the 14 pt buttons in a (14 + top) pt
+/// container; top 25 puts their centre on the tab centre (23 pt, measured on screen).
+const LIGHTS_IN_ROW: (f64, f64) = (14.0, 25.0);
+
+thread_local! {
+    /// Standard window-button position (x, container height minus button height), read once
+    /// before any inset so the normal title bar can be restored.
+    static LIGHTS_DEFAULT: std::cell::Cell<Option<(f64, f64)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tabs on top: transparent, title-less title bar over full-size content, window buttons moved
+/// into the tab row (`shell::mac_frame`, the chrome leaves room for them). Off: the normal title bar.
+pub fn unified_titlebar(window: &tao::window::Window, on: bool) {
+    use objc2_app_kit::{NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility};
+    use tao::dpi::LogicalPosition;
+    use tao::platform::macos::WindowExtMacOS;
+    // SAFETY: tao's NSWindow lives as long as `window`; called on the main thread (event loop).
+    let Some(w) = (unsafe { (window.ns_window() as *const NSWindow).as_ref() }) else { return };
+    let default = LIGHTS_DEFAULT.with(|d| {
+        if d.get().is_none() {
+            if let Some(close) = w.standardWindowButton(NSWindowButton::CloseButton) {
+                let f = NSView::frame(&close);
+                // SAFETY: plain view-tree reads on the main thread; the buttons live in the title bar container.
+                let h = unsafe { close.superview().and_then(|s| s.superview()) }.map(|c| NSView::frame(&c).size.height).unwrap_or(28.0);
+                d.set(Some((f.origin.x, (h - f.size.height).max(0.0))));
+            }
+        }
+        d.get()
+    });
+    let mut mask = w.styleMask();
+    if on {
+        mask |= NSWindowStyleMask::FullSizeContentView;
+    } else {
+        mask &= !NSWindowStyleMask::FullSizeContentView;
+    }
+    w.setStyleMask(mask);
+    w.setTitlebarAppearsTransparent(on);
+    w.setTitleVisibility(if on { NSWindowTitleVisibility::Hidden } else { NSWindowTitleVisibility::Visible });
+    if on {
+        window.set_traffic_light_inset(LogicalPosition::new(LIGHTS_IN_ROW.0, LIGHTS_IN_ROW.1));
+    } else if let Some((x, y)) = default {
+        window.set_traffic_light_inset(LogicalPosition::new(x, y));
+    }
+}
+
 /// True once the menu bar exists and its "Account" menu was filled.
 pub fn account_menu_ready() -> bool {
     ST.with(|s| {

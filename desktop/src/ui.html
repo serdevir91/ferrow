@@ -83,6 +83,8 @@ transition:background-color .25s var(--ease),color .25s var(--ease),box-shadow .
 .wc{width:46px;height:34px;display:grid;place-items:center;color:var(--fg)}
 .wc:hover{background:var(--hover)}
 .wc.x:hover{background:#e81123;color:#fff}
+/* macOS, tabs on top: room for the native window buttons at the start of the tab row; empty space drags. */
+body.macframe #tabs.h.top{padding-left:86px}
 #rz{position:fixed;left:0;right:0;top:0;height:4px;cursor:n-resize;z-index:9}
 body.frame:not(.max) #rz{display:block}
 /* Vertical tab list (left or right). Edges fade instead of a hard border line. */
@@ -318,12 +320,13 @@ function syncTabs(list, tabs, vertical) {
 function renderTabs(s) {
   const side = s.look.tabs;
   const frame = !!s.frame && side === 'top' && ROLE === 'bar';
-  const key = JSON.stringify([side, s.tabs, frame, !!s.max]);
+  const macframe = !!s.macframe && side === 'top' && ROLE === 'bar';
+  const key = JSON.stringify([side, s.tabs, frame, macframe, !!s.max]);
   if (key === lastTabs) return;
   lastTabs = key;
   const el = $('tabs');
   const vertical = side === 'left' || side === 'right';
-  const shape = JSON.stringify([side, frame, !!s.max]);
+  const shape = JSON.stringify([side, frame, macframe, !!s.max]);
   if (el.dataset.shape !== shape) {
     // Side or frame changed: new skeleton (the tab list inside is filled below).
     el.dataset.shape = shape;
@@ -335,7 +338,7 @@ function renderTabs(s) {
       el.innerHTML = `<div class="vbtns">${newBtn.replace('</svg>', '</svg>New tab')}${incBtn}</div><div id="tl"></div>`;
       el.querySelector('.vbtns .inc').style.flex = '0 0 40px';
     } else {
-      el.innerHTML = newBtn + incBtn + (frame ? winButtons(s.max) : '');
+      el.innerHTML = newBtn + incBtn + (frame ? winButtons(s.max) : macframe ? '<div class="drag"></div>' : '');
     }
   }
   syncTabs(vertical ? $('tl') : el, s.tabs, vertical);
@@ -387,6 +390,7 @@ window.F = {
     document.body.classList.toggle('tabs-top', s.look.tabs === 'top');
     document.body.classList.toggle('tabs-off-top', s.look.tabs !== 'top');
     document.body.classList.toggle('frame', !!s.frame && ROLE === 'bar');
+    document.body.classList.toggle('macframe', !!s.macframe && ROLE === 'bar');
     document.body.classList.toggle('max', !!s.max);
     if (ROLE === 'strip') return renderStrip(s);
     if (ROLE === 'tabs' || s.look.tabs === 'top') renderTabs(s);
@@ -452,7 +456,8 @@ $('tabs').addEventListener('mousedown', e => {
   if (e.button === 2) return;
   if (e.target.closest('.wc')) return; // acts on click, like system buttons
   const el = e.currentTarget;
-  if (document.body.classList.contains('frame') && (e.target === el || e.target.matches('.drag,#winctl'))) {
+  const own = document.body.classList.contains('frame') || document.body.classList.contains('macframe');
+  if (own && (e.target === el || e.target.matches('.drag,#winctl'))) {
     if (e.button === 0) send({t: 'win', k: e.detail === 2 ? 'max' : 'drag'});
     return;
   }
