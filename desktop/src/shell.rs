@@ -90,6 +90,12 @@ fn chrome_paint(window: &Window) -> (u8, u8, u8, u8) {
     if is_dark(window) { (0x15, 0x17, 0x1a, 255) } else { (0xe3, 0xe5, 0xe9, 255) }
 }
 
+/// Windows: a page webview starts with the theme colour instead of white; tabs get the normal
+/// white base after their first web page (`Ev::Paper`). macOS: see `mac::white_base`.
+pub fn first_paint(builder: WebViewBuilder<'_>, dark: bool) -> WebViewBuilder<'_> {
+    if cfg!(windows) { builder.with_background_color(crate::settings_win::page_color(dark)) } else { builder }
+}
+
 thread_local! {
     /// Theme pref ("system", "light", "dark") as last applied to the window.
     static STYLE_THEME: std::cell::RefCell<String> = std::cell::RefCell::new(String::from("system"));
@@ -281,6 +287,8 @@ impl App {
 
     fn build_panel(&mut self, url: &str, edge: Edge, bounds: Rect) -> wry::Result<WebView> {
         let (p1, p2) = (self.proxy.clone(), self.proxy.clone());
+        let dark = is_dark(&self.window);
+        let internal = crate::is_internal(url);
         // Web panels hold logins too: the profile's own data store.
         let builder = crate::profiles::builder(WebViewBuilder::new_with_web_context(&mut self.ctx));
         #[cfg(windows)]
@@ -288,7 +296,8 @@ impl App {
             use wry::WebViewBuilderExtWindows;
             builder.with_browser_extensions_enabled(true)
         };
-        let view = builder
+        // A web panel keeps the white base: its page may have no background of its own.
+        let view = if internal { first_paint(builder, dark) } else { builder }
             .with_bounds(bounds)
             .with_custom_protocol("ferrow".into(), crate::serve)
             .with_initialization_script(crate::KEYS_JS)
@@ -301,6 +310,10 @@ impl App {
                 NewWindowResponse::Deny
             })
             .build_as_child(&self.window)?;
+        #[cfg(target_os = "macos")]
+        if internal {
+            crate::mac::white_base(&view, false);
+        }
         #[cfg(windows)]
         let _ = crate::win::attach(&view, Arc::new(Mutex::new(String::new())), Arc::new(AtomicU32::new(0)), false);
         view.load_url(&crate::load_target(url))?;

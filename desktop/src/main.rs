@@ -118,6 +118,8 @@ enum Ev {
     Popup(String),
     /// Message of the settings window: (body, page URL).
     Settings(String, String),
+    /// The tab's first web page has painted: its base colour becomes white.
+    Paper(u32),
 }
 
 #[derive(Deserialize)]
@@ -160,6 +162,8 @@ struct Tab {
     private: bool,
     /// Locked tabs cannot be closed until unlocked.
     locked: bool,
+    /// The view has no white base yet (`shell::first_paint`, `mac::white_base`).
+    themed: bool,
 }
 
 impl Tab {
@@ -174,6 +178,7 @@ impl Tab {
             page: Arc::new(Mutex::new(String::new())),
             private,
             locked: false,
+            themed: true,
         }
     }
 }
@@ -229,6 +234,8 @@ struct App {
     /// Own menus (`popup.rs`); `None` = native menus.
     popup: Option<popup::Popup>,
     settings: Option<settings_win::SettingsWin>,
+    /// When the main window was created; `None` once it is on screen.
+    hidden: Option<Instant>,
 }
 
 
@@ -319,6 +326,7 @@ impl App {
         let id = self.tabs[idx].id;
         let private = self.tabs[idx].private;
         let bounds = self.content_rect();
+        let dark = shell::is_dark(&self.window);
         let (p1, p2, p3, p4, p5) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
         let builder = profiles::builder(WebViewBuilder::new_with_web_context(&mut self.ctx)).with_incognito(private);
         #[cfg(windows)]
@@ -329,7 +337,7 @@ impl App {
         };
         #[cfg(target_os = "macos")]
         let builder = ext::rt_mac::tab_builder(mac::tab_builder(builder));
-        let view = builder
+        let view = shell::first_paint(builder, dark)
             .with_bounds(bounds)
             .with_custom_protocol("ferrow".into(), serve)
             .with_initialization_script(KEYS_JS)
@@ -362,6 +370,7 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         {
+            mac::white_base(&view, false);
             mac::attach_rules(&view);
             ext::rt_mac::attach_tab(&view, id, private);
         }
@@ -406,6 +415,7 @@ impl App {
         self.active = idx;
         self.tabs[idx].last = Instant::now();
         if self.tabs[idx].view.is_none() {
+            self.tabs[idx].themed = true;
             match self.build_view(idx) {
                 Ok(v) => self.tabs[idx].view = Some(v),
                 Err(e) => eprintln!("webview: {e}"),
@@ -641,6 +651,14 @@ impl App {
         self.render();
     }
 
+    /// Shows the main window, with its first picture ready (no white or empty window at start).
+    fn show_window(&mut self) {
+        if self.hidden.take().is_some() {
+            self.window.set_visible(true);
+            self.window.set_focus();
+        }
+    }
+
     fn on_ui(&mut self, body: &str) {
         let Ok(m) = serde_json::from_str::<Msg>(body) else { return };
         if self.on_shell_ui(&m) {
@@ -652,6 +670,11 @@ impl App {
                 downloads::set_user_agent(&m.data);
                 ext::set_user_agent(&m.data);
                 self.render();
+                // Runs after the state above was drawn.
+                let _ = self.ui.evaluate_script("window.ipc.postMessage('{\"t\":\"painted\"}')");
+            }
+            "painted" => {
+                self.show_window();
                 self.popup_prewarm();
             }
             "new" => self.new_tab(HOME),
@@ -949,6 +972,7 @@ fn main() {
     let look = look::Prefs::load(&data.join("ui.json"));
     let window = WindowBuilder::new()
         .with_title("Ferrow")
+        .with_visible(false) // shown once the toolbar has painted (`show_window`)
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(LogicalSize::new(480.0, 320.0));
     // Ferrow has its own tabs: no macOS window tabs ("Show Tab Bar").
@@ -1008,6 +1032,7 @@ fn main() {
         exts: ext::Exts::load(&data),
         popup,
         settings,
+        hidden: Some(Instant::now()),
     };
     app.relayout();
     // Extensions first, so the session's tabs get their scripts from the first page load.
@@ -1136,12 +1161,28 @@ fn main() {
                 Ev::Quit => {} // handled with CloseRequested above
                 Ev::Ui(body) => app.on_ui(&body),
                 Ev::Popup(body) => app.on_popup(&body),
+                Ev::Paper(id) => {
+                    // Pages without their own background expect white.
+                    if let Some(v) = app.index_of(id).and_then(|i| app.tabs[i].view.as_ref()) {
+                        #[cfg(target_os = "macos")]
+                        mac::white_base(v, true);
+                        #[cfg(not(target_os = "macos"))]
+                        let _ = v.set_background_color((255, 255, 255, 255));
+                    }
+                }
                 Ev::Settings(body, uri) => app.on_settings_ipc(&body, &uri),
                 Ev::TabIpc(id, body, uri) => app.on_tab_ipc(id, &body, &uri),
                 Ev::Panel(body, uri) => app.on_panel_ipc(&body, &uri),
                 Ev::Load(id, finished, url) => {
                     if let Some(i) = app.index_of(id) {
                         app.tabs[i].url = logical_url(&url);
+                        if !finished && (!is_internal(&url) || logical_url(&url).starts_with("ferrow://file/")) && std::mem::take(&mut app.tabs[i].themed) {
+                            let p = app.proxy.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(300));
+                                let _ = p.send_event(Ev::Paper(id));
+                            });
+                        }
                         // Mac counts blocked requests per page (Windows resets at NavigationStarting).
                         #[cfg(target_os = "macos")]
                         if !finished {
@@ -1370,6 +1411,9 @@ fn main() {
                 Ev::Tick => {
                     app.popup_tick();
                     app.settings_tick();
+                    if app.hidden.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) {
+                        app.show_window(); // the toolbar page did not report
+                    }
                     app.ui_test_tick();
                     app.sync_tick();
                     app.ext_tick();
