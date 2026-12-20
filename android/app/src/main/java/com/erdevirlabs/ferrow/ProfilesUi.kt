@@ -14,7 +14,6 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 
 /**
  * Main menu "Profiles" sheet: the current profile on top (photo, account, sync state, quick actions), the
@@ -108,7 +107,7 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
     private fun card(sh: Sheet, info: Profiles.Info): View {
         val email = Sync.accountOf(act, info.slot)
         val more = ui.icon(R.drawable.ic_more, 44, 11, pal.dim, "More for ${info.name}") {}
-        more.setOnClickListener { menu(sh, more, info) }
+        more.setOnClickListener { sh.dismiss(); actions(info) }
         return ui.row(avatar(info, 48, 20f)).apply {
             setPadding(ui.dp(10), ui.dp(10), ui.dp(4), ui.dp(10))
             background = ui.ripple(ui.round(pal.pill, 10), 10)
@@ -123,24 +122,26 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
         }
     }
 
-    private fun menu(sh: Sheet, anchor: View, info: Profiles.Info) {
-        val linked = Sync.accountOf(act, info.slot).isNotEmpty()
-        val pm = PopupMenu(act, anchor)
-        pm.menu.add(0, 2, 0, "Switch to this profile")
-        pm.menu.add(0, 4, 0, if (linked) "Switch Google account" else "Link Google account")
-        pm.menu.add(0, 1, 0, "Name and color")
-        if (info.slot != 0) pm.menu.add(0, 3, 0, "Delete")
-        pm.setOnMenuItemClickListener { mi ->
-            sh.dismiss()
-            when (mi.itemId) {
-                1 -> edit(info)
-                2 -> Profile.open(act, info.slot)
-                3 -> confirmDelete(info)
-                4 -> Profile.linkAccount(act, info.slot, switch = linked)
-            }
-            true
+    /** Actions of another profile. */
+    private fun actions(info: Profiles.Info) {
+        val email = Sync.accountOf(act, info.slot)
+        val sh = Sheet(ui)
+        fun item(icon: Int, title: String, sub: String?, f: () -> Unit) = sh.item(icon, title, sub) { sh.dismiss(); f() }
+        sh.body.addView(ui.row(avatar(info, 48, 20f)).apply {
+            setPadding(0, ui.dp(4), 0, ui.dp(12))
+            addView(LinearLayout(act).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(line(info.name, 19f, pal.fg, bold = true))
+                addView(line(email.ifEmpty { "No Google account" }, 13f, pal.dim))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        })
+        item(R.drawable.ic_forward, "Switch to this profile", null) { Profile.open(act, info.slot) }
+        item(R.drawable.ic_sync, if (email.isEmpty()) "Link Google account" else "Switch Google account", "Opens ${info.name} and its Google sign-in") {
+            Profile.linkAccount(act, info.slot, switch = email.isNotEmpty())
         }
-        pm.show()
+        item(R.drawable.ic_edit, "Name and color", null) { edit(info) }
+        if (info.slot != 0) item(R.drawable.ic_delete, "Delete profile", "Asks first") { confirmDelete(info) }
+        sh.show()
     }
 
     /** The linked Google account of the current profile. */
