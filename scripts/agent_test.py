@@ -311,7 +311,7 @@ def main() -> int:
     tool("list_tabs")
     p.stdin.close()
     p.wait(10)
-    client(a.exe, base, check, f1, f2, f3, attached=app is not None)
+    client(a.exe, base, check, f1, f2, f3, attached=True)
     if app:
         check(subprocess.run([a.exe, "--automation"], timeout=20).returncode == 0, "second --automation start finds the running one")
         check(subprocess.run([a.exe, "--quit"], timeout=30).returncode == 0, "--quit")
