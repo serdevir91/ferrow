@@ -1073,7 +1073,7 @@ pub fn ask_default_browser() -> bool {
 
 /// CoreGraphics colour, only passed from one AppKit call to the next.
 #[repr(C)]
-struct CGColor {
+pub struct CGColor {
     _p: [u8; 0],
 }
 

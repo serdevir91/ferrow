@@ -44,6 +44,8 @@ mod import;
 #[cfg(not(feature = "mas"))]
 mod browsers;
 mod page_popup;
+#[cfg(target_os = "macos")]
+mod panel_close_mac;
 mod pw_js;
 mod pw_ui;
 #[cfg(windows)]

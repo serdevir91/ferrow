@@ -95,6 +95,8 @@ pub struct Input {
     pub sidebar: Option<Edge>,
     /// Open panel width in logical px; `None` = no panel open. Needs the sidebar or `dock`.
     pub panel: Option<f64>,
+    /// How much of the panel's width it has now, 0 to 1. Below 1 only while it closes.
+    pub panel_shown: f64,
     /// Edge of a panel shown without the sidebar strip (the downloads panel while the sidebar is
     /// off). Ignored while the sidebar is on (the panel sits next to the strip then).
     pub dock: Option<Edge>,
@@ -173,6 +175,7 @@ pub fn compute(i: &Input) -> Layout {
             if pw < px(120.0, s) {
                 None // window too narrow for a usable panel
             } else {
+                let pw = ((f64::from(pw) * i.panel_shown.clamp(0.0, 1.0)).round() as i32).max(1);
                 Some(match edge {
                     Edge::Left => {
                         let r = Px::new(lx, y0, pw, body_h);
@@ -221,7 +224,7 @@ mod tests {
     use super::*;
 
     fn input(w: u32, h: u32, scale: f64, tabs: TabSide, sidebar: Option<Edge>, panel: Option<f64>) -> Input {
-        Input { width: w, height: h, scale, tabs, sidebar, panel, dock: None, tab_width: VTABS }
+        Input { width: w, height: h, scale, tabs, sidebar, panel, panel_shown: 1.0, dock: None, tab_width: VTABS }
     }
 
     /// The rects are pairwise disjoint, lie inside the window and cover it exactly.

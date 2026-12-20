@@ -13,8 +13,10 @@
 //!   colour (`shell::panel_paint`), never the engine's white.
 //! - A page starts in its "out" state (`look::panel_page`, `.fpanel` in `motion.css`). The slot
 //!   takes its space from the page once, when the panel is loaded and filled, then the content
-//!   slides in by CSS; closing runs the other way round (`PANEL_JS`). The web page beside it is
-//!   laid out once per open and once per close, not per frame.
+//!   slides in by CSS (`PANEL_JS`). Closing is one movement of the edge between page and panel
+//!   (`close_frame`): the page grows frame by frame while the panel's content, kept at its full
+//!   width, leaves with the edge. Giving the space back in one step looked like a jump.
+//!   On macOS the page is laid out once, covered by its own picture (`panel_close_mac.rs`).
 //! - `ready`, `out` and timer answers carry the page URL or a generation, so a late answer of an
 //!   earlier open or close does nothing.
 //!
@@ -23,21 +25,34 @@
 
 #[cfg(windows)]
 use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wry::http::Request;
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder};
 
 use crate::layout::{self, Edge, Layout, Px};
 use crate::shell::to_rect;
+#[cfg(target_os = "macos")]
+use crate::panel_close_mac as mac;
 use crate::{App, DOWNLOADS, Ev, Msg, look, profiles};
 
 /// Show a panel that has not reported ready after this long (slow site, broken page).
 const READY_TIMEOUT: Duration = Duration::from_millis(1200);
 /// Finish a close whose page did not answer (its slide takes 180 ms).
 const OUT_TIMEOUT: Duration = Duration::from_millis(400);
+/// How long the page takes to grow into the space of a closing panel.
+const CLOSE_TIME: Duration = Duration::from_millis(240);
+/// Time between two steps of it. A step is only sent when the one before it was handled.
+const CLOSE_STEP: Duration = Duration::from_millis(if cfg!(windows) { 14 } else { 8 });
+/// macOS: longest waits for the page's picture and for its first paint at the new size.
+#[cfg(target_os = "macos")]
+const PICTURE_TIMEOUT: Duration = Duration::from_millis(150);
+#[cfg(target_os = "macos")]
+const PAINT_TIMEOUT: Duration = Duration::from_millis(220);
+static STEP_WAITS: AtomicBool = AtomicBool::new(false);
 
 /// Panels that do not need the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +91,9 @@ enum Phase {
     /// The page loads hidden.
     Loading,
     Open,
-    /// The content slides out; the space is still reserved.
+    /// Another panel was opened: the content slides out, the space stays reserved.
+    Swapping,
+    /// The page grows into the panel's space (`Slot::closing`).
     Closing,
 }
 
@@ -94,25 +111,59 @@ pub struct Slot {
     edge: Option<Edge>,
     /// Ferrow page the warm webview has loaded and that reported ready.
     warm_url: String,
+    /// Start of the close that runs now, and the share of the panel's width that is left.
+    closing: Option<(Instant, f64)>,
+    /// macOS: the picture of the page that a close needs, then the cover made of it.
+    #[cfg(target_os = "macos")]
+    picture: Option<mac::Picture>,
+    #[cfg(target_os = "macos")]
+    cover: Option<mac::Cover>,
     /// Give the keyboard back to the page when the close is done (closed from inside the panel).
     refocus: bool,
 }
 
-#[derive(Debug)]
+impl Slot {
+    /// Forgets a close that runs; the cover goes away at once.
+    fn end_close(&mut self) {
+        self.closing = None;
+        #[cfg(target_os = "macos")]
+        {
+            self.picture = None;
+            self.cover = None;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 pub enum SlotEv {
     /// Timer of a generation.
     Timeout(u32),
     /// A web panel finished loading.
     WebLoaded(u32),
+    /// Next step of a close.
+    Step(u32),
+    /// macOS: the page's picture was taken.
+    Picture(u32),
+    /// macOS: the page below the cover has painted its new size.
+    Painted(u32),
 }
 
 /// Runs in Ferrow's panel pages: reports ready and plays the slide (`.fpanel` in motion.css).
 const PANEL_JS: &str = r#"(function(){if(window.top!==window)return;
 const post=o=>window.ipc.postMessage(JSON.stringify(o)),root=()=>document.documentElement,calm=matchMedia('(prefers-reduced-motion:reduce)');let n=0;
+const free=()=>{root().classList.remove('closing');document.body.style.width='';};
 window.__fp={
-in(edge){n++;const c=root().classList;if(c.contains('left')!==(edge==='left')){c.add('cut');c.toggle('left');void document.body.offsetWidth;c.remove('cut');}void document.body.offsetWidth;c.remove('out');c.add('in');dispatchEvent(new Event('ferrow-panel-open'));},
-out(g){const m=++n,c=root().classList;c.remove('in');c.add('out');const done=()=>{if(m===n)post({t:'panelOut',id:g})};calm.matches?done():setTimeout(done,185);}};
+in(edge){n++;const c=root().classList;free();if(c.contains('left')!==(edge==='left')){c.add('cut');c.toggle('left');void document.body.offsetWidth;c.remove('cut');}void document.body.offsetWidth;c.remove('out');c.add('in');dispatchEvent(new Event('ferrow-panel-open'));},
+out(g){const m=++n,c=root().classList;c.remove('in');c.add('out');const done=()=>{if(m===n)post({t:'panelOut',id:g})};calm.matches?done():setTimeout(done,185);},
+close(g){n++;if(calm.matches)return post({t:'panelOut',id:g});document.body.style.width=innerWidth+'px';root().classList.add('closing');},
+hide(){n++;const c=root().classList;c.add('cut');free();c.remove('in');c.add('out');void document.body.offsetWidth;c.remove('cut');}};
 addEventListener('DOMContentLoaded',()=>post({t:'panelLoaded'}));})();"#;
+
+/// Share of the panel's width left after `t` (0 to 1) of the close: slow start, soft stop.
+fn width_left(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 { 1.0 - 4.0 * t * t * t } else { (2.0 - 2.0 * t).powi(3) / 2.0 }
+}
 
 fn internal(url: &str) -> bool {
     url.starts_with("ferrow://")
@@ -147,7 +198,7 @@ impl App {
         self.look.web_panels.iter().find(|p| p.id == id).map(|p| p.url.clone())
     }
 
-    fn layout_with(&self, panel: Option<Edge>) -> Layout {
+    fn layout_with(&self, panel: Option<Edge>, shown: f64) -> Layout {
         let s = self.window.inner_size();
         let l = &self.look;
         layout::compute(&layout::Input {
@@ -157,6 +208,7 @@ impl App {
             tabs: l.tabs,
             sidebar: l.sidebar,
             panel: panel.map(|_| l.panel_width),
+            panel_shown: shown,
             dock: panel.filter(|_| l.sidebar.is_none()),
             tab_width: l.tab_width,
         })
@@ -164,12 +216,13 @@ impl App {
 
     /// All webview rects now. The panel has a rect while its space is reserved.
     pub fn layout(&self) -> Layout {
-        self.layout_with(self.views.slot.edge.filter(|_| self.views.slot.reserved))
+        let s = &self.views.slot;
+        self.layout_with(s.edge.filter(|_| s.reserved), s.closing.map_or(1.0, |c| c.1))
     }
 
     /// Where the panel goes when it opens; `None` = the window is too narrow for one.
     fn panel_rect(&self, edge: Edge) -> Option<Px> {
-        self.layout_with(Some(edge)).panel
+        self.layout_with(Some(edge), 1.0).panel
     }
 
     /// The open [`Kind`] panel (the toolbar marks its button).
@@ -243,6 +296,7 @@ impl App {
             let s = &mut self.views.slot;
             s.edge = Some(edge);
             s.reserved = false;
+            s.end_close();
             s.warm_url.clear();
             s.phase = Phase::Closed;
         }
@@ -250,16 +304,20 @@ impl App {
         match want {
             Some(url) if url == self.views.slot.url => match phase {
                 Phase::Loading | Phase::Open => {}
-                Phase::Closing => self.reveal(), // opened again while it slid out
+                Phase::Swapping | Phase::Closing => self.reveal(), // opened again while it left
                 Phase::Closed => self.load_panel(url, edge),
             },
             Some(url) => match phase {
                 Phase::Open => self.slide_out(),
-                Phase::Closing => {} // `panel_out` loads the wanted one
+                Phase::Swapping => {} // `panel_out` loads the wanted one
+                Phase::Closing => {
+                    self.hide_panel();
+                    self.load_panel(url, edge);
+                }
                 Phase::Loading | Phase::Closed => self.load_panel(url, edge),
             },
             None => match phase {
-                Phase::Open => self.slide_out(),
+                Phase::Open | Phase::Swapping => self.start_close(),
                 Phase::Loading => self.hide_panel(),
                 Phase::Closing | Phase::Closed => {}
             },
@@ -338,6 +396,7 @@ impl App {
         let web = !internal(&self.views.slot.url);
         let s = &mut self.views.slot;
         s.phase = Phase::Open;
+        s.end_close();
         s.reserved = true;
         s.refocus = false;
         s.generation = s.generation.wrapping_add(1);
@@ -380,7 +439,7 @@ impl App {
     fn slide_out(&mut self) {
         let s = &mut self.views.slot;
         s.generation = s.generation.wrapping_add(1);
-        s.phase = Phase::Closing;
+        s.phase = Phase::Swapping;
         let generation = s.generation;
         if self.views.web_panel.is_some() {
             return self.panel_out(generation); // a site's page is not animated
@@ -391,9 +450,107 @@ impl App {
         self.slot_timer(OUT_TIMEOUT);
     }
 
+    /// Starts to give the panel's space back to the page.
+    fn start_close(&mut self) {
+        let s = &mut self.views.slot;
+        s.generation = s.generation.wrapping_add(1);
+        s.phase = Phase::Closing;
+        let generation = s.generation;
+        #[cfg(target_os = "macos")]
+        {
+            if mac::reduced_motion() {
+                return self.hide_panel();
+            }
+            // A vertical tab list between page and panel moves too, which a picture of the page cannot show.
+            let l = self.layout();
+            let beside = !l.tabs_own || l.panel.is_some_and(|p| p.x + p.w as i32 == l.page.x || l.page.x + l.page.w as i32 == p.x);
+            if let Some(v) = self.active_view().filter(|_| beside) {
+                let p = self.proxy.clone();
+                let pic = mac::picture(v, move || {
+                    let _ = p.send_event(Ev::Slot(SlotEv::Picture(generation)));
+                });
+                self.views.slot.picture = Some(pic);
+                return self.send_after(PICTURE_TIMEOUT, SlotEv::Picture(generation));
+            }
+        }
+        self.move_edge(generation);
+    }
+
+    /// The close that resizes the page step by step (`close_frame`).
+    fn move_edge(&mut self, generation: u32) {
+        self.views.slot.closing = Some((Instant::now(), 1.0));
+        if let Some(v) = &self.views.web_panel {
+            let _ = v.evaluate_script("document.documentElement.style.cssText+=';overflow:hidden!important;width:'+innerWidth+'px!important'");
+        } else if let Some(v) = &self.views.panel {
+            let _ = v.evaluate_script(&format!("window.__fp&&__fp.close({generation})"));
+        }
+        let p = self.proxy.clone();
+        STEP_WAITS.store(false, Ordering::Relaxed);
+        std::thread::spawn(move || {
+            let t0 = Instant::now();
+            while t0.elapsed() < CLOSE_TIME + Duration::from_millis(40) {
+                std::thread::sleep(CLOSE_STEP);
+                if !STEP_WAITS.swap(true, Ordering::Relaxed) && p.send_event(Ev::Slot(SlotEv::Step(generation))).is_err() {
+                    return;
+                }
+            }
+            let _ = p.send_event(Ev::Slot(SlotEv::Timeout(generation)));
+        });
+    }
+
+    /// The picture is there: covers the page with it and gives the page its full width below.
+    #[cfg(target_os = "macos")]
+    fn cover_page(&mut self, generation: u32) {
+        let Some(pic) = self.views.slot.picture.take() else { return };
+        let pic = pic.borrow_mut().take();
+        let panel = self.views.web_panel.as_ref().or(self.views.panel.as_ref());
+        let cover = match (&pic, self.active_view(), panel) {
+            (Some(i), Some(page), Some(panel)) => mac::Cover::new(page, panel, self.views.strip.as_ref(), i),
+            _ => None,
+        };
+        if cover.is_none() {
+            return self.move_edge(generation);
+        }
+        self.views.slot.cover = cover;
+        self.views.slot.reserved = false;
+        let l = self.layout();
+        self.place_all(&l);
+        if let Some(v) = self.active_view() {
+            let p = self.proxy.clone();
+            mac::painted(v, move || {
+                let _ = p.send_event(Ev::Slot(SlotEv::Painted(generation)));
+            });
+        }
+        self.send_after(PAINT_TIMEOUT, SlotEv::Painted(generation));
+    }
+
+    /// The page is ready: the panel leaves.
+    #[cfg(target_os = "macos")]
+    fn uncover_page(&mut self) {
+        let s = &mut self.views.slot;
+        let Some(c) = &s.cover else { return };
+        c.leave(s.edge == Some(Edge::Left), CLOSE_TIME.as_secs_f64());
+        // A new generation: the second `Painted` does nothing.
+        s.generation = s.generation.wrapping_add(1);
+        let generation = s.generation;
+        self.send_after(CLOSE_TIME + Duration::from_millis(10), SlotEv::Timeout(generation));
+    }
+
+    /// One step of a close, placed by the time that has passed.
+    fn close_frame(&mut self) {
+        let Some((t0, _)) = self.views.slot.closing else { return };
+        let left = width_left(t0.elapsed().as_secs_f64() / CLOSE_TIME.as_secs_f64());
+        if left <= 0.0 {
+            return self.hide_panel();
+        }
+        self.views.slot.closing = Some((t0, left));
+        let l = self.layout();
+        self.place_all(&l);
+    }
+
     /// The content is out: loads the panel that was opened meanwhile, or gives the space back.
     fn panel_out(&mut self, generation: u32) {
-        if self.views.slot.phase != Phase::Closing || self.views.slot.generation != generation {
+        if !matches!(self.views.slot.phase, Phase::Swapping | Phase::Closing) || self.views.slot.generation != generation {
             return;
         }
         self.views.web_panel = None;
@@ -410,6 +567,7 @@ impl App {
         s.generation = s.generation.wrapping_add(1);
         s.url.clear();
         s.reserved = false;
+        s.closing = None;
         if !Kind::ALL.iter().any(|k| k.url() == s.warm_url) {
             s.warm_url.clear(); // bookmarks, history and notes start fresh (search text, drafts)
         }
@@ -417,7 +575,7 @@ impl App {
         self.views.web_panel = None;
         if let Some(v) = &self.views.panel {
             let _ = v.set_visible(false);
-            let _ = v.evaluate_script("document.documentElement.classList.remove('in');document.documentElement.classList.add('out')");
+            let _ = v.evaluate_script("window.__fp&&__fp.hide()");
             #[cfg(windows)]
             {
                 use wry::WebViewExtWindows;
@@ -426,6 +584,11 @@ impl App {
         }
         let l = self.layout();
         self.place_all(&l);
+        self.views.slot.end_close();
+        // Full width again while hidden: the next open shows it without a new layout.
+        if let (Some(v), Some(r)) = (&self.views.panel, self.views.slot.edge.and_then(|e| self.panel_rect(e))) {
+            let _ = v.set_bounds(to_rect(r));
+        }
         if refocus {
             if let Some(v) = self.active_view() {
                 let _ = v.focus();
@@ -434,21 +597,37 @@ impl App {
     }
 
     fn slot_timer(&self, after: Duration) {
-        let (p, generation) = (self.proxy.clone(), self.views.slot.generation);
+        self.send_after(after, SlotEv::Timeout(self.views.slot.generation));
+    }
+
+    fn send_after(&self, after: Duration, ev: SlotEv) {
+        let p = self.proxy.clone();
         std::thread::spawn(move || {
             std::thread::sleep(after);
-            let _ = p.send_event(Ev::Slot(SlotEv::Timeout(generation)));
+            let _ = p.send_event(Ev::Slot(ev));
         });
     }
 
     pub fn on_slot_ev(&mut self, ev: SlotEv) {
-        let (SlotEv::Timeout(generation) | SlotEv::WebLoaded(generation)) = ev;
+        if let SlotEv::Step(_) = ev {
+            STEP_WAITS.store(false, Ordering::Relaxed);
+        }
+        let (SlotEv::Timeout(generation)
+        | SlotEv::WebLoaded(generation)
+        | SlotEv::Step(generation)
+        | SlotEv::Picture(generation)
+        | SlotEv::Painted(generation)) = ev;
         if generation != self.views.slot.generation {
             return;
         }
         match self.views.slot.phase {
+            Phase::Closing if matches!(ev, SlotEv::Step(_)) => self.close_frame(),
+            #[cfg(target_os = "macos")]
+            Phase::Closing if matches!(ev, SlotEv::Picture(_)) => self.cover_page(generation),
+            #[cfg(target_os = "macos")]
+            Phase::Closing if matches!(ev, SlotEv::Painted(_)) => self.uncover_page(),
             Phase::Loading => self.reveal(),
-            Phase::Closing => self.panel_out(generation),
+            Phase::Swapping | Phase::Closing => self.panel_out(generation),
             Phase::Open | Phase::Closed => {}
         }
     }
@@ -560,6 +739,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_close_runs_from_the_full_width_to_none() {
+        assert_eq!((width_left(0.0), width_left(0.5), width_left(1.0), width_left(7.0)), (1.0, 0.5, 0.0, 0.0));
+        assert!((0..100).all(|i| width_left(f64::from(i) / 100.0) > width_left(f64::from(i + 1) / 100.0)));
+    }
 
     #[test]
     fn kinds_have_their_own_keys_and_panel_urls() {
