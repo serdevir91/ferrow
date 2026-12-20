@@ -24,11 +24,14 @@ open class LibraryActivity : Activity() {
     private lateinit var ui: Ui
     private lateinit var store: Store
     private var showHistory = false
+    /** Third tab: open tabs of this profile's other synced devices. */
+    private var showDevices = false
     private var items: List<Store.Entry> = emptyList()
     private lateinit var search: EditText
     private lateinit var empty: TextView
     private lateinit var tabB: TextView
     private lateinit var tabH: TextView
+    private lateinit var tabD: TextView
     private lateinit var clear: View
     private val adapter = object : BaseAdapter() {
         override fun getCount() = items.size
@@ -51,12 +54,13 @@ open class LibraryActivity : Activity() {
         }
         tabB = tabLabel("Bookmarks").apply { setOnClickListener { select(false) } }
         tabH = tabLabel("History").apply { setOnClickListener { select(true) } }
+        tabD = tabLabel("Devices").apply { setOnClickListener { selectDevices() } }
         clear = ui.icon(R.drawable.ic_close, 46, 12, pal.dim, "Clear history") {
             ui.dialog().setTitle("Clear all history?").setPositiveButton("Clear") { _, _ ->
                 Store.io.execute { store.clearHistory(); runOnUiThread { load() } }
             }.setNegativeButton("Cancel", null).show()
         }
-        val top = ui.row(ui.icon(R.drawable.ic_back, desc = "Back") { finish() }, tabB, tabH).apply {
+        val top = ui.row(ui.icon(R.drawable.ic_back, desc = "Back") { finish() }, tabB, tabH, tabD).apply {
             setBackgroundColor(pal.bar)
             addView(View(this@LibraryActivity), LinearLayout.LayoutParams(0, 1, 1f))
             addView(clear)
@@ -77,8 +81,8 @@ open class LibraryActivity : Activity() {
         val lv = ListView(this).apply {
             adapter = this@LibraryActivity.adapter
             divider = null
-            setOnItemClickListener { _, _, i, _ -> done(items[i].url, false) }
-            setOnItemLongClickListener { _, v, i, _ -> menu(items[i], v); true }
+            setOnItemClickListener { _, _, i, _ -> if (items[i].url.isNotEmpty()) done(items[i].url, showDevices) }
+            setOnItemLongClickListener { _, v, i, _ -> if (!showDevices && items[i].url.isNotEmpty()) menu(items[i], v); true }
         }
         empty = ui.text("", 15f, pal.dim).apply { gravity = Gravity.CENTER; setPadding(0, ui.dp(40), 0, 0) }
         val root = LinearLayout(this).apply {
@@ -91,24 +95,69 @@ open class LibraryActivity : Activity() {
         }
         setContentView(root)
         ui.systemBars(root)
-        select(showHistory)
+        if (intent.getBooleanExtra("devices", false)) selectDevices() else select(showHistory)
     }
 
     private fun select(history: Boolean) {
         showHistory = history
+        showDevices = false
         tabB.setTextColor(if (history) ui.pal.dim else ui.pal.accent)
         tabH.setTextColor(if (history) ui.pal.accent else ui.pal.dim)
+        tabD.setTextColor(ui.pal.dim)
         clear.visibility = if (history) View.VISIBLE else View.GONE
         load()
     }
 
+    private fun selectDevices() {
+        showDevices = true
+        showHistory = false
+        tabB.setTextColor(ui.pal.dim)
+        tabH.setTextColor(ui.pal.dim)
+        tabD.setTextColor(ui.pal.accent)
+        clear.visibility = View.GONE
+        load()
+    }
+
+    /** Device headers (url "") followed by their tabs, filtered by the search text. */
+    private fun loadDevices(q: String) {
+        Store.io.execute {
+            val signedIn = Sync.signedIn
+            val tabs = if (signedIn) Sync.remoteTabs() else emptyMap()
+            val devs = Sync.devices()
+            val names = (0 until devs.length()).map { devs.getJSONObject(it) }.associateBy { it.optString("device") }
+            val order = tabs.keys.sortedByDescending { names[it]?.optLong("written") ?: 0L }
+            val out = ArrayList<Store.Entry>()
+            val needle = q.trim().lowercase()
+            for (d in order) {
+                val rows = tabs.getValue(d).filter { needle.isEmpty() || it.first.lowercase().contains(needle) || it.second.lowercase().contains(needle) }
+                if (rows.isEmpty()) continue
+                val n = names[d]
+                out.add(Store.Entry("", n?.optString("name")?.ifBlank { null } ?: "Device", n?.optLong("written") ?: 0L, false))
+                rows.forEach { (title, url) -> out.add(Store.Entry(url, title, 0L, false)) }
+            }
+            runOnUiThread {
+                if (!showDevices) return@runOnUiThread
+                items = out
+                empty.text = when {
+                    out.isNotEmpty() -> ""
+                    !signedIn -> "Tabs from your other devices show here.\nSign in under Settings > Sync on each device."
+                    needle.isNotEmpty() -> "No matching tabs"
+                    else -> "No open tabs on your other devices yet"
+                }
+                empty.visibility = if (out.isEmpty()) View.VISIBLE else View.GONE
+                adapter.notifyDataSetChanged()
+            }
+        }
+    }
+
     private fun load() {
         val q = search.text.toString()
+        if (showDevices) { loadDevices(q); return }
         val h = showHistory
         Store.io.execute {
             val r = if (h) store.history(q) else store.bookmarks(q)
             runOnUiThread {
-                if (h != showHistory) return@runOnUiThread
+                if (h != showHistory || showDevices) return@runOnUiThread
                 items = r
                 empty.text = if (r.isNotEmpty()) "" else if (h) "No history" else "No bookmarks yet.\nTap the star in the menu to add one."
                 empty.visibility = if (r.isEmpty()) View.VISIBLE else View.GONE
@@ -118,13 +167,19 @@ open class LibraryActivity : Activity() {
     }
 
     private fun row(e: Store.Entry): View {
+        if (showDevices && e.url.isEmpty()) return ui.text(e.title, 13f, ui.pal.accent, bold = true).apply {
+            val sub = if (e.time > 0) " · " + DateUtils.getRelativeTimeSpanString(e.time) else ""
+            text = e.title + sub
+            setPadding(ui.dp(20), ui.dp(16), ui.dp(20), ui.dp(4))
+        }
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(ui.text(e.title.ifBlank { e.url }, 15f).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
-            val sub = if (showHistory) "${Prefs.host(e.url)} · ${DateUtils.getRelativeTimeSpanString(e.time)}" else e.url
+            val sub = if (showHistory) "${Prefs.host(e.url)} · ${DateUtils.getRelativeTimeSpanString(e.time)}" else if (showDevices) Prefs.host(e.url) else e.url
             addView(ui.text(sub, 12.5f, ui.pal.dim).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
         }
-        return ui.row(ui.icon(if (e.bookmark) R.drawable.ic_star else R.drawable.ic_history, 44, 11, if (e.bookmark) ui.pal.accent else ui.pal.dim)).apply {
+        val ic = if (showDevices) R.drawable.ic_tabs else if (e.bookmark) R.drawable.ic_star else R.drawable.ic_history
+        return ui.row(ui.icon(ic, 44, 11, if (e.bookmark) ui.pal.accent else ui.pal.dim)).apply {
             setPadding(ui.dp(8), ui.dp(8), ui.dp(16), ui.dp(8))
             addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         }

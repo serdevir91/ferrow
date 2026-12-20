@@ -104,8 +104,9 @@ object Profile {
     fun wipe(ctx: Context, s: Int) {
         if (s == 0) return
         val app = ctx.applicationContext
-        for (db in listOf("ferrow.db", "passwords.db")) app.deleteDatabase(name(db, s))
-        for (sp in listOf("ferrow", "stats")) {
+        Sync.cancelJob(app, s)
+        for (db in listOf("ferrow.db", "passwords.db", "sync.db")) app.deleteDatabase(name(db, s))
+        for (sp in listOf("ferrow", "stats", "sync")) {
             if (Build.VERSION.SDK_INT >= 24) app.deleteSharedPreferences(name(sp, s))
             File(app.dataDir, "shared_prefs/${name(sp, s)}.xml").delete()
         }
@@ -125,6 +126,7 @@ class FerrowApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Profile.prepare()
+        Sync.init(this)
     }
 }
 
@@ -297,3 +299,7 @@ class PdfActivityP1 : PdfActivity()
 class PdfActivityP2 : PdfActivity()
 class PdfActivityP3 : PdfActivity()
 class PdfActivityP4 : PdfActivity()
+class SyncActivityP1 : SyncActivity()
+class SyncActivityP2 : SyncActivity()
+class SyncActivityP3 : SyncActivity()
+class SyncActivityP4 : SyncActivity()

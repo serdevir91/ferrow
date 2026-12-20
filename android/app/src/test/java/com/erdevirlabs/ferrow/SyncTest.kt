@@ -1,0 +1,267 @@
+package com.erdevirlabs.ferrow
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.AfterClass
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.BeforeClass
+import org.junit.Test
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** A device with in-memory stores, the same rules as `AndroidLocal`. */
+class MemDevice(val me: String, val name: String = me) : SyncLocal, SyncShadowStore {
+    class Login(val password: String, val created: Long, val changed: Long)
+    class Note(val text: String, val time: Long)
+
+    val bookmarks = LinkedHashMap<String, Pair<String, Long>>()
+    val history = LinkedHashMap<String, Triple<String, Int, Long>>()
+    val notes = LinkedHashMap<Long, Note>()
+    val logins = LinkedHashMap<Pair<String, String>, Login>()
+    val tabs = LinkedHashMap<Long, Pair<String, String>>()
+    var shadowRows: Map<String, SyncShadow> = emptyMap()
+    var kinds = SyncKinds.KNOWN
+    var passphrase: String? = null
+    var lastUpload: String? = null
+    var nextNote = 1L
+
+    override fun load() = shadowRows
+    override fun replace(rows: Collection<SyncShadow>) { shadowRows = rows.associateBy { it.key } }
+
+    override fun items(kinds: Set<String>, me: String, pwKey: ByteArray?): List<SyncItem> {
+        val out = ArrayList<SyncItem>()
+        if (SyncKinds.BOOKMARK in kinds) bookmarks.forEach { (u, v) -> out.add(SyncItem(SyncKinds.BOOKMARK, u, u, JSONObject().put("url", u).put("title", v.first).put("created", v.second), v.second, 0)) }
+        if (SyncKinds.HISTORY in kinds) history.forEach { (u, v) -> out.add(SyncItem(SyncKinds.HISTORY, u, u, JSONObject().put("url", u).put("title", v.first).put("visits", v.second).put("last", v.third), v.third, v.third)) }
+        if (SyncKinds.NOTE in kinds) {
+            val ids = shadowRows.values.filter { it.kind == SyncKinds.NOTE && it.lid.isNotEmpty() }.associate { it.lid to it.id }
+            notes.forEach { (id, n) -> out.add(SyncItem(SyncKinds.NOTE, ids[id.toString()] ?: "$me-$id", id.toString(), JSONObject().put("text", n.text).put("url", "").put("title", "").put("time", n.time), n.time, n.time)) }
+        }
+        if (SyncKinds.PASSWORD in kinds && pwKey != null) logins.forEach { (k, l) ->
+            val f = JSONObject().put("origin", k.first).put("username", k.second).put("password", l.password).put("created", l.created).put("changed", l.changed)
+            out.add(SyncItem(SyncKinds.PASSWORD, SyncIds.passwordId(pwKey, k.first, k.second), "${k.first}\n${k.second}", f, l.changed, l.changed, SyncIds.fp(pwKey, f)))
+        }
+        if (SyncKinds.TAB in kinds) tabs.forEach { (id, t) -> out.add(SyncItem(SyncKinds.TAB, "$me:$id", id.toString(), JSONObject().put("url", t.first).put("title", t.second), 0, 0)) }
+        return out
+    }
+
+    override fun apply(records: List<SyncRecord>, pwKey: ByteArray?): Map<String, String> {
+        val lids = HashMap<String, String>()
+        val noteIds = shadowRows.values.filter { it.kind == SyncKinds.NOTE && it.lid.isNotEmpty() }.associate { it.id to it.lid }
+        for (r in records) {
+            val d = r.data as? JSONObject
+            when (r.kind) {
+                SyncKinds.BOOKMARK -> if (r.deleted) bookmarks.remove(r.id) else bookmarks[r.id] = d!!.optString("title") to d.optLong("created", r.updated)
+                SyncKinds.HISTORY -> if (r.deleted) history.remove(r.id) else history[r.id] = Triple(d!!.optString("title"), d.optInt("visits", 1), d.optLong("last"))
+                SyncKinds.NOTE -> {
+                    val lid = noteIds[r.id]?.toLong() ?: r.id.removePrefix("$me-").takeIf { r.id.startsWith("$me-") }?.toLong()
+                    if (r.deleted) { lid?.let { notes.remove(it) } } else {
+                        val id = lid ?: (1000 + nextNote++)
+                        notes[id] = Note(d!!.optString("text"), d.optLong("time"))
+                        lids[r.key] = id.toString()
+                    }
+                }
+                SyncKinds.PASSWORD -> {
+                    val byId = logins.keys.associateBy { SyncIds.passwordId(pwKey!!, it.first, it.second) }
+                    if (r.deleted) byId[r.id]?.let { logins.remove(it) }
+                    else logins[d!!.getString("origin") to d.getString("username")] = Login(d.getString("password"), d.getLong("created"), d.getLong("changed"))
+                }
+            }
+        }
+        return lids
+    }
+
+    fun sync(drive: SyncDrive, now: Long): SyncResult {
+        val r = SyncRun(drive, this, this, null, SyncConfig(me, name, kinds, passphrase)).run(now, lastUpload)
+        lastUpload = r.uploadHash
+        return r
+    }
+
+    /** Other devices' tabs from the shadow: device -> urls. */
+    fun remoteTabs(): Map<String, List<String>> = shadowRows.values.filter { it.kind == SyncKinds.TAB && !SyncEngine.isMyTab(it.id, me) }
+        .groupBy({ it.id.substringBefore(':') }, { JSONObject(it.data).getString("url") })
+}
+
+class SyncEngineTest {
+    private val now = 1_800_000_000_000L
+
+    @Test fun firstSyncUsesRowTimesAndUnchangedRowsKeepShadowData() {
+        val item = SyncItem(SyncKinds.BOOKMARK, "https://a.test/", "https://a.test/", JSONObject().put("url", "https://a.test/").put("title", "A").put("created", 100L), 100, 0)
+        val first = SyncEngine.localRecords(listOf(item), emptyMap(), SyncKinds.KNOWN, "me", now)
+        assertEquals(1, first.size)
+        assertEquals(100L, first[0].updated)
+        // Shadow data with a key Android does not know: kept as is when the row did not change.
+        val shadow = SyncShadow(SyncKinds.BOOKMARK, "https://a.test/", 500, false, """{"url":"https://a.test/","title":"A","created":100,"folder":"Work"}""", "https://a.test/", "")
+        val same = SyncEngine.localRecords(listOf(item), mapOf(shadow.key to shadow), SyncKinds.KNOWN, "me", now)
+        assertEquals(500L, same[0].updated)
+        assertEquals("Work", (same[0].data as JSONObject).getString("folder"))
+        // A rename: new updated, unknown key still there.
+        val renamed = SyncItem(SyncKinds.BOOKMARK, "https://a.test/", "https://a.test/", JSONObject().put("url", "https://a.test/").put("title", "B").put("created", 100L), 100, 0)
+        val r = SyncEngine.localRecords(listOf(renamed), mapOf(shadow.key to shadow), SyncKinds.KNOWN, "me", now).single()
+        assertEquals(now, r.updated)
+        assertEquals("B", (r.data as JSONObject).getString("title"))
+        assertEquals("Work", (r.data as JSONObject).getString("folder"))
+    }
+
+    @Test fun missingRowsBecomeTombstonesOnlyForEnabledKinds() {
+        val b = SyncShadow(SyncKinds.BOOKMARK, "u", 10, false, """{"url":"u"}""", "u", "")
+        val h = SyncShadow(SyncKinds.HISTORY, "h", 10, false, """{"url":"h"}""", "h", "")
+        val other = SyncShadow(SyncKinds.TAB, "dev2:1", 10, false, """{"url":"https://x"}""", "", "")
+        val unknown = SyncShadow("setting", "theme", 10, false, "\"dark\"", "", "")
+        val rows = listOf(b, h, other, unknown).associateBy { it.key }
+        val out = SyncEngine.localRecords(emptyList(), rows, setOf(SyncKinds.BOOKMARK, SyncKinds.TAB), "me", now).associateBy { it.key }
+        assertTrue(out.getValue(b.key).deleted)
+        assertEquals(now, out.getValue(b.key).updated)
+        assertNull(out[h.key]) // history sync off: nothing about it is sent
+        assertFalse(out.getValue(other.key).deleted) // another device's cached tab goes back to the merge unchanged
+        assertEquals("dark", out.getValue(unknown.key).data)
+    }
+
+    @Test fun passwordIdsAreKeyedAndStable() {
+        val k1 = SyncIds.key("correct horse battery")
+        val k2 = SyncIds.key("another passphrase")
+        val a = SyncIds.passwordId(k1, "https://bank.test", "me")
+        assertEquals(a, SyncIds.passwordId(SyncIds.key("correct horse battery"), "https://bank.test", "me"))
+        assertTrue(a != SyncIds.passwordId(k2, "https://bank.test", "me"))
+        assertEquals(32, a.length)
+        assertFalse(a.contains("bank"))
+    }
+
+    @Test fun deviceFileNames() {
+        assertEquals("ferrow-d1.sync", SyncDrive.fileName("d1"))
+        assertEquals("d1", SyncDrive.deviceOf("ferrow-d1.sync"))
+        assertNull(SyncDrive.deviceOf("ferrow-.sync"))
+        assertNull(SyncDrive.deviceOf("notes.txt"))
+        assertEquals("a\\'b\\\\c", SyncDrive.quote("a'b\\c"))
+        assertEquals("a%20b%2Fc~", SyncDrive.enc("a b/c~"))
+    }
+}
+
+/** Full cycles: two devices through the fake Drive (core/tests/drive_server.py) and the Rust merge. */
+class SyncCycleTest {
+    companion object {
+        private var server: Process? = null
+        private var base = ""
+        private var native = false
+        private lateinit var tmp: File
+
+        @BeforeClass @JvmStatic fun start() {
+            native = try { Native.syncDecode(ByteArray(0), null); true } catch (e: Throwable) { false }
+            val root = File(System.getProperty("ferrow.root") ?: "../..")
+            val script = File(root, "core/tests/drive_server.py")
+            if (!script.isFile) return
+            tmp = kotlin.io.path.createTempDirectory("ferrow-sync").toFile()
+            val port = File(tmp, "port")
+            server = ProcessBuilder("python3", script.path, port.path, File(tmp, "log").path).redirectErrorStream(true).start()
+            repeat(100) { if (port.isFile) return@repeat; Thread.sleep(50) }
+            base = "http://127.0.0.1:" + port.readText().trim()
+        }
+
+        @AfterClass @JvmStatic fun stop() { server?.destroy() }
+    }
+
+    private fun drive() = SyncDrive(TestTokens("$base/token"), "$base/drive/v3", "$base/upload/drive/v3")
+    private fun need() = assumeTrue("needs libferrow host build + python3", native && base.isNotEmpty())
+
+    @Test fun bookmarksHistoryNotesTabsPasswordsTravel() {
+        need()
+        val d = drive()
+        val folder = d.findFolder()
+        if (folder != null) d.delete(folder)
+        val a = MemDevice("aaaa", "Phone A")
+        val b = MemDevice("bbbb", "Phone B")
+        var t = 1_800_000_000_000L
+
+        // A bookmark, a visit, a note and two tabs on A.
+        a.bookmarks["https://a.test/"] = "A site" to t - 1000
+        a.history["https://h.test/"] = Triple("H", 3, t - 500)
+        a.notes[42] = MemDevice.Note("remember the milk", t - 200)
+        a.tabs[7] = "https://tab.test/1" to "Tab one"
+        a.tabs[8] = "https://tab.test/2" to "Tab two"
+        a.sync(d, t)
+        val rb = b.sync(d, ++t)
+        assertEquals("A site", b.bookmarks["https://a.test/"]?.first)
+        assertEquals(3, b.history["https://h.test/"]?.second)
+        assertEquals("remember the milk", b.notes.values.single().text)
+        assertEquals(listOf("https://tab.test/1", "https://tab.test/2"), b.remoteTabs()["aaaa"]?.sorted())
+        assertEquals("Phone A", rb.devices.getJSONObject(0).getString("name"))
+
+        // A second sync on both sides changes nothing and uploads nothing.
+        val again = a.sync(d, ++t)
+        assertEquals(0, again.applied)
+        val againB = b.sync(d, ++t)
+        assertEquals(0, againB.applied)
+        assertFalse(againB.uploaded)
+
+        // Delete on B, edit the note on B; A follows. A closes a tab; B drops it.
+        b.bookmarks.remove("https://a.test/")
+        val noteId = b.notes.keys.single()
+        b.notes[noteId] = MemDevice.Note("remember the oat milk", t)
+        b.sync(d, ++t)
+        a.tabs.remove(8)
+        a.sync(d, ++t)
+        assertNull(a.bookmarks["https://a.test/"])
+        assertEquals("remember the oat milk", a.notes[42]?.text)
+        assertEquals(1, a.notes.size)
+        b.sync(d, ++t)
+        assertEquals(listOf("https://tab.test/1"), b.remoteTabs()["aaaa"])
+
+        // Passwords: A with a passphrase; B without gets none; B with the same one gets it; C with another one is told.
+        a.passphrase = "correct horse battery"
+        a.logins["https://bank.test" to "me"] = MemDevice.Login("hunter2-SECRET", t, t)
+        a.sync(d, ++t)
+        b.sync(d, ++t)
+        assertTrue(b.logins.isEmpty())
+        b.passphrase = "correct horse battery"
+        b.sync(d, ++t)
+        assertEquals("hunter2-SECRET", b.logins["https://bank.test" to "me"]?.password)
+        val log = File(tmp, "log").readText()
+        assertFalse("password never travels in clear", log.contains("hunter2"))
+        val c = MemDevice("cccc").apply { passphrase = "wrong passphrase!" }
+        val rc = c.sync(d, ++t)
+        assertEquals("wrong_passphrase", rc.errors["aaaa"])
+        assertTrue(c.logins.isEmpty())
+        assertNull(c.bookmarks["https://a.test/"])
+
+        // Password delete on B reaches A; second syncs stay quiet.
+        b.logins.clear()
+        b.sync(d, ++t)
+        a.sync(d, ++t)
+        assertTrue(a.logins.isEmpty())
+        assertEquals(0, a.sync(d, ++t).applied)
+        assertEquals(0, b.sync(d, ++t).applied)
+    }
+
+    @Test fun unknownFieldsFromAnotherPlatformSurviveAnEdit() {
+        need()
+        val d = drive()
+        d.findFolder()?.let { d.delete(it) }
+        val folder = d.findOrCreateFolder()
+        val desk = JSONObject().put("device", "desk1").put("name", "Desktop").put("platform", "windows").put("written", 1_800_000_000_000L)
+            .put("records", JSONArray().put(JSONObject().put("kind", "bookmark").put("id", "https://w.test/").put("updated", 1_700_000_000_000L).put("deleted", false)
+                .put("data", JSONObject().put("url", "https://w.test/").put("title", "W").put("folder", "Work"))))
+        d.create(folder, SyncDrive.fileName("desk1"), Native.syncEncode(desk.toString(), null)!!)
+        val a = MemDevice("aaaa")
+        a.sync(d, 1_800_000_000_001L)
+        assertEquals("W", a.bookmarks["https://w.test/"]?.first)
+        a.bookmarks["https://w.test/"] = "W renamed" to a.bookmarks["https://w.test/"]!!.second
+        a.sync(d, 1_800_000_000_002L)
+        val mine = d.list(folder).first { it.name == SyncDrive.fileName("aaaa") }
+        val snap = JSONObject(Native.syncDecode(d.download(mine.id), null))
+        val rec = (0 until snap.getJSONArray("records").length()).map { snap.getJSONArray("records").getJSONObject(it) }.first { it.getString("id") == "https://w.test/" }
+        assertEquals("W renamed", rec.getJSONObject("data").getString("title"))
+        assertEquals("Work", rec.getJSONObject("data").getString("folder"))
+    }
+
+    @Test fun expiredTokenIsRefreshedOnce() {
+        need()
+        val d = drive()
+        d.findOrCreateFolder()
+        (URL("$base/_expire").openConnection() as HttpURLConnection).run { requestMethod = "POST"; responseCode; disconnect() }
+        d.findOrCreateFolder() // 401 -> new token -> OK
+    }
+}

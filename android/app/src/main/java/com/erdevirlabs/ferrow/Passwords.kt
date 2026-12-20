@@ -66,10 +66,10 @@ class Passwords private constructor(ctx: Context, name: String) : SQLiteOpenHelp
     fun save(origin: String, username: String, password: String): Long {
         val o = origin(origin) ?: return -1
         if (password.isEmpty()) return -1
-        return put(writableDatabase, o, username, password).first
+        return put(writableDatabase, o, username, password).first.also { Sync.touch() }
     }
 
-    fun delete(id: Long) { writableDatabase.delete("logins", "id=?", arrayOf(id.toString())) }
+    fun delete(id: Long) { writableDatabase.delete("logins", "id=?", arrayOf(id.toString())); Sync.touch() }
 
     fun markUsed(id: Long) {
         writableDatabase.update("logins", ContentValues().apply { put("used", System.currentTimeMillis()) }, "id=?", arrayOf(id.toString()))
@@ -80,7 +80,7 @@ class Passwords private constructor(ctx: Context, name: String) : SQLiteOpenHelp
         writableDatabase.update("logins", ContentValues().apply {
             put("username", username); put("secret", Crypto.encrypt(password)); put("changed", System.currentTimeMillis())
         }, "id=?", arrayOf(id.toString())) > 0
-    } catch (e: android.database.sqlite.SQLiteConstraintException) { false }
+    } catch (e: android.database.sqlite.SQLiteConstraintException) { false }.also { if (it) Sync.touch() }
 
     /** Imports (origin-or-url, username, password) triples; returns how many were added or changed. */
     fun importMany(list: List<Triple<String, String, String>>): Int {
@@ -97,6 +97,7 @@ class Passwords private constructor(ctx: Context, name: String) : SQLiteOpenHelp
         } finally {
             db.endTransaction()
         }
+        if (n > 0) Sync.touch()
         return n
     }
 
@@ -155,8 +156,37 @@ class Passwords private constructor(ctx: Context, name: String) : SQLiteOpenHelp
         } finally {
             db.endTransaction()
         }
+        if (n > 0) Sync.touch()
         return n
     }
+
+    /** A login for sync, decrypted (in memory only). */
+    class SyncLogin(val origin: String, val username: String, val password: String, val created: Long, val changed: Long)
+
+    /** All logins the key can open, for sync. */
+    fun forSync(): List<SyncLogin> {
+        val out = ArrayList<SyncLogin>()
+        readableDatabase.rawQuery("SELECT origin,username,secret,created,changed FROM logins", null).use { c ->
+            while (c.moveToNext()) {
+                val pw = try { Crypto.decrypt(c.getBlob(2)) } catch (e: Exception) { continue }
+                out.add(SyncLogin(c.getString(0), c.getString(1) ?: "", pw, c.getLong(3), c.getLong(4)))
+            }
+        }
+        return out
+    }
+
+    /** Sync apply: the login ends up exactly as given (password, created, changed); no change signal. */
+    fun putSync(origin: String, username: String, password: String, created: Long, changed: Long) {
+        val db = writableDatabase
+        val v = ContentValues().apply { put("secret", Crypto.encrypt(password)); put("created", created); put("changed", changed) }
+        if (db.update("logins", v, "origin=? AND username=?", arrayOf(origin, username)) == 0) {
+            v.put("origin", origin); v.put("username", username); v.put("used", 0L)
+            db.insertWithOnConflict("logins", null, v, SQLiteDatabase.CONFLICT_IGNORE)
+        }
+    }
+
+    /** Sync apply: deletes a login; no change signal. */
+    fun deleteLogin(origin: String, username: String) { writableDatabase.delete("logins", "origin=? AND username=?", arrayOf(origin, username)) }
 
     private fun query(sql: String, args: Array<String>): List<Login> {
         val out = ArrayList<Login>()
@@ -178,6 +208,10 @@ class Passwords private constructor(ctx: Context, name: String) : SQLiteOpenHelp
 
         /** Another profile's logins (copy between profiles); the caller closes it. Same Keystore key for all profiles. */
         fun open(ctx: Context, slot: Int): Passwords = Passwords(ctx.applicationContext, Profile.name("passwords.db", slot))
+
+        /** Encrypts a small secret (the sync passphrase) with the Keystore key of the password store. */
+        fun seal(s: String): ByteArray = Crypto.encrypt(s)
+        fun unseal(b: ByteArray): String = Crypto.decrypt(b)
 
         /** Single background thread for password database work. */
         val io = Executors.newSingleThreadExecutor { r -> Thread(r, "passwords").apply { isDaemon = true } }

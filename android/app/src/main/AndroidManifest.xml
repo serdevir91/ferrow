@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
+    <!-- Keeps the periodic sync job (JobInfo.setPersisted) across reboots. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <application
@@ -251,5 +253,21 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
         <activity android:name=".PdfActivityP4" android:exported="false" android:process=":p4"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
+        <!-- Sync (Sync.kt): settings screen and the periodic job, one copy per profile process (Profile.cls). -->
+        <activity android:name=".SyncActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <service android:name=".SyncJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <activity android:name=".SyncActivityP1" android:exported="false" android:process=":p1" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <service android:name=".SyncJobP1" android:exported="false" android:process=":p1" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <activity android:name=".SyncActivityP2" android:exported="false" android:process=":p2" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <service android:name=".SyncJobP2" android:exported="false" android:process=":p2" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <activity android:name=".SyncActivityP3" android:exported="false" android:process=":p3" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <service android:name=".SyncJobP3" android:exported="false" android:process=":p3" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <activity android:name=".SyncActivityP4" android:exported="false" android:process=":p4" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <service android:name=".SyncJobP4" android:exported="false" android:process=":p4" android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 </manifest>

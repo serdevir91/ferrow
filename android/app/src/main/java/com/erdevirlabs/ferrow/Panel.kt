@@ -218,10 +218,12 @@ object Notes {
         (0 until a.length()).map { a.getJSONObject(it) }.map { Note(it.getLong("id"), it.getString("text"), it.optString("url"), it.optString("title"), it.getLong("time")) }
     } catch (e: Exception) { emptyList() }
 
-    fun write(ctx: Context, list: List<Note>) {
+    /** [touch] = false for sync apply (no new change signal). */
+    fun write(ctx: Context, list: List<Note>, touch: Boolean = true) {
         val a = JSONArray()
         list.forEach { a.put(JSONObject().put("id", it.id).put("text", it.text).put("url", it.url).put("title", it.title).put("time", it.time)) }
         file(ctx).writeText(a.toString())
+        if (touch) Sync.touch()
     }
 
     fun add(ctx: Context, text: String, url: String, title: String) {

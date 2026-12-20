@@ -31,6 +31,7 @@ class Store private constructor(ctx: Context, name: String) : SQLiteOpenHelper(c
         } finally {
             db.endTransaction()
         }
+        Sync.touch()
     }
 
     fun history(query: String, limit: Int = 500): List<Entry> = list(
@@ -63,10 +64,12 @@ class Store private constructor(ctx: Context, name: String) : SQLiteOpenHelper(c
             put("url", url); put("title", title); put("created", System.currentTimeMillis())
         }, SQLiteDatabase.CONFLICT_REPLACE)
         else writableDatabase.delete("bookmarks", "url=?", arrayOf(url))
+        Sync.touch()
     }
 
     fun renameBookmark(url: String, title: String) {
         writableDatabase.update("bookmarks", ContentValues().apply { put("title", title) }, "url=?", arrayOf(url))
+        Sync.touch()
     }
 
     /** One history row for import and export: [last] in ms since 1970. */
@@ -96,6 +99,7 @@ class Store private constructor(ctx: Context, name: String) : SQLiteOpenHelper(c
         } finally {
             db.endTransaction()
         }
+        Sync.touch()
         return rows.size
     }
 
@@ -116,6 +120,7 @@ class Store private constructor(ctx: Context, name: String) : SQLiteOpenHelper(c
         } finally {
             db.endTransaction()
         }
+        if (added > 0) Sync.touch()
         return added
     }
 
@@ -129,8 +134,39 @@ class Store private constructor(ctx: Context, name: String) : SQLiteOpenHelper(c
         }
     }
 
-    fun deleteHistory(url: String) { writableDatabase.delete("history", "url=?", arrayOf(url)) }
-    fun clearHistory() { writableDatabase.delete("history", null, null) }
+    fun deleteHistory(url: String) { writableDatabase.delete("history", "url=?", arrayOf(url)); Sync.touch() }
+    fun clearHistory() { writableDatabase.delete("history", null, null); Sync.touch() }
+
+    /** History visited since [since], newest first, at most [limit] rows (sync). */
+    fun historyForSync(since: Long, limit: Int): List<Visit> {
+        val out = ArrayList<Visit>()
+        readableDatabase.rawQuery("SELECT url,title,visits,last FROM history WHERE last>=? ORDER BY last DESC LIMIT $limit", arrayOf(since.toString())).use { c ->
+            while (c.moveToNext()) out.add(Visit(c.getString(0), c.getString(1) ?: "", c.getInt(2), c.getLong(3)))
+        }
+        return out
+    }
+
+    /**
+     * Sync apply: rows end up exactly as given (title, created / visits, last), deletes by URL. One
+     * transaction, no change signal (the shadow already has these records).
+     */
+    fun applySync(putB: List<Entry>, delB: List<String>, putH: List<Visit>, delH: List<String>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (b in putB) db.insertWithOnConflict("bookmarks", null, ContentValues().apply {
+                put("url", b.url); put("title", b.title); put("created", b.time)
+            }, SQLiteDatabase.CONFLICT_REPLACE)
+            for (u in delB) db.delete("bookmarks", "url=?", arrayOf(u))
+            for (h in putH) db.insertWithOnConflict("history", null, ContentValues().apply {
+                put("url", h.url); put("title", h.title); put("visits", maxOf(1, h.visits)); put("last", h.last)
+            }, SQLiteDatabase.CONFLICT_REPLACE)
+            for (u in delH) db.delete("history", "url=?", arrayOf(u))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     companion object {
         @Volatile private var instance: Store? = null
