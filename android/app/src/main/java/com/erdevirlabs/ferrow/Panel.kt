@@ -207,18 +207,18 @@ class Panel(private val ui: Ui, private val host: PanelHost) {
     }
 }
 
-/** Notes in filesDir/notes.json (newest first). */
+/** Notes in notes.json of the profile's files folder (newest first). */
 object Notes {
     class Note(val id: Long, val text: String, val url: String, val title: String, val time: Long)
 
-    private fun file(ctx: Context) = File(ctx.filesDir, "notes.json")
+    private fun file(ctx: Context, slot: Int = Profile.slot) = File(Profile.files(ctx, slot), "notes.json")
 
-    fun list(ctx: Context): List<Note> = try {
-        val a = JSONArray(file(ctx).takeIf { it.isFile }?.readText() ?: "[]")
+    fun list(ctx: Context, slot: Int = Profile.slot): List<Note> = try {
+        val a = JSONArray(file(ctx, slot).takeIf { it.isFile }?.readText() ?: "[]")
         (0 until a.length()).map { a.getJSONObject(it) }.map { Note(it.getLong("id"), it.getString("text"), it.optString("url"), it.optString("title"), it.getLong("time")) }
     } catch (e: Exception) { emptyList() }
 
-    private fun write(ctx: Context, list: List<Note>) {
+    fun write(ctx: Context, list: List<Note>) {
         val a = JSONArray()
         list.forEach { a.put(JSONObject().put("id", it.id).put("text", it.text).put("url", it.url).put("title", it.title).put("time", it.time)) }
         file(ctx).writeText(a.toString())

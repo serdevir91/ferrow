@@ -576,7 +576,7 @@ object Backup {
         ed.commit()
     }
 
-    private fun notesFile(ctx: Context) = File(ctx.filesDir, "notes.json")
+    private fun notesFile(ctx: Context) = File(Profile.files(ctx), "notes.json")
 
     /** Merges notes by id (same file format as [Notes]). */
     private fun readNotes(ctx: Context, j: JsonReader): Int {
@@ -614,7 +614,7 @@ object Backup {
 
     /** Each extension: id + files (name -> base64). Replaces an installed extension with the same id. */
     private fun readExtensions(ctx: Context, j: JsonReader): Int {
-        val root = File(ctx.filesDir, "extensions").apply { mkdirs() }
+        val root = File(Profile.files(ctx), "extensions").apply { mkdirs() }
         var count = 0
         j.beginArray()
         while (j.hasNext()) {
@@ -757,7 +757,7 @@ object Backup {
             }
             j.endArray()
             j.name("extensions").beginArray()
-            File(ctx.filesDir, "extensions").listFiles()?.filter { it.isDirectory && File(it, "meta.json").isFile }?.forEach { d ->
+            File(Profile.files(ctx), "extensions").listFiles()?.filter { it.isDirectory && File(it, "meta.json").isFile }?.forEach { d ->
                 j.beginObject().name("id").value(d.name).name("files").beginObject()
                 d.listFiles()?.filter { it.isFile }?.forEach { f -> j.name(f.name).value(Base64.encodeToString(f.readBytes(), Base64.NO_WRAP)) }
                 j.endObject().endObject()

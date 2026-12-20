@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <application
+        android:name=".FerrowApp"
         android:label="Ferrow"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
@@ -116,5 +117,139 @@
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize" />
+        <!-- Profiles (Profile.kt): slot N = process ":pN" with its own WebView data directory; the browser window is its own task in recents.
+             Activities that read profile data have a copy per slot in that process. Generated list: keep the four slots identical. -->
+        <activity
+            android:name=".MainActivityP1"
+            android:exported="false"
+            android:process=":p1"
+            android:taskAffinity="${applicationId}.p1"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".SettingsActivityP1" android:exported="false" android:process=":p1"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".LibraryActivityP1" android:exported="false" android:process=":p1"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".ExtensionsActivityP1" android:exported="false" android:process=":p1"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".PasswordsActivityP1" android:exported="false" android:process=":p1"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".ImportExportActivityP1" android:exported="false" android:process=":p1"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity
+            android:name=".PlayerActivityP1"
+            android:exported="false"
+            android:process=":p1"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
+        <activity android:name=".PdfActivityP1" android:exported="false" android:process=":p1"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
+        <activity
+            android:name=".MainActivityP2"
+            android:exported="false"
+            android:process=":p2"
+            android:taskAffinity="${applicationId}.p2"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".SettingsActivityP2" android:exported="false" android:process=":p2"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".LibraryActivityP2" android:exported="false" android:process=":p2"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".ExtensionsActivityP2" android:exported="false" android:process=":p2"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".PasswordsActivityP2" android:exported="false" android:process=":p2"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".ImportExportActivityP2" android:exported="false" android:process=":p2"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity
+            android:name=".PlayerActivityP2"
+            android:exported="false"
+            android:process=":p2"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
+        <activity android:name=".PdfActivityP2" android:exported="false" android:process=":p2"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
+        <activity
+            android:name=".MainActivityP3"
+            android:exported="false"
+            android:process=":p3"
+            android:taskAffinity="${applicationId}.p3"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".SettingsActivityP3" android:exported="false" android:process=":p3"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".LibraryActivityP3" android:exported="false" android:process=":p3"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".ExtensionsActivityP3" android:exported="false" android:process=":p3"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".PasswordsActivityP3" android:exported="false" android:process=":p3"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".ImportExportActivityP3" android:exported="false" android:process=":p3"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity
+            android:name=".PlayerActivityP3"
+            android:exported="false"
+            android:process=":p3"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
+        <activity android:name=".PdfActivityP3" android:exported="false" android:process=":p3"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
+        <activity
+            android:name=".MainActivityP4"
+            android:exported="false"
+            android:process=":p4"
+            android:taskAffinity="${applicationId}.p4"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".SettingsActivityP4" android:exported="false" android:process=":p4"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".LibraryActivityP4" android:exported="false" android:process=":p4"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".ExtensionsActivityP4" android:exported="false" android:process=":p4"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".PasswordsActivityP4" android:exported="false" android:process=":p4"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity android:name=".ImportExportActivityP4" android:exported="false" android:process=":p4"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden" />
+        <activity
+            android:name=".PlayerActivityP4"
+            android:exported="false"
+            android:process=":p4"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
+        <activity android:name=".PdfActivityP4" android:exported="false" android:process=":p4"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
     </application>
 </manifest>

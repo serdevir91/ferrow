@@ -21,7 +21,7 @@ import javax.crypto.spec.GCMParameterSpec
  * password is AES-256-GCM encrypted with a key that never leaves the Android Keystore.
  * All calls block: run them on [io].
  */
-class Passwords private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "passwords.db", null, 1) {
+class Passwords private constructor(ctx: Context, name: String) : SQLiteOpenHelper(ctx, name, null, 1) {
     data class Login(val id: Long, val origin: String, val username: String, val password: String, val created: Long, val used: Long)
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -119,6 +119,45 @@ class Passwords private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "passw
         return id to (id != -1L)
     }
 
+    /** A login row as stored (password still encrypted with the shared Keystore key). */
+    class Raw(val origin: String, val username: String, val secret: ByteArray, val created: Long, val used: Long, val changed: Long)
+
+    fun raw(): List<Raw> {
+        val out = ArrayList<Raw>()
+        readableDatabase.rawQuery("SELECT origin,username,secret,created,used,changed FROM logins", null).use { c ->
+            while (c.moveToNext()) out.add(Raw(c.getString(0), c.getString(1) ?: "", c.getBlob(2), c.getLong(3), c.getLong(4), c.getLong(5)))
+        }
+        return out
+    }
+
+    /**
+     * Merges rows of another profile: a new origin + username is added, a known one takes the other
+     * password only when that was changed later. Returns how many rows were added or changed.
+     */
+    fun mergeRaw(rows: List<Raw>): Int {
+        val db = writableDatabase
+        var n = 0
+        db.beginTransaction()
+        try {
+            for (r in rows) {
+                val known = db.rawQuery("SELECT id,changed FROM logins WHERE origin=? AND username=?", arrayOf(r.origin, r.username)).use { c ->
+                    if (c.moveToFirst()) c.getLong(0) to c.getLong(1) else null
+                }
+                val v = ContentValues().apply { put("secret", r.secret); put("changed", r.changed); put("used", r.used) }
+                if (known == null) {
+                    v.put("origin", r.origin); v.put("username", r.username); v.put("created", r.created)
+                    if (db.insertWithOnConflict("logins", null, v, SQLiteDatabase.CONFLICT_IGNORE) != -1L) n++
+                } else if (r.changed > known.second) {
+                    db.update("logins", v, "id=?", arrayOf(known.first.toString())); n++
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return n
+    }
+
     private fun query(sql: String, args: Array<String>): List<Login> {
         val out = ArrayList<Login>()
         readableDatabase.rawQuery(sql, args).use { c ->
@@ -134,7 +173,11 @@ class Passwords private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "passw
     companion object {
         private const val TAG = "FerrowPasswords"
         @Volatile private var instance: Passwords? = null
-        fun get(ctx: Context): Passwords = instance ?: synchronized(this) { instance ?: Passwords(ctx.applicationContext).also { instance = it } }
+        /** This process's profile (`passwords.db`, or `p<n>_passwords.db`). */
+        fun get(ctx: Context): Passwords = instance ?: synchronized(this) { instance ?: Passwords(ctx.applicationContext, Profile.name("passwords.db")).also { instance = it } }
+
+        /** Another profile's logins (copy between profiles); the caller closes it. Same Keystore key for all profiles. */
+        fun open(ctx: Context, slot: Int): Passwords = Passwords(ctx.applicationContext, Profile.name("passwords.db", slot))
 
         /** Single background thread for password database work. */
         val io = Executors.newSingleThreadExecutor { r -> Thread(r, "passwords").apply { isDaemon = true } }

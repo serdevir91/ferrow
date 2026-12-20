@@ -53,11 +53,11 @@ enum class Engine(val label: String, val template: String) {
     fun url(q: String): String = template.replace("%s", URLEncoder.encode(q, "UTF-8"))
 }
 
-/** All user settings, stored in SharedPreferences "ferrow". */
+/** All user settings, stored in SharedPreferences "ferrow" (other profiles: "p<n>_ferrow", see [Profile]). */
 class Prefs(ctx: Context, multiProcess: Boolean = false) {
     // The incognito window runs in its own process; MODE_MULTI_PROCESS re-reads the file changed by the main one.
     @Suppress("DEPRECATION")
-    val sp: SharedPreferences = ctx.getSharedPreferences("ferrow", if (multiProcess) Context.MODE_MULTI_PROCESS else Context.MODE_PRIVATE)
+    val sp: SharedPreferences = ctx.getSharedPreferences(Profile.name("ferrow"), if (multiProcess) Context.MODE_MULTI_PROCESS else Context.MODE_PRIVATE)
 
     var theme by str("theme", "dark")            // system | light | dark | black
     var accent by str("accent", "sky")

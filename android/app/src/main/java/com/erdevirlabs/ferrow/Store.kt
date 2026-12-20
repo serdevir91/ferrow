@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.util.concurrent.Executors
 
 /** History and bookmarks in SQLite. Call from [io]; results go back to the caller's thread via post. */
-class Store private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "ferrow.db", null, 1) {
+class Store private constructor(ctx: Context, name: String) : SQLiteOpenHelper(ctx, name, null, 1) {
     data class Entry(val url: String, val title: String, val time: Long, val bookmark: Boolean)
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -134,7 +134,11 @@ class Store private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "ferrow.db
 
     companion object {
         @Volatile private var instance: Store? = null
-        fun get(ctx: Context): Store = instance ?: synchronized(this) { instance ?: Store(ctx.applicationContext).also { instance = it } }
+        /** This process's profile (`ferrow.db`, or `p<n>_ferrow.db`). */
+        fun get(ctx: Context): Store = instance ?: synchronized(this) { instance ?: Store(ctx.applicationContext, Profile.name("ferrow.db")).also { instance = it } }
+
+        /** Another profile's database (copy between profiles); the caller closes it. */
+        fun open(ctx: Context, slot: Int): Store = Store(ctx.applicationContext, Profile.name("ferrow.db", slot))
 
         /** Single background thread for all database work. */
         val io = Executors.newSingleThreadExecutor { r -> Thread(r, "store").apply { isDaemon = true } }

@@ -170,14 +170,14 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         allowSites = p.allowSites
         container = FrameLayout(this).apply { setBackgroundColor(pal.bg) }
         buildChrome()
-        Filters.start(applicationContext, download = !incognito)
+        Filters.start(applicationContext, download = !incognito && Profile.isDefault)
         CookieManager.getInstance().setAcceptCookie(true)
         registerBack()
         if (!incognito) Downloads.resumeAll(this)
         main.postDelayed({
             if (isFinishing) return@postDelayed
             // First start: default browser question; the gesture tip waits for the next start.
-            if (!incognito && !autoMode && !p.defaultAsked) DefaultBrowser.offer(this, ui, p) else gestureTip()
+            if (!incognito && Profile.isDefault && !autoMode && !p.defaultAsked) DefaultBrowser.offer(this, ui, p) else gestureTip()
         }, 1500)
 
         @Suppress("DEPRECATION") val retained = lastNonConfigurationInstance as? Retained
@@ -196,7 +196,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             intent.action == Intent.ACTION_VIEW && intent.data != null -> { restoreSession(); newTab(intent.dataString!!, next = false) }
             else -> if (!restoreSession()) newTab(homePage())
         }
-        if (!autoMode && retained == null && !incognito) Updates.cleanup(this)
+        if (!autoMode && retained == null && !incognito && Profile.isDefault) Updates.cleanup(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -860,6 +860,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             add(Tile(R.drawable.ic_extension, "Extensions", badge = ext) { openExtensions() })
             add(Tile(R.drawable.ic_dark, "Dark pages", on = p.darkenPages) { run(Action.DARK_PAGES, anchor) })
             if (closed.isNotEmpty()) add(Tile(R.drawable.ic_up, "Reopen tab") { reopenClosed() })
+            if (Profile.supported && !incognito) add(Tile(R.drawable.ic_profile, "Profiles") { ProfilesUi(this@MainActivity, ui) { Extensions.load(this@MainActivity); applyPrefs() }.show() })
             add(Tile(R.drawable.ic_settings, "Settings") { openSettings() })
         }
         var row: LinearLayout? = null
@@ -928,7 +929,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 2 -> closeWhere { it !== t }
                 3 -> { val i = tabs.indexOf(t); closeWhere { tabs.indexOf(it) > i } }
                 4 -> { val d = Tab(t.url).apply { title = t.title; icon = t.icon; iconDirty = icon != null; desktop = t.desktop }
-                    thumbIo.execute { File(filesDir, "tabs/${t.id}.jpg").takeIf { it.exists() }?.copyTo(File(filesDir, "tabs/${d.id}.jpg"), true) }
+                    thumbIo.execute { File(Profile.files(this), "tabs/${t.id}.jpg").takeIf { it.exists() }?.copyTo(File(Profile.files(this), "tabs/${d.id}.jpg"), true) }
                     tabs.add(tabs.indexOf(t) + 1, d); switchTo(tabs.indexOf(d)) }
                 5 -> { if (tabs.indexOf(t) != active) switchTo(tabs.indexOf(t)); t.view?.reload() }
                 6 -> copy(t.url)
@@ -1233,11 +1234,11 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     }
 
     private fun openLibrary(history: Boolean) {
-        @Suppress("DEPRECATION") startActivityForResult(Intent(this, LibraryActivity::class.java).putExtra("history", history), REQ_LIBRARY)
+        @Suppress("DEPRECATION") startActivityForResult(Intent(this, Profile.cls(LibraryActivity::class.java)).putExtra("history", history), REQ_LIBRARY)
     }
 
     private fun openSettings() {
-        @Suppress("DEPRECATION") startActivityForResult(Intent(this, SettingsActivity::class.java), REQ_SETTINGS)
+        @Suppress("DEPRECATION") startActivityForResult(Intent(this, Profile.cls(SettingsActivity::class.java)), REQ_SETTINGS)
     }
 
     private fun openDownloads() {
@@ -1471,7 +1472,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     /** Reads a tab's thumbnail from disk (after any pending write) while the tab manager is open. */
     private fun loadThumb(t: Tab) {
-        val f = File(filesDir, "tabs/${t.id}.jpg")
+        val f = File(Profile.files(this), "tabs/${t.id}.jpg")
         thumbIo.execute {
             if (!f.exists()) return@execute
             val b = BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }) ?: return@execute
@@ -1492,7 +1493,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             v.draw(c)
             if (keep || switcher.isShown || incognito) t.thumb = b
             if (incognito) return // never on disk
-            val f = File(filesDir, "tabs/${t.id}.jpg")
+            val f = File(Profile.files(this), "tabs/${t.id}.jpg")
             thumbIo.execute {
                 f.parentFile?.mkdirs()
                 f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 70, it) }
@@ -1573,6 +1574,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         Extensions.load(this)
         applyPrefs()
         if (incognito) return
+        if (!Profile.isDefault) { Profile.label(this); return } // updates are checked by the default profile
         main.removeCallbacks(autoUpdateCheck)
         main.postDelayed(autoUpdateCheck, 4000)
     }
@@ -1621,7 +1623,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         if (autoMode || incognito) return
         saveTabs()
         // Favicons go to disk (thumbnails already are) so the tabs look the same after a restart.
-        val dir = File(filesDir, "tabs").apply { mkdirs() }
+        val dir = File(Profile.files(this), "tabs").apply { mkdirs() }
         // A dirty tab without an icon (it moved to another site) loses its old icon file.
         val icons = tabs.filter { it.iconDirty }.map { it.id to it.icon }
         tabs.forEach { it.iconDirty = false }
@@ -1669,11 +1671,11 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             p.sp.getString("tabs", null)?.split("\n")?.filter { it.isNotBlank() }?.forEach { restored.add(Tab(it)) }
         }
         if (restored.isEmpty()) return false
-        val stateDir = File(filesDir, "tabs")
+        val stateDir = File(Profile.files(this), "tabs")
         for (t in restored) File(stateDir, "${t.id}.state").takeIf { it.exists() }?.let { f -> t.state = unmarshal(f.readBytes()) }
         tabs.addAll(restored)
         switchTo(p.sp.getInt("active", 0).coerceIn(0, tabs.size - 1))
-        val dir = File(filesDir, "tabs")
+        val dir = File(Profile.files(this), "tabs")
         thumbIo.execute {
             for (t in restored) {
                 val ic = File(dir, "${t.id}.png").takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }
@@ -2085,7 +2087,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     private fun openPdf(url: String, ua: String?, disposition: String?, referer: String?) {
         PdfActivity.openUrl = { u -> main.post { newTab(u, next = true) } }
         try {
-            startActivity(Intent(this, if (incognito) IncognitoPdfActivity::class.java else PdfActivity::class.java)
+            startActivity(Intent(this, if (incognito) IncognitoPdfActivity::class.java else Profile.cls(PdfActivity::class.java))
                 .setData(Uri.parse(url)).putExtra("ua", ua ?: "").putExtra("disposition", disposition).putExtra("referer", referer ?: ""))
         } catch (e: Exception) {}
     }
@@ -2119,7 +2121,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             }
         }
         try {
-            startActivity(Intent(this, if (incognito) IncognitoPlayerActivity::class.java else PlayerActivity::class.java)
+            startActivity(Intent(this, if (incognito) IncognitoPlayerActivity::class.java else Profile.cls(PlayerActivity::class.java))
                 .putExtra(PlayerActivity.EXTRA_CFG, cfg.toString()))
         } catch (e: Exception) { PlayerActivity.onClosed = null }
     }
@@ -2238,6 +2240,8 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         if (incognito) { newTab(url ?: homePage(), next = false); return }
         // Same task as the normal window (one Ferrow in recents, like Chrome); the incognito process keeps its tabs.
         val i = Intent(this, IncognitoActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT).putExtra("newTab", true)
+        // From another profile: incognito always lives in the default profile's task (one incognito window per app).
+        if (!Profile.isDefault) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (url != null) i.putExtra("url", url)
         startActivity(i)
     }
@@ -2258,7 +2262,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     }
 
     override fun openExtensions() {
-        @Suppress("DEPRECATION") startActivityForResult(Intent(this, ExtensionsActivity::class.java), REQ_SETTINGS)
+        @Suppress("DEPRECATION") startActivityForResult(Intent(this, Profile.cls(ExtensionsActivity::class.java)), REQ_SETTINGS)
     }
 
     /** Downloads a user script or extension from [url] and asks before installing it. */

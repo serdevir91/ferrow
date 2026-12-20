@@ -12,7 +12,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 
 /** Extensions: installed user scripts and extensions, install from link or file, own filter rules and lists. */
-class ExtensionsActivity : Activity() {
+open class ExtensionsActivity : Activity() {
     private lateinit var p: Prefs
     private lateinit var ui: Ui
     private lateinit var list: LinearLayout

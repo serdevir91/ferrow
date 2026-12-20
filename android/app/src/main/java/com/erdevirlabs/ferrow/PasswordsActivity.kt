@@ -34,7 +34,7 @@ import android.widget.TextView
  * the list never shows in screenshots or the recents preview. Search, view, copy, edit, delete,
  * add by hand, and the list of sites where Ferrow never offers to save.
  */
-class PasswordsActivity : Activity() {
+open class PasswordsActivity : Activity() {
     private lateinit var ui: Ui
     private lateinit var p: Prefs
     private lateinit var store: Passwords
