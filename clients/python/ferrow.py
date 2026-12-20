@@ -227,6 +227,13 @@ class Ferrow:
         """Runs a function body in the page (use return, await is allowed); gives back the JSON value."""
         return json.loads(self.text("evaluate", script=script, arg=arg) or "null")
 
+    def frames(self) -> list:
+        """Frames of the page, also of other sites: [{"id", "url"}]. `eval_in` runs a script in one (macOS)."""
+        return json.loads(self.text("list_frames"))
+
+    def eval_in(self, frame: int, script: str, arg: Any = None) -> Any:
+        return json.loads(self.text("evaluate", frame=frame, script=script, arg=arg) or "null")
+
     def choose_files(self, paths: list, timeout: float = 10) -> str:
         """Answers the file dialog the page opened ([] cancels it)."""
         return self.text("choose_files", paths=[str(Path(p).resolve()) for p in paths], timeout=timeout)
@@ -304,6 +311,13 @@ def _glob(url: str) -> str:
         else:
             out, i = out + re.escape(url[i]), i + 1
     return f"^{out}$"
+
+
+def _held(button: str, modifiers: Optional[List[str]]) -> Optional[List[str]]:
+    """Modifier keys of a click; other mouse buttons do not exist here (they would open the real context menu)."""
+    if button != "left":
+        raise FerrowError(f"Only left clicks are possible (button={button!r}).")
+    return list(modifiers) if modifiers else None
 
 
 def _paths(files: Any) -> List[str]:
@@ -475,8 +489,9 @@ class Locator(_Scope):
     def _do(self, tool: str, timeout: Optional[float] = None, **args: Any) -> str:
         return self.page._do(tool, timeout, locator=self._chain, strict=True, desc=self._desc, **args)
 
-    def click(self, *, timeout: Optional[float] = None, force: bool = False, click_count: int = 1, **_: Any) -> None:
-        self._do("click", timeout, force=force, double=click_count == 2)
+    def click(self, *, timeout: Optional[float] = None, force: bool = False, click_count: int = 1, button: str = "left",
+              modifiers: Optional[List[str]] = None, **_: Any) -> None:
+        self._do("click", timeout, force=force, double=click_count == 2, modifiers=_held(button, modifiers))
 
     def dblclick(self, *, timeout: Optional[float] = None, force: bool = False, **_: Any) -> None:
         self._do("click", timeout, force=force, double=True)
@@ -816,9 +831,9 @@ class Mouse:
         self._down = False
         self._page._do("mouse", action="up", x=self._x, y=self._y)
 
-    def click(self, x: float, y: float, *, click_count: int = 1, **_: Any) -> None:
+    def click(self, x: float, y: float, *, click_count: int = 1, button: str = "left", modifiers: Optional[List[str]] = None, **_: Any) -> None:
         self._x, self._y = x, y
-        self._page._do("click", x=x, y=y, double=click_count == 2)
+        self._page._do("click", x=x, y=y, double=click_count == 2, modifiers=_held(button, modifiers))
 
     def dblclick(self, x: float, y: float, **_: Any) -> None:
         self.click(x, y, click_count=2)

@@ -229,7 +229,7 @@ fn point(v: &WebView, x: f64, y: f64) -> NSPoint {
     view.convertPoint_toView(NSPoint::new(x * zoom, y * zoom), None)
 }
 
-pub fn mouse(v: &WebView, kind: Mouse, x: f64, y: f64, clicks: u32) -> Result<(), String> {
+pub fn mouse(v: &WebView, kind: Mouse, x: f64, y: f64, clicks: u32, held: &Key) -> Result<(), String> {
     let (wk, window) = (v.webview(), v.ns_window());
     let t = match kind {
         Mouse::Move => NSEventType::MouseMoved,
@@ -240,7 +240,7 @@ pub fn mouse(v: &WebView, kind: Mouse, x: f64, y: f64, clicks: u32) -> Result<()
     let pressure: f32 = if matches!(kind, Mouse::Down | Mouse::Drag) { 1.0 } else { 0.0 };
     // SAFETY: documented NSEvent factory with a nil context; events go to the view's own handlers.
     unsafe {
-        let ev: Option<Retained<NSEvent>> = msg_send![NSEvent::class(), mouseEventWithType: t, location: point(v, x, y), modifierFlags: 0usize,
+        let ev: Option<Retained<NSEvent>> = msg_send![NSEvent::class(), mouseEventWithType: t, location: point(v, x, y), modifierFlags: flags(held),
             timestamp: now(), windowNumber: window.windowNumber(), context: std::ptr::null::<AnyObject>(), eventNumber: 0isize, clickCount: clicks as isize, pressure: pressure];
         let ev = ev.ok_or("no mouse event")?;
         match kind {
@@ -331,15 +331,15 @@ pub fn text(v: &WebView, s: &str) -> Result<(), String> {
 }
 
 /// Key down + up for the focused element.
+/// `NSEventModifierFlags` of the modifiers held.
+fn flags(k: &Key) -> usize {
+    [(k.shift, 17), (k.ctrl, 18), (k.alt, 19), (k.meta, 20)].iter().filter(|(on, _)| *on).map(|(_, bit)| 1usize << bit).sum()
+}
+
 pub fn key(v: &WebView, k: &Key) -> Result<(), String> {
     let (wk, window) = (v.webview(), v.ns_window());
     let (code, chars) = key_code(&k.key).ok_or_else(|| format!("no native key for {}", k.key))?;
-    let mut flags = 0usize;
-    for (on, f) in [(k.shift, 1 << 17), (k.ctrl, 1 << 18), (k.alt, 1 << 19), (k.meta, 1 << 20)] {
-        if on {
-            flags |= f;
-        }
-    }
+    let mut flags = flags(k);
     if (123..=126).contains(&code) {
         flags |= (1 << 21) | (1 << 23); // arrow keys: numeric pad + function
     }

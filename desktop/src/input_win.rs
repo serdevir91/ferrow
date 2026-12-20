@@ -51,14 +51,19 @@ pub fn by_owner<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-pub fn mouse(v: &WebView, kind: Mouse, x: f64, y: f64, clicks: u32) -> Result<(), String> {
+/// DevTools bits of the modifiers held.
+fn mods(k: &Key) -> u8 {
+    u8::from(k.alt) | u8::from(k.ctrl) << 1 | u8::from(k.meta) << 2 | u8::from(k.shift) << 3
+}
+
+pub fn mouse(v: &WebView, kind: Mouse, x: f64, y: f64, clicks: u32, held: &Key) -> Result<(), String> {
     let (t, button, buttons) = match kind {
         Mouse::Move => ("mouseMoved", "none", 0),
         Mouse::Down => ("mousePressed", "left", 1),
         Mouse::Drag => ("mouseMoved", "left", 1),
         Mouse::Up => ("mouseReleased", "left", 0),
     };
-    send(v, "Input.dispatchMouseEvent", json!({"type": t, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": clicks, "pointerType": "mouse"}))
+    send(v, "Input.dispatchMouseEvent", json!({"type": t, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": clicks, "modifiers": mods(held), "pointerType": "mouse"}))
 }
 
 /// Wheel event at a page point; positive `dy` scrolls down.
@@ -116,7 +121,7 @@ fn key_params(k: &Key) -> Option<[Value; 2]> {
     };
     let plain = !(k.ctrl || k.alt || k.meta);
     let key = if k.key == "Space" { " ".into() } else if k.key.chars().count() == 1 { text.clone() } else { k.key.clone() };
-    let mods = u8::from(k.alt) | u8::from(k.ctrl) << 1 | u8::from(k.meta) << 2 | u8::from(k.shift) << 3;
+    let mods = mods(k);
     let mut down = json!({"type": "rawKeyDown", "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk, "modifiers": mods});
     let up = json!({"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk, "modifiers": mods});
     if plain && !text.is_empty() {

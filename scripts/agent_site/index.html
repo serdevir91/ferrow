@@ -31,6 +31,7 @@ var d=document.getElementById('drop');d.ondragover=function(e){e.preventDefault(
 // Like the sites the automations work on: script events are ignored, only real input counts.
 function only(id,k,f){document.getElementById(id).addEventListener(k,function(e){if(e.isTrusted)f(e)})}
 only('tb','click',function(){out('trusted click')});
+only('tb','mousedown',function(e){window.held=[e.shiftKey,e.altKey,e.metaKey,e.ctrlKey].map(Number).join('')});
 only('ti','keydown',function(e){out('key '+(e.metaKey||e.ctrlKey?'mod+':'')+e.key)});
 // A rich editor with its own model: only trusted beforeinput events change it (Draft.js, Lexical ...).
 var model='',ed=document.getElementById('ed');function show(){ed.textContent=model;var r=document.createRange();r.selectNodeContents(ed);r.collapse(false);var s=getSelection();s.removeAllRanges();s.addRange(r)}

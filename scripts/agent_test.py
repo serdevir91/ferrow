@@ -56,6 +56,10 @@ def native(tool, out, check, f1, clip):
     tool("type", field="Rich editor", text="Second")
     check(tool("evaluate", script="return model") == '"Second"', "typing replaces the text")
 
+    is_native(tool("click", text="Trusted only", modifiers=["Shift", "Alt"]), "click with modifiers")
+    check(tool("evaluate", script="return held") == '"1100"', "modifier keys of a click")
+    tool("click", text="Trusted only", modifiers=["Hyper"], expect_error=True)
+
     page = tool("click", text="Pick a video")
     check("choose_files" in page, "the click says that the page asks for a file")
     tool("choose_files", paths=[str(clip)])
@@ -92,6 +96,28 @@ def native(tool, out, check, f1, clip):
     tool("wait_for", selector="#hidb", state="attached", timeout=2)
 
 
+def frames(tool, check, base):
+    """Locators that leave frames out, and scripts in a frame of another site (localhost is not 127.0.0.1)."""
+    n = lambda *steps: int(json.loads(tool("evaluate", locator=[*steps], all=True, function="els => els.length")))
+    check(n({"sel": "#fi"}) == 1 and n({"top": True}, {"sel": "#fi"}) == 0, "a first step {top} leaves frames out")
+    check(n({"top": True}, {"sel": "#fr"}, {"sel": "#fi"}) == 1, "... except inside a frame element")
+    check(n({"top": True}, {"sel": "#sb"}) == 1, "... and keeps shadow DOM")
+    tool("evaluate", script=f"const f = document.createElement('iframe'); f.id = 'far'; f.src = '{base.replace('127.0.0.1', 'localhost')}frame.html?far'; document.body.append(f)")
+    if sys.platform != "darwin":
+        return tool("list_frames", expect_error=True)
+    far = []
+    for _ in range(50):
+        far = [f for f in json.loads(tool("list_frames")) if f["url"].endswith("?far")]
+        if far and "Frame button" in tool("evaluate", frame=far[0]["id"], script="return document.body ? document.body.innerText : ''"):
+            break
+        time.sleep(0.1)
+    check(far, "list_frames shows the frame of another site")
+    check(tool("evaluate", script="try { return document.getElementById('far').contentDocument.title } catch (e) { return null }") == "null", "the page cannot see into it")
+    check(tool("evaluate", frame=far[0]["id"], script="await null; return location.hostname + arg", arg="!") == '"localhost!"', "evaluate in a frame")
+    tool("evaluate", frame=1, script="return 1", expect_error=True)
+    tool("click", frame=far[0]["id"], text="Frame button", expect_error=True)
+
+
 def client(exe, base, check, f1, f2, clip, attached):
     """clients/python/ferrow.py: the Playwright-like API."""
     print(f"--- Python client ({'attached' if attached else 'starts Ferrow'})")
@@ -109,6 +135,13 @@ def client(exe, base, check, f1, f2, clip, attached):
         page.get_by_placeholder("Your name").fill("Client")
         page.keyboard.press("Enter")
         page.get_by_text("Hello Client").wait_for()
+        page.get_by_role("button", name="Trusted only").click(modifiers=["Meta"])
+        check(page.evaluate("held") == "0010", "click with a modifier")
+        try:
+            page.get_by_role("button", name="Trusted only").click(button="right")
+            check(False, "a right click must be refused")
+        except FerrowError:
+            pass
         page.get_by_role("button", name="Trusted only").click()
         check(out.inner_text() == "trusted click" and "native input" in page.last, "client click is native")
         check(page.locator(".row").count() == 2, "count")
@@ -294,6 +327,7 @@ def main() -> int:
         pass
 
     native(tool, out, check, f1, f3)
+    frames(tool, check, base)
     print("--- the same in a background tab")
     other = tool("open_tab", url=base + "frame.html")
     tab = int(tool("open_tab", url=base + "index.html", background=True).split()[1])

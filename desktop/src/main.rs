@@ -9,6 +9,7 @@ mod agent;
 mod ask_ai;
 mod blocking;
 mod connect;
+mod frames;
 mod home;
 mod layout;
 mod look;
@@ -1113,7 +1114,8 @@ fn main() {
     let window = WindowBuilder::new()
         .with_title("Ferrow")
         .with_visible(false) // shown once the toolbar has painted (`show_window`)
-        .with_inner_size(LogicalSize::new(1280.0, 820.0))
+        // Scripts get a large page: dashboards switch to their narrow layout below about 1300 px.
+        .with_inner_size(if automation { LogicalSize::new(1400.0, 950.0) } else { LogicalSize::new(1280.0, 820.0) })
         .with_min_inner_size(LogicalSize::new(480.0, 320.0))
         .with_visible(!automation)
         .with_focused(!automation);

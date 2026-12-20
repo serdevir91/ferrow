@@ -5,11 +5,13 @@
 //                            text=/re/i, role=button[name="x"], nth=-1, and >> to look inside a match
 //   {text, nth}              loose match on text, label or placeholder
 //   {role, name, exact, nth} ARIA role (also implied by the tag) and accessible name
-//   {chain: [step, ...]}     the Python client's locators, see __step
+//   {chain: [step, ...]}     the Python client's locators, see __step; a first step {top: true} leaves frames
+//                            out (like Playwright: only a step inside an <iframe> element looks into it)
 // Every search covers the document, same-origin frames and open shadow roots.
 // An agent touching a tab also switches its alert/confirm/prompt to auto-answer (agent_hook.js).
 var H0=window.__ferrowHook||(window.__ferrowHook={log:[],net:[],dlg:[],n:0,mode:null,ev:{}});if(!H0.mode)H0.mode={accept:true,text:null};
-var __roots=function(){var out=[];(function walk(d){out.push(d);var all=d.querySelectorAll('*');for(var i=0;i<all.length;i++){var e=all[i];if(e.shadowRoot)walk(e.shadowRoot);if(e.tagName==='IFRAME'||e.tagName==='FRAME'){try{var cd=e.contentDocument;if(cd&&cd.documentElement)walk(cd)}catch(_){}}}})(document);return out;};
+var __top=false;
+var __roots=function(){var out=[];(function walk(d){out.push(d);var all=d.querySelectorAll('*');for(var i=0;i<all.length;i++){var e=all[i];if(e.shadowRoot)walk(e.shadowRoot);if(!__top&&(e.tagName==='IFRAME'||e.tagName==='FRAME')){try{var cd=e.contentDocument;if(cd&&cd.documentElement)walk(cd)}catch(_){}}}})(document);return out;};
 var __vis=function(e){var r=e.getBoundingClientRect();if(r.width<1||r.height<1)return false;var s=getComputedStyle(e);return s.visibility!=='hidden'&&s.display!=='none'&&s.opacity!=='0';};
 // Visible as Playwright means it: a box and not visibility:hidden (opacity does not matter).
 var __shown=function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).visibility!=='hidden';};
@@ -45,7 +47,7 @@ var __byText=function(root,test){var out=[];(function walk(p){var k=p.children||
 var __inside=function(n){if(n===document)return __roots();var out=[n];(function walk(x){if(x.shadowRoot){out.push(x.shadowRoot);sub(x.shadowRoot);}
   if(/^I?FRAME$/.test(x.tagName||'')){try{if(x.contentDocument){out.push(x.contentDocument);sub(x.contentDocument);}}catch(_){}}})(n);
  function sub(r){var a=r.querySelectorAll('*');for(var i=0;i<a.length;i++){var e=a[i];if(e.shadowRoot){out.push(e.shadowRoot);sub(e.shadowRoot);}
-  if(e.tagName==='IFRAME'||e.tagName==='FRAME'){try{if(e.contentDocument&&e.contentDocument.documentElement){out.push(e.contentDocument);sub(e.contentDocument);}}catch(_){}}}}
+  if(!__top&&(e.tagName==='IFRAME'||e.tagName==='FRAME')){try{if(e.contentDocument&&e.contentDocument.documentElement){out.push(e.contentDocument);sub(e.contentDocument);}}catch(_){}}}}
  sub(n);return out;};
 var __uniq=function(a){var s=new Set(),o=[];a.forEach(function(e){if(!s.has(e)){s.add(e);o.push(e)}});return o;};
 var __sort=function(a){return __uniq(a).sort(function(x,y){if(x.getRootNode()!==y.getRootNode())return 0;return x.compareDocumentPosition(y)&4?-1:1;});};
@@ -92,6 +94,7 @@ var __sel=function(set,s){__splitTop(s,'>>').forEach(function(part){part=part.tr
   set=set[0]===document&&set.length===1?f(document):__sort([].concat.apply([],set.map(f)));});return set;};
 // One step of a Python locator chain: narrows or searches inside the current set.
 var __step=function(set,st){var top=set.length===1&&set[0]===document,find=function(f){return top?f(document):__sort([].concat.apply([],set.map(f)))};
+ if(st.top){__top=true;return set;}
  if(st.sel!=null)return __sel(set,st.sel);
  if(st.role!=null)return find(function(r){return __role(r,st)});
  if(st.text!=null){var t=__test(st.text,st.exact);return find(function(r){return [].concat.apply([],__inside(r).map(function(x){return __byText(x,t)}))});}
