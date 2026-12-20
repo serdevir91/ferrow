@@ -69,7 +69,8 @@ impl Default for Prefs {
             accent: DEFAULT_ACCENT.into(),
             chrome_bg: String::new(),
             web_panels: Vec::new(),
-            ai_agents: true,
+            // Mac App Store: off until the owner turns it on (review notes say so).
+            ai_agents: !cfg!(feature = "mas"),
             ask_ai: "claude".into(),
             default_asked: false,
             glass: true,

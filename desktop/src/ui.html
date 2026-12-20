@@ -392,6 +392,7 @@ function renderStrip(s) {
 
 window.F = {
   render(s) {
+    $('ext').style.display = s.noExt ? 'none' : '';
     window.__last = s;
     applyLook(s.look);
     applyGeo(s.geo);

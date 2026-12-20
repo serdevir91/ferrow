@@ -29,6 +29,10 @@ use crate::{App, Ev, Msg};
 /// Store page script (tabs, page world, main frame): the "Add to Ferrow" button.
 pub const STORE_JS: &str = include_str!("store.js");
 
+/// Extensions are offered in this build. Not in the Mac App Store version: App Review Guideline
+/// 2.5.2 does not allow code that is downloaded and adds features.
+pub const ON: bool = !cfg!(feature = "mas");
+
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
 /// An extension's own icon for its menu row: the smallest one with at least 32 px (or the largest
@@ -281,6 +285,9 @@ fn confirm(_window: &tao::window::Window, title: &str, text: &str, ok: &str) -> 
 
 /// The 32-letter id of a Web Store detail page URL.
 pub fn store_page_id(url: &str) -> Option<String> {
+    if !ON {
+        return None;
+    }
     let rest = url.strip_prefix("https://")?;
     if !(rest.starts_with("chromewebstore.google.com/detail/") || rest.starts_with("chrome.google.com/webstore/detail/")) {
         return None;
@@ -292,7 +299,7 @@ impl App {
     /// Downloads (Web Store link or id, .crx / .zip URL) or takes `bytes`, reads the package off
     /// the UI thread, then asks (`ExtEv::Fetched`).
     pub fn ext_install(&mut self, source: &str, bytes: Option<Vec<u8>>) {
-        if self.ext_busy {
+        if self.ext_busy || !ON {
             return;
         }
         let store = ferrow_core::crx::store_id(source);
@@ -588,6 +595,9 @@ impl App {
 
     /// Every second: alarms (macOS) and the daily update check.
     pub fn ext_tick(&mut self) {
+        if !ON {
+            return;
+        }
         #[cfg(target_os = "macos")]
         self.ext_alarms_tick();
         if self.smoke.is_some() || self.exts.checking || self.exts.started.elapsed() < Duration::from_secs(60) {

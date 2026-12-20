@@ -1888,7 +1888,7 @@ pub fn forget_states() {
 pub fn settings_json() -> Value {
     let mut s = STATES.lock().unwrap_or_else(|e| e.into_inner());
     if s.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(5)) {
-        let list = crate::connect::states(&crate::connect::Places::here(), &server_name());
+        let list = if cfg!(feature = "mas") { json!([]) } else { crate::connect::states(&crate::connect::Places::here(), &server_name()) };
         *s = Some((Instant::now(), json!({"list": list})));
     }
     s.as_ref().map(|(_, v)| v.clone()).unwrap_or_default()

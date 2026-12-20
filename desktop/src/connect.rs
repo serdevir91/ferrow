@@ -222,6 +222,10 @@ fn add_to_file(p: &Places, id: &str, name: &str, s: &Server, existing_only: bool
 
 /// Adds Ferrow to an assistant (one click in Settings). Returns a status line.
 pub fn connect(id: &str, s: &Server) -> String {
+    if cfg!(feature = "mas") {
+        // The sandboxed App Store build leaves the files of other apps alone.
+        return "Use Copy config and add the entry to your assistant yourself.".into();
+    }
     if id == "code" {
         return claude_code(s);
     }

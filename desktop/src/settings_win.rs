@@ -147,7 +147,7 @@ impl App {
         let b = if glass { b.with_transparent(true) } else { b.with_background_color(page_color(dark)) };
         let built = b
             .with_custom_protocol("ferrow".into(), crate::serve)
-            .with_initialization_script(&format!("window.FERROW_SETTINGS={{glass:{glass},mac:{}}};", cfg!(target_os = "macos")))
+            .with_initialization_script(&format!("window.FERROW_SETTINGS={{glass:{glass},mac:{},mas:{},store:{}}};", cfg!(target_os = "macos"), cfg!(feature = "mas"), crate::update::store_package()))
             .with_ipc_handler(move |req: Request<String>| {
                 let _ = p.send_event(Ev::Settings(req.body().clone(), req.uri().to_string()));
             })

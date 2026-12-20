@@ -321,7 +321,7 @@ fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]
         SETTINGS_HTML
     } else if uri.contains("stats") {
         STATS_HTML
-    } else if uri.contains("extensions") {
+    } else if ext::ON && uri.contains("extensions") {
         EXTENSIONS_HTML
     } else {
         HOME_HTML
@@ -382,7 +382,7 @@ impl App {
             .with_custom_protocol("ferrow".into(), serve)
             .with_initialization_script(KEYS_JS)
             .with_initialization_script(agent::HOOK_JS)
-            .with_initialization_script_for_main_only(ext::STORE_JS, true)
+            .with_initialization_script_for_main_only(if ext::ON { ext::STORE_JS } else { "" }, true)
             .with_ipc_handler(move |req: Request<String>| {
                 let _ = p1.send_event(Ev::TabIpc(id, req.body().clone(), req.uri().to_string()));
             })
@@ -543,7 +543,7 @@ impl App {
         let mut state = serde_json::json!({
             "tabs": tabs, "url": url, "blocked": blocked, "private": self.active_private(), "store": store && !self.ext_busy && !self.active_private(),
             "adblock": blocking::enabled(), "update": self.update.as_ref().map(|r| r.tag.clone()), "updating": self.updating,
-            "downloads": downloads::badge(), "agent": agent::active(), "profile": self.profile_chip(),
+            "downloads": downloads::badge(), "agent": agent::active(), "profile": self.profile_chip(), "noExt": !ext::ON,
         });
         self.extend_state(&mut state);
         self.send_chrome(&format!("window.F&&F.render({state})"));
