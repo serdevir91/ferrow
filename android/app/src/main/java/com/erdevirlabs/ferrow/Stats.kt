@@ -28,7 +28,7 @@ object Stats {
         synchronized(lock) {
             if (sp != null) return
             this.persist = persist
-            val s = ctx.getSharedPreferences("stats", Context.MODE_PRIVATE)
+            val s = ctx.getSharedPreferences(Profile.name("stats"), Context.MODE_PRIVATE)
             sp = s
             total = s.getLong("total", 0)
             try {

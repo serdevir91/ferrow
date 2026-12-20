@@ -57,8 +57,8 @@ import kotlin.concurrent.thread
  *
  * Downloads run inside one JobScheduler job ([DownloadJob]): a user-initiated data transfer job on
  * Android 14+, a normal network job below (it is stopped after some minutes and continues by Range).
- * Engine and state live in the main process; the incognito process hands its downloads over with an
- * explicit broadcast to [DownloadReceiver].
+ * Engine and state live in the main process; the incognito and profile processes hand their downloads
+ * over with an explicit broadcast to [DownloadReceiver] (downloads are shared by all profiles).
  */
 object Downloads {
     const val QUEUED = 0
@@ -251,7 +251,9 @@ object Downloads {
                 if (isMainProcess(act)) enqueue(act.applicationContext, url, ua, cookie, referer ?: "", name, mime ?: "")
                 else act.sendBroadcast(Intent(act, DownloadReceiver::class.java).setAction(ACTION_ADD)
                     .putExtra("url", url).putExtra("ua", ua).putExtra("cookie", cookie).putExtra("referer", referer ?: "")
-                    .putExtra("name", name).putExtra("mime", mime ?: ""))
+                    .putExtra("name", name).putExtra("mime", mime ?: "")
+                    // Incognito cookies stay in memory; a profile's download may keep its cookie for a resume.
+                    .putExtra("incognito", Profile.slot == 0))
                 toast(act, "Downloading $name")
             }
             else -> toast(act, "Cannot download this link")

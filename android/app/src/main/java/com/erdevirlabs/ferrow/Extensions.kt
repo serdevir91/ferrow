@@ -17,7 +17,7 @@ import java.util.zip.ZipInputStream
  * Background pages, popups and most chrome.* APIs do not exist here; storage is per site.
  * Scripts run in the page (like `@grant none`), on the top frame, at document start or end.
  *
- * Files: filesDir/extensions/<id>/meta.json + part<N>.js / part<N>.css.
+ * Files: <profile files>/extensions/<id>/meta.json + part<N>.js / part<N>.css.
  */
 object Extensions {
     class Part(val matches: List<String>, val excludeMatches: List<String>, val includes: List<String>,
@@ -47,7 +47,7 @@ object Extensions {
     @Volatile var list: List<Ext> = emptyList()
         private set
 
-    private fun root(ctx: Context) = File(ctx.filesDir, "extensions").apply { mkdirs() }
+    private fun root(ctx: Context) = File(Profile.files(ctx), "extensions").apply { mkdirs() }
 
     /** Reads all installed extensions (meta + code; scripts are small). */
     fun load(ctx: Context) {

@@ -20,7 +20,7 @@ import android.widget.PopupMenu
 import android.widget.TextView
 
 /** Bookmarks and history with search. Returns the chosen URL to the browser ("url", "newTab"). */
-class LibraryActivity : Activity() {
+open class LibraryActivity : Activity() {
     private lateinit var ui: Ui
     private lateinit var store: Store
     private var showHistory = false

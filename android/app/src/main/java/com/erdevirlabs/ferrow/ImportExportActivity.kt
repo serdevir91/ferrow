@@ -24,7 +24,7 @@ import kotlin.concurrent.thread
  * databases, Google Takeout, a Ferrow backup) and export of Ferrow's data. Android apps cannot read
  * other browsers' data directly, so everything goes through files the user picks.
  */
-class ImportExportActivity : Activity() {
+open class ImportExportActivity : Activity() {
     private lateinit var ui: Ui
     private lateinit var list: LinearLayout
     private lateinit var status: TextView

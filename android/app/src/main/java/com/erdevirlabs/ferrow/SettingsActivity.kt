@@ -19,7 +19,7 @@ import android.widget.Switch
 import android.widget.TextView
 
 /** Settings: layout (address bar position, tab strip, button order), browsing, privacy, about. */
-class SettingsActivity : Activity() {
+open class SettingsActivity : Activity() {
     private lateinit var p: Prefs
     private lateinit var ui: Ui
     private lateinit var list: LinearLayout
@@ -90,10 +90,10 @@ class SettingsActivity : Activity() {
         toggle("Desktop site by default", null, { p.desktopDefault }) { p.desktopDefault = it }
 
         section("Passwords and data")
-        action("Passwords", "Saved logins, locked with your screen lock") { startActivity(Intent(this, PasswordsActivity::class.java)) }
+        action("Passwords", "Saved logins, locked with your screen lock") { startActivity(Intent(this, Profile.cls(PasswordsActivity::class.java))) }
         toggle("Offer to save passwords", "Off: Android autofill (Google, Bitwarden …) fills instead", { p.savePasswords }) { p.savePasswords = it }
         action("Import and export", "Bookmarks, history and passwords from other browsers; Ferrow backup") {
-            startActivity(Intent(this, ImportExportActivity::class.java))
+            startActivity(Intent(this, Profile.cls(ImportExportActivity::class.java)))
         }
 
         section("Downloads")
@@ -103,7 +103,7 @@ class SettingsActivity : Activity() {
 
         section("Extensions")
         action("Extensions", Extensions.list.size.let { if (it == 0) "User scripts, content-script extensions, my filters" else "$it installed" }) {
-            @Suppress("DEPRECATION") startActivityForResult(Intent(this, ExtensionsActivity::class.java), 1)
+            @Suppress("DEPRECATION") startActivityForResult(Intent(this, Profile.cls(ExtensionsActivity::class.java)), 1)
         }
 
         section("Privacy and ad blocking")

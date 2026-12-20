@@ -189,7 +189,7 @@ open class PdfActivity : Activity() {
             when {
                 u.scheme == "mailto" || u.scheme == "tel" -> try { startActivity(Intent(Intent.ACTION_VIEW, u)) } catch (e: Exception) {}
                 cb != null -> { cb(url); finish() }
-                else -> startActivity(Intent(this@PdfActivity, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(u))
+                else -> startActivity(Intent(this@PdfActivity, Profile.cls(MainActivity::class.java)).setAction(Intent.ACTION_VIEW).setData(u))
             }
         }
 

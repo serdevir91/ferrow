@@ -182,7 +182,7 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
             background = ui.round(pal.card, 12, 1, ui.tint(pal.accent, 0x55))
             addView(ui.icon(R.drawable.ic_pw_key, 40, 10, pal.accent, "Passwords") {
                 dismissBar()
-                act.startActivity(Intent(act, PasswordsActivity::class.java))
+                act.startActivity(Intent(act, Profile.cls(PasswordsActivity::class.java)))
             })
             addView(HorizontalScrollView(act).apply {
                 isHorizontalScrollBarEnabled = false
