@@ -308,6 +308,7 @@ impl App {
             .with_bounds(bounds)
             .with_custom_protocol("ferrow".into(), serve)
             .with_initialization_script(KEYS_JS)
+            .with_initialization_script(agent::HOOK_JS)
             .with_ipc_handler(move |req: Request<String>| {
                 let _ = p1.send_event(Ev::TabIpc(id, req.body().clone(), req.uri().to_string()));
             })

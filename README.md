@@ -101,6 +101,9 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   Agents never see incognito tabs or Ferrow's own pages; an "AI agent" mark shows while one works.
   Manual setup: `claude mcp add --scope user ferrow -- /Applications/Ferrow.app/Contents/MacOS/ferrow --mcp`
   (Windows: `"%LOCALAPPDATA%\Programs\Ferrow\ferrow.exe"`, Store version: `ferrow`).
+  Tools: tabs, read_page/find (frames and shadow DOM too), click/type/hover by number, CSS selector or text,
+  upload_file, wait_for, console_logs, network_log, handle_dialogs, downloads, screenshot, evaluate.
+  Scripts without an AI: `clients/python/ferrow.py` (`Ferrow().open(url)`, `.click(text=...)`, `.upload([...])`).
 
 ### Windows 10/11 (x64)
 - Settings page (`ferrow://settings`).

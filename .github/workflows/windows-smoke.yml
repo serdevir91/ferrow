@@ -25,6 +25,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
       - name: Download installer
         env:
           GH_TOKEN: ${{ github.token }}
@@ -62,56 +65,11 @@ jobs:
       - name: AI agents (ferrow --mcp over piped stdio, cold start)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force agentsite | Out-Null
-          '<!doctype html><title>Agent test</title><form onsubmit="event.preventDefault();document.getElementById(''out'').textContent=''Hello ''+document.getElementById(''n'').value"><input id="n"><button>Greet</button></form><p id="out">none</p><button onclick="document.getElementById(''out'').textContent+='' clicked''">Click me</button>' | Set-Content agentsite\index.html
-          $srv = Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', 'agentsite' -PassThru
-          Start-Sleep 2
-          @'
-          import base64, json, subprocess, sys, time
-          exe = sys.argv[1]
-          p = subprocess.Popen([exe, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-          n = 0
-          def call(method, params=None):
-              global n
-              n += 1
-              p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params or {}}) + "\n"); p.stdin.flush()
-              line = p.stdout.readline()
-              if not line: sys.exit(f"no answer to {method}")
-              r = json.loads(line)
-              if "error" in r: sys.exit(f"{method}: {r['error']}")
-              return r["result"]
-          def tool(name, **a):
-              t = time.time(); r = call("tools/call", {"name": name, "arguments": a})
-              text = " | ".join(c.get("text", c["type"]) for c in r["content"])
-              print(f"[{time.time()-t:.1f}s] {name}: {text[:300]}")
-              if r.get("isError"): sys.exit(f"{name} failed")
-              return r
-          init = call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "ci", "version": "1"}})
-          print("server:", init["serverInfo"])
-          tools = [t["name"] for t in call("tools/list")["tools"]]
-          print("tools:", tools)
-          tool("open_tab", url="http://127.0.0.1:8765/index.html")
-          page = tool("read_page")["content"][0]["text"]
-          assert '[1] field' in page and 'button "Greet"' in page, page
-          tool("type", ref=1, text="CI", submit=True)
-          tool("wait_for", text="Hello CI", timeout=10)
-          tool("click", ref=3)
-          out = tool("evaluate", script="return document.getElementById('out').textContent")["content"][0]["text"]
-          assert "Hello CI clicked" in out, out
-          shot = [c for c in tool("screenshot")["content"] if c["type"] == "image"]
-          assert shot and base64.b64decode(shot[0]["data"])[:4] == b"\x89PNG", "no PNG"
-          open("agent-shot.png", "wb").write(base64.b64decode(shot[0]["data"]))
-          tool("list_tabs")
-          p.stdin.close(); p.wait(10)
-          print("AI agent bridge OK")
-          '@ | Set-Content mcp_test.py
-          Get-Process ferrow -ErrorAction SilentlyContinue | Stop-Process -Force
-          Start-Sleep 1
-          python mcp_test.py "$env:LOCALAPPDATA\Programs\Ferrow\ferrow.exe"
+          $env:AGENT_SHOT = "agent-shot.png"
+          python scripts/agent_test.py "$env:LOCALAPPDATA\Programs\Ferrow\ferrow.exe"
           $code = $LASTEXITCODE
           Get-Process ferrow -ErrorAction SilentlyContinue | Stop-Process -Force
-          Stop-Process -Id $srv.Id -Force
-          if ($code -ne 0) { throw "MCP test failed ($code)" }
+          if ($code -ne 0) { throw "agent tools test failed ($code)" }
       - name: Agent screenshot
         if: always()
         uses: actions/upload-artifact@v4

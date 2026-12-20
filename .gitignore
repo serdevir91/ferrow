@@ -10,3 +10,4 @@ android/app/src/main/assets/easyprivacy.txt
 store/screenshots/
 assets/ferrow-square.png
 assets/ferrow.iconset/
+__pycache__/

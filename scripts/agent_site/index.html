@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>Agent test</title>
+<style>#menu{display:none}#hov:hover+#menu,#menu.open{display:block}#drop{width:200px;height:60px;border:1px dashed #888}</style>
+<form onsubmit="event.preventDefault();out('Hello '+document.getElementById('n').value)"><input id="n" placeholder="Your name"><button>Greet</button></form>
+<p id="out">none</p>
+<button onclick="out(document.getElementById('out').textContent+' clicked')">Click me</button>
+<div id="host"></div>
+<iframe id="fr" src="frame.html" width="300" height="80"></iframe>
+<p><button type="button" onclick="document.getElementById('file').click()">Choose files</button><input type="file" id="file" multiple style="display:none"></p>
+<div id="drop">Drop files here</div>
+<div id="hov">Hover me</div><div id="menu">Menu item</div>
+<button onclick="out(confirm('Sure?')?'confirmed':'cancelled')">Ask</button>
+<button onclick="console.log('agent-log-test');console.error('agent-error-test');fetch('data.json').then(r=>r.json()).then(j=>out('data '+j.v))">Fetch</button>
+<a href="file.bin" download="file.bin">Download file</a>
+<script>
+function out(t){document.getElementById('out').textContent=t}
+var h=document.getElementById('host').attachShadow({mode:'open'});h.innerHTML='<button id="sb">Shadow button</button>';h.getElementById('sb').onclick=function(){out('shadow clicked')};
+document.getElementById('file').onchange=function(e){out('files '+[].map.call(e.target.files,function(f){return f.name+':'+f.size}).join(','))};
+var d=document.getElementById('drop');d.ondragover=function(e){e.preventDefault()};d.ondrop=function(e){e.preventDefault();out('dropped '+[].map.call(e.dataTransfer.files,function(f){return f.name+':'+f.size}).join(','))};
+document.getElementById('hov').onmouseenter=function(){document.getElementById('menu').className='open'};
+</script>
