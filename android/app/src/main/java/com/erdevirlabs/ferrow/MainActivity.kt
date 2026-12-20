@@ -141,8 +141,11 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     private val blockedTotal = AtomicLong()
 
     private var fileCallback: ValueCallback<Array<Uri>>? = null
-    private var fullscreen: View? = null
-    private var fullCallback: WebChromeClient.CustomViewCallback? = null
+    /** Page full screen + Ferrow's player overlay on this window (VideoScreen.kt). */
+    private val video by lazy { VideoScreen(this) { ui.systemBars(rootView); if (recreateAfterVideo) { recreateAfterVideo = false; recreate() } } }
+    /** The tab whose page is in full screen or handed a video to the player overlay. */
+    private var videoTab: Tab? = null
+    private var recreateAfterVideo = false
     private var inBackground = false
     private val backgroundRecycle = Runnable { if (inBackground) recycleRenderer() }
 
@@ -219,7 +222,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (p.theme == "system" && Palette.of(this, p, incognito) != pal) recreate()
+        if (p.theme == "system" && Palette.of(this, p, incognito) != pal) { if (video.active) recreateAfterVideo = true else recreate() }
     }
 
     // ---------------------------------------------------------------- chrome (toolbars, tab strip, tab manager)
@@ -1293,7 +1296,8 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val tab = tabs.getOrNull(active)
         val v = tab?.view
         when {
-            fullscreen != null -> exitFullscreen(true)
+            video.player != null -> video.player?.back()
+            video.page != null -> video.hidePage(true)
             switcher.isShown -> switcher.hide()
             findBar.visibility == View.VISIBLE -> closeFind()
             address.hasFocus() -> hideKeyboard()
@@ -1315,7 +1319,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     private fun goForwardEdge() {
         val v = tabs.getOrNull(active)?.view
         when {
-            fullscreen != null || switcher.isShown || findBar.visibility == View.VISIBLE || address.hasFocus() -> goBack()
+            video.active || switcher.isShown || findBar.visibility == View.VISIBLE || address.hasFocus() -> goBack()
             v != null && v.canGoForward() -> v.goForward()
             else -> snackText("No page to go forward to")
         }
@@ -1384,6 +1388,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         if (index !in tabs.indices) return
         if (tabs[index].locked) { snackText("Tab is locked. Long-press to unlock"); return }
         pwUi.hide()
+        if (tabs[index] === videoTab) { video.hidePlayer(); video.hidePage(true) }
         val t = tabs.removeAt(index)
         val state = t.state ?: t.view?.let { v -> Bundle().also { v.saveState(it) } }
         val c = ClosedTab(t.id, t.url, t.title, state, index, t.icon)
@@ -1580,6 +1585,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     override fun onStop() {
         super.onStop()
         inBackground = true
+        video.player?.pause()
         tabs.getOrNull(active)?.let { captureThumb(it) }
         saveSession()
         Stats.save()
@@ -1980,52 +1986,59 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             }
 
             override fun onShowCustomView(v: View, callback: CustomViewCallback) {
+                if (BuildConfig.DEBUG) Log.d("FerrowFs", "show ${v.javaClass.simpleName} ${tab.url}")
+                // At once: Chromium sets document.fullscreenElement only after this view is on screen.
+                videoTab = tab
+                video.showPage(v, callback)
+                fitScreen(v, 0)
                 val wv = tab.view
-                if (!p.videoPlayer || tab.pagePlaysVideo || wv == null) { showFullscreen(v, callback); return }
-                pickVideo(wv, v, callback, 0)
+                if (p.videoPlayer && !tab.pagePlaysVideo && wv != null && video.player == null) pickVideo(wv, v, 0)
             }
 
-            /** document.fullscreenElement is set a moment after onShowCustomView, so ask a few times. */
-            private fun pickVideo(wv: WebView, v: View, callback: CustomViewCallback, n: Int) {
+            /** Which video went full screen (asked until the page reports it): a top-document video goes to the player. */
+            private fun pickVideo(wv: WebView, v: View, n: Int) {
+                if (video.page !== v || video.player != null) return
                 wv.evaluateJavascript(PICK_VIDEO_JS) { res ->
-                    if ((res == null || res == "null") && n < 5) {
-                        main.postDelayed({ pickVideo(wv, v, callback, n + 1) }, 80)
+                    if (BuildConfig.DEBUG) Log.d("FerrowFs", "pick $n $res")
+                    if (video.page !== v || video.player != null) return@evaluateJavascript
+                    if ((res == null || res == "null") && n < 15) {
+                        main.postDelayed({ pickVideo(wv, v, n + 1) }, 100)
                         return@evaluateJavascript
                     }
                     // The page stays in its own full screen under the player: if the player cannot play the
                     // video, the page plays it there; when the player closes, the page leaves full screen.
-                    showFullscreen(v, callback)
                     playerConfig(tab, res)?.let { openPlayer(tab, it) }
                 }
             }
 
-            private fun showFullscreen(v: View, callback: CustomViewCallback) {
-                if (fullscreen != null) exitFullscreen(true)
-                fullscreen = v
-                fullCallback = callback
-                v.setBackgroundColor(Color.BLACK)
-                (window.decorView as FrameLayout).addView(v, FrameLayout.LayoutParams(-1, -1))
-                if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
-                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-                if (Build.VERSION.SDK_INT >= 30) window.insetsController?.let {
-                    it.hide(WindowInsets.Type.systemBars())
-                    it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                } else {
-                    @Suppress("DEPRECATION")
-                    window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                }
-                // Landscape videos turn the screen sideways even with auto-rotate off.
+            /** Turns the screen to the full-screen video's shape; asked until the video knows its size. */
+            private fun fitScreen(v: View, n: Int) {
+                if (video.page !== v || video.player != null) return
                 tab.view?.evaluateJavascript(VIDEO_SIZE_JS) { r ->
+                    if (video.page !== v || video.player != null) return@evaluateJavascript
                     val wh = r?.trim('"')?.split('x')?.mapNotNull { it.toIntOrNull() }
-                    if (fullscreen === v && wh != null && wh.size == 2 && wh[0] > 0)
-                        requestedOrientation = if (wh[0] >= wh[1]) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                            else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    when {
+                        wh != null && wh.size == 2 && wh[0] > 0 && wh[1] > 0 -> video.orient(wh[0], wh[1])
+                        n < 12 -> main.postDelayed({ fitScreen(v, n + 1) }, 150)
+                        else -> video.orientWide()
+                    }
                 }
             }
 
-            override fun onHideCustomView() = exitFullscreen(false)
+            /**
+             * Protected media (Widevine) for video sites, like Chrome's default "Protected content: allowed"; without
+             * it Vimeo and other players fail ("Rights issue"). Camera, microphone and the rest stay refused.
+             */
+            override fun onPermissionRequest(request: android.webkit.PermissionRequest) {
+                if (android.webkit.PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID in request.resources)
+                    request.grant(arrayOf(android.webkit.PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID))
+                else request.deny()
+            }
+
+            override fun onHideCustomView() {
+                if (BuildConfig.DEBUG) Log.d("FerrowFs", "hide")
+                video.hidePage(false)
+            }
         }
     }
 
@@ -2090,32 +2103,36 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         } catch (e: Exception) {}
     }
 
-    /** Hands a video to PlayerActivity; the page's own video is paused and gets the position back afterwards. */
+    /**
+     * Shows a video in Ferrow's player, as an overlay on this window over the page (no activity switch); the
+     * page's own video is paused and gets the position back afterwards. PiP hands it to PlayerActivity.
+     */
     private fun openPlayer(tab: Tab, cfg: JSONObject, fromDoc: Boolean = false) {
         val v = tab.view
         cfg.put("page", tab.url).put("ua", v?.settings?.userAgentString ?: "")
         v?.evaluateJavascript(PAUSE_MEDIA_JS, null)
+        videoTab = tab
+        video.showPlayer(PlayerView(this, cfg, object : PlayerView.Host {
+            override fun playerClosed(t: Double, playing: Boolean) { video.hidePlayer(); afterPlayer(tab, fromDoc, t, playing, false) }
+            override fun playerFallback(t: Double) { video.hidePlayer(); afterPlayer(tab, fromDoc, t, true, true) }
+            override fun playerPip(t: Double, playing: Boolean) {
+                video.hidePlayer()
+                if (video.page != null) video.hidePage(true)
+                openPlayerActivity(tab, JSONObject(cfg.toString()).put("t", t).put("pip", true), fromDoc)
+            }
+            override fun playerPlaying(on: Boolean) = video.keepOn(on)
+            override fun playerSize(w: Int, h: Int) = video.orient(w, h)
+        }))
+    }
+
+    /** The player is in picture in picture (PlayerActivity); its result comes back like the overlay's. */
+    private fun openPlayerActivity(tab: Tab, cfg: JSONObject, fromDoc: Boolean) {
         PlayerActivity.fallbackUrl = null
         PlayerActivity.onClosed = { t ->
             main.post {
-                val w = tab.view
-                if (PlayerActivity.fallbackUrl != null) {
-                    // The player could not play it: the page plays it in its own full screen (still open).
-                    PlayerActivity.fallbackUrl = null
-                    tab.pagePlaysVideo = true
-                    snackText("Playing on the page")
-                    w?.evaluateJavascript(SEEK_PAGE_VIDEO_JS.format(Locale.ROOT, t, "true"), null)
-                    return@post
-                }
-                // The bare video page is no use after the player: back to the page before it, or close a fresh tab.
-                if (fromDoc && w != null && tab.view === w) {
-                    if (fullscreen != null) exitFullscreen(true)
-                    val i = tabs.indexOf(tab)
-                    if (w.canGoBack()) w.goBack() else if (i >= 0 && !tab.locked && tabs.size > 1) closeTab(i)
-                    return@post
-                }
-                if (fullscreen != null) exitFullscreen(true)
-                w?.evaluateJavascript(SEEK_PAGE_VIDEO_JS.format(Locale.ROOT, t, PlayerActivity.lastPlaying.toString()), null)
+                val fell = PlayerActivity.fallbackUrl != null
+                PlayerActivity.fallbackUrl = null
+                afterPlayer(tab, fromDoc, t, PlayerActivity.lastPlaying || fell, fell)
             }
         }
         try {
@@ -2123,6 +2140,34 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 .putExtra(PlayerActivity.EXTRA_CFG, cfg.toString()))
         } catch (e: Exception) { PlayerActivity.onClosed = null }
     }
+
+    /** After the player: the page's video goes on from the player's position [t]; [fallback] = it could not play it. */
+    private fun afterPlayer(tab: Tab, fromDoc: Boolean, t: Double, playing: Boolean, fallback: Boolean) {
+        val w = tab.view ?: return
+        if (fallback) {
+            // The player could not play it: the page plays it in its own full screen (still open).
+            tab.pagePlaysVideo = true
+            snackText("Playing on the page")
+            seekPage(w, t, true)
+            return
+        }
+        // The bare video page is no use after the player: back to the page before it, or close a fresh tab.
+        if (fromDoc) {
+            video.hidePage(true)
+            val i = tabs.indexOf(tab)
+            if (w.canGoBack()) w.goBack() else if (i >= 0 && !tab.locked && tabs.size > 1) closeTab(i)
+            return
+        }
+        video.hidePage(true)
+        seekPage(w, t, playing)
+    }
+
+    /**
+     * Puts the handed-over video at [t] and asks it to play on when [play]. Pages whose WebView needs a tap for
+     * play() (the default) refuse that: the video then waits, paused at the player's position.
+     */
+    private fun seekPage(w: WebView, t: Double, play: Boolean) =
+        w.evaluateJavascript(SEEK_PAGE_VIDEO_JS.format(Locale.ROOT, t, play.toString()), null)
 
     /** A tap in the last 1.5 s that did not hit a link, button or field. */
     private fun recentNonLinkTap(tab: Tab) = !tab.tapOnLink && android.os.SystemClock.uptimeMillis() - tab.tapAt < 1500
@@ -2164,20 +2209,6 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val at = if (i >= 0) i + 1 else tabs.size
         tabs.add(at, t)
         switchTo(at)
-    }
-
-    /** Leaves page full screen; [tellPage] = the page did not ask for it (back key), so the WebView must hear it. */
-    private fun exitFullscreen(tellPage: Boolean) {
-        val v = fullscreen ?: return
-        val cb = fullCallback
-        fullscreen = null
-        fullCallback = null
-        (window.decorView as FrameLayout).removeView(v)
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.show(WindowInsets.Type.systemBars())
-        else @Suppress("DEPRECATION") { window.decorView.systemUiVisibility = 0 }
-        ui.systemBars(rootView)
-        if (tellPage) try { cb?.onCustomViewHidden() } catch (e: Exception) {}
     }
 
     @Deprecated("Simple activity results")
@@ -2224,7 +2255,13 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             "us_p50=${pct(0.5)} us_p95=${pct(0.95)} us_p99=${pct(0.99)} us_max=${pct(1.0)}")
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        video.onFocus(hasFocus)
+    }
+
     override fun onDestroy() {
+        video.hidePlayer()
         tabs.forEach { it.view?.destroy() }
         suggest?.dismiss()
         super.onDestroy()
@@ -2300,7 +2337,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         private const val PICK_VIDEO_JS = """(function(){
 var f=document.fullscreenElement||document.webkitFullscreenElement;
 if(!f) return null;
-var v=f.tagName==='VIDEO'?f:f.querySelector('video');
+var v=null,a=-1;(f.tagName==='VIDEO'?[f]:[].slice.call(f.querySelectorAll('video'))).forEach(function(x){var r=x.getBoundingClientRect(),s=r.width*r.height;if(s>a){a=s;v=x;}});
 if(!v){ return (f.tagName==='IFRAME'||f.querySelector('iframe'))?{kind:'frame',title:document.title}:null; }
 var abs=function(u){try{return new URL(u,location.href).href}catch(e){return ''}};
 var tracks=[].slice.call(v.querySelectorAll('track')).filter(function(t){var k=(t.kind||'subtitles');return t.getAttribute('src')&&(k==='subtitles'||k==='captions');})
@@ -2311,10 +2348,16 @@ v.setAttribute('data-ferrow-player','1');
 return {kind:'video',src:v.currentSrc||v.src||'',t:v.currentTime||0,tracks:tracks,sources:sources,title:document.title};
 })()"""
 
-        /** "WxH" of the full-screen video (or the page's first video), "16x9" for a frame, "0x0" when unknown. */
+        /**
+         * "WxH" of the full-screen video ("0x0" until its size is known), "16x9" for a frame of another site,
+         * "0x0" when the page has not reported its full-screen element yet.
+         */
         private const val VIDEO_SIZE_JS = """(function(){var f=document.fullscreenElement||document.webkitFullscreenElement;
-var v=f&&(f.tagName==='VIDEO'?f:f.querySelector('video'))||document.querySelector('video');
-return v?(v.videoWidth+'x'+v.videoHeight):(f&&(f.tagName==='IFRAME'||f.querySelector('iframe'))?'16x9':'0x0');})()"""
+if(!f) return '0x0';
+var vs=f.tagName==='VIDEO'?[f]:[].slice.call(f.querySelectorAll('video'));
+var v=null,a=-1;vs.forEach(function(x){var r=x.getBoundingClientRect(),s=r.width*r.height;if(s>a){a=s;v=x;}});
+if(v) return v.videoWidth+'x'+v.videoHeight;
+return (f.tagName==='IFRAME'||f.querySelector('iframe'))?'16x9':'0x0';})()"""
 
         /** Puts the page's handed-over video at %1 s (skipped when < 0) and plays it when %2 is true. */
         private const val SEEK_PAGE_VIDEO_JS = "(function(t,p){var v=document.querySelector('video[data-ferrow-player]');if(!v)return;try{if(t>=0)v.currentTime=t;if(p)v.play()}catch(e){}})(%1${'$'}f,%2${'$'}s)"
