@@ -127,7 +127,7 @@ class Panel(private val ui: Ui, private val host: PanelHost) {
     private fun notes() {
         sheet.item(R.drawable.ic_add, "New note", if (host.currentUrl.startsWith("http")) "Can include a link to this page" else null, parent = content) { editNote(null) }
         val list = Notes.list(ctx)
-        if (list.isEmpty()) empty("Notes stay on this device. Write down ideas, codes or links.")
+        if (list.isEmpty()) empty("Write down ideas, codes or links. With Sync on, notes also reach your other devices.")
         list.forEach { n ->
             val first = n.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "(empty)"
             val sub = listOfNotNull(DateUtils.getRelativeTimeSpanString(n.time).toString(), n.url.takeIf { it.isNotEmpty() }?.let { Prefs.host(it) }).joinToString(" · ")
@@ -218,10 +218,12 @@ object Notes {
         (0 until a.length()).map { a.getJSONObject(it) }.map { Note(it.getLong("id"), it.getString("text"), it.optString("url"), it.optString("title"), it.getLong("time")) }
     } catch (e: Exception) { emptyList() }
 
-    fun write(ctx: Context, list: List<Note>) {
+    /** [touch] = false for sync apply (no new change signal). */
+    fun write(ctx: Context, list: List<Note>, touch: Boolean = true) {
         val a = JSONArray()
         list.forEach { a.put(JSONObject().put("id", it.id).put("text", it.text).put("url", it.url).put("title", it.title).put("time", it.time)) }
         file(ctx).writeText(a.toString())
+        if (touch) Sync.touch()
     }
 
     fun add(ctx: Context, text: String, url: String, title: String) {

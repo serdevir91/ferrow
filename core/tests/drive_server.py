@@ -3,7 +3,8 @@
 usage: drive_server.py <port file> <log file>
 Paths: POST /token (authorization_code: code "good-code"; refresh_token: "rt-1"),
 GET/POST /drive/v3/files, GET /drive/v3/files/<id>?alt=media, POST /upload/drive/v3/files?uploadType=multipart,
-PATCH /upload/drive/v3/files/<id>?uploadType=media, POST /_expire (revokes all access tokens -> 401).
+PATCH /upload/drive/v3/files/<id>?uploadType=media (also POST with X-HTTP-Method-Override: PATCH),
+DELETE /drive/v3/files/<id> (a folder with its files; 204), POST /_expire (revokes all access tokens -> 401).
 Lists return at most 2 files per page (exercises nextPageToken). Every request is logged as one
 JSON line: method, path, query, auth, content_type, form (token), meta (multipart metadata), size.
 """
@@ -55,7 +56,7 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def reply(self, status, obj=None, raw=None):
-        body = raw if raw is not None else json.dumps(obj if obj is not None else {}).encode()
+        body = b"" if status == 204 else raw if raw is not None else json.dumps(obj if obj is not None else {}).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/octet-stream" if raw is not None else "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -132,6 +133,13 @@ class H(BaseHTTPRequestHandler):
             FILES[f["id"]] = f
             return 200, {"id": f["id"]}, None
         mm = re.fullmatch(r"/drive/v3/files/([^/]+)", path)
+        if mm and method == "DELETE":
+            fid = mm.group(1)
+            if fid not in FILES:
+                return 404, {"error": "not found"}, None
+            for k in [k for k, f in FILES.items() if k == fid or fid in f["parents"]]:
+                del FILES[k]
+            return 204, None, None
         if mm and method == "GET" and q.get("alt") == "media":
             f = FILES.get(mm.group(1))
             return (404, {"error": "not found"}, None) if f is None else (200, None, f["content"])
@@ -162,10 +170,13 @@ class H(BaseHTTPRequestHandler):
         self.handle_any("GET")
 
     def do_POST(self):
-        self.handle_any("POST")
+        self.handle_any(self.headers.get("X-HTTP-Method-Override") or "POST")
 
     def do_PATCH(self):
         self.handle_any("PATCH")
+
+    def do_DELETE(self):
+        self.handle_any("DELETE")
 
 
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)

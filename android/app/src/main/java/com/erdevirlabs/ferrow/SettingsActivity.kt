@@ -55,6 +55,14 @@ open class SettingsActivity : Activity() {
         if (DefaultBrowser.isDefault(this)) action("Ferrow is your default browser", "Links from other apps open in Ferrow") { DefaultBrowser.request(this) }
         else action("Make Ferrow the default browser", "Links from other apps open in Ferrow") { DefaultBrowser.request(this) }
 
+        if (Sync.available) {
+            section("Sync")
+            action("Sync", if (Sync.signedIn) Sync.account() + (Sync.error().takeIf { it.isNotEmpty() }?.let { " · $it" } ?: "")
+                else "Bookmarks, history, tabs, notes and passwords through your Google Drive") {
+                startActivity(Intent(this, Profile.cls(SyncActivity::class.java)))
+            }
+        }
+
         section("Appearance")
         choice("Theme", listOf("system" to "Follow system", "light" to "Light", "dark" to "Dark", "black" to "Black (AMOLED)"),
             { p.theme }) { p.theme = it; recreate() }

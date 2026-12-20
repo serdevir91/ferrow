@@ -65,6 +65,15 @@ android {
         }
     }
 
+    // JVM unit tests (src/test): the sync engine runs against core/tests/drive_server.py and the host build of
+    // libferrow (cargo build -p ferrow-android -> target/debug); tests that need it are skipped without it.
+    testOptions {
+        unitTests.all {
+            it.systemProperty("java.library.path", rootProject.file("../target/debug").absolutePath)
+            it.systemProperty("ferrow.root", rootProject.file("..").absolutePath)
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -73,4 +82,6 @@ android {
 
 dependencies {
     "playImplementation"("com.google.android.play:app-update:2.1.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
