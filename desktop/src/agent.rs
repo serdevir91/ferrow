@@ -56,6 +56,10 @@ pub enum Cmd {
     Navigate(Option<u32>, String),
     History(Option<u32>, &'static str),
     Eval(Option<u32>, String),
+    /// Frames of the page, also of other sites (`frames.rs`).
+    Frames(Option<u32>),
+    /// Like `Eval` in one of these frames.
+    EvalIn(Option<u32>, u64, String),
     Screenshot(Option<u32>),
     Native(Option<u32>, Vec<Native>),
     Files(Option<u32>, Files),
@@ -79,7 +83,8 @@ pub enum Files {
 pub enum Native {
     /// Make the page act as the one in front (see `input_mac.rs` / `input_win.rs`).
     Wake,
-    Mouse(Mouse, f64, f64, u32),
+    /// Kind, x, y, click count, modifier keys held (the `key` of it is unused).
+    Mouse(Mouse, f64, f64, u32, Key),
     /// Wheel at a point: x, y, dx, dy.
     Wheel(f64, f64, f64, f64),
     Text(String),
@@ -596,7 +601,8 @@ fn tools() -> Value {
         {"name": "read_page", "description": "Read the page: address, title, the visible text, and the interactive elements (links, buttons, fields) with numbers to use in click, type and scroll.",
          "inputSchema": {"type": "object", "properties": {"tab": tab_prop(), "max_chars": {"type": "integer", "description": "Text limit (default 15000)."}}}, "annotations": ro},
         {"name": "click", "description": "Click an element with native mouse input: by its number from read_page/find (ref), CSS selector, role + name, its visible text, or a page point (x, y). Waits until it is visible, still and not covered. double=true for a double click.",
-         "inputSchema": {"type": "object", "properties": loc_props(json!({"double": {"type": "boolean"}, "x": xy, "y": xy}))}},
+         "inputSchema": {"type": "object", "properties": loc_props(json!({"double": {"type": "boolean"}, "x": xy, "y": xy,
+            "modifiers": {"type": "array", "items": {"type": "string", "enum": ["Shift", "Alt", "Meta", "Control", "ControlOrMeta"]}, "description": "Keys held during the click."}}))}},
         {"name": "type", "description": "Type text into a field with native input, located by ref, selector, role + name or field (its label/placeholder text); without any of them into the focused element. Works in rich text editors. Replaces its text unless append is true. For a select box, picks the option with this label or value. submit=true presses Enter afterwards.",
          "inputSchema": {"type": "object", "properties": type_props(), "required": ["text"]}},
         {"name": "press_key", "description": "Press a key in the focused element (or in the element given): Enter, Escape, Tab, Backspace, Delete, ArrowUp/Down/Left/Right, PageUp/PageDown, Home, End, or one character; with modifiers like Control+a, Meta+Enter, Shift+Tab. Copy and paste shortcuts never touch the user's clipboard.",
@@ -635,7 +641,9 @@ fn tools() -> Value {
         {"name": "screenshot", "description": "Screenshot of the tab's visible area (PNG), also of a tab in the background.",
          "inputSchema": {"type": "object", "properties": {"tab": tab_prop()}}, "annotations": ro},
         {"name": "evaluate", "description": "Run JavaScript in the page and get its result as JSON; a promise is awaited. `script` is a function body: use return (await is allowed). With ref, selector or role the element is `el`.",
-         "inputSchema": {"type": "object", "properties": {"script": {"type": "string"}, "arg": {"description": "Any JSON value, available as `arg`."}, "ref": {"type": "integer"}, "selector": {"type": "string"}, "role": {"type": "string"}, "name": {"type": "string"}, "nth": {"type": "integer"}, "timeout": {"type": "number", "description": "Seconds for a promise, default 30."}, "tab": tab_prop()}, "required": ["script"]}},
+         "inputSchema": {"type": "object", "properties": {"script": {"type": "string"}, "arg": {"description": "Any JSON value, available as `arg`."}, "ref": {"type": "integer"}, "selector": {"type": "string"}, "role": {"type": "string"}, "name": {"type": "string"}, "nth": {"type": "integer"}, "frame": {"type": "integer", "description": "Run it in this frame (id from list_frames)."}, "timeout": {"type": "number", "description": "Seconds for a promise, default 30."}, "tab": tab_prop()}, "required": ["script"]}},
+        {"name": "list_frames", "description": "The frames of the page as JSON (id, address), also frames of other sites that the other tools cannot see into: read one with evaluate and frame (macOS only).",
+         "inputSchema": {"type": "object", "properties": {"tab": tab_prop()}}, "annotations": ro},
     ])
 }
 
@@ -653,6 +661,8 @@ fn text_result(text: &str, error: bool) -> Value {
 struct Page<'a> {
     proxy: &'a EventLoopProxy<Ev>,
     tab: Option<u32>,
+    /// Scripts run in this frame instead of the page (`evaluate` with `frame`).
+    frame: Option<u64>,
 }
 
 /// How an action reached the page, for the tool's answer.
@@ -682,7 +692,11 @@ impl Page<'_> {
 
     /// Runs a function body in the page; its JSON value.
     fn eval(&self, js: String) -> Result<Value, String> {
-        let mut v = self.call(Cmd::Eval(self.tab, js), Duration::from_secs(20))?;
+        let cmd = match self.frame {
+            Some(f) => Cmd::EvalIn(self.tab, f, js),
+            None => Cmd::Eval(self.tab, js),
+        };
+        let mut v = self.call(cmd, Duration::from_secs(20))?;
         match v.get("error").and_then(|e| e.as_str()) {
             Some(e) => Err(e.to_string()),
             None => Ok(v["value"].take()),
@@ -769,7 +783,7 @@ impl Page<'_> {
         let mark = LAST_MARK.fetch_add(1, Ordering::Relaxed);
         let old = self.page(&format!("H0.mark={mark};return location.href")).ok();
         let v = go()?;
-        let p = Page { proxy: self.proxy, tab: v["tab"].as_u64().and_then(|t| u32::try_from(t).ok()).or(self.tab) };
+        let p = Page { proxy: self.proxy, tab: v["tab"].as_u64().and_then(|t| u32::try_from(t).ok()).or(self.tab), frame: None };
         let target = v["url"].as_str().unwrap_or("").to_string();
         let until = Instant::now() + timeout;
         loop {
@@ -807,12 +821,13 @@ impl Page<'_> {
     }
 
     fn click_at(&self, at: Result<Value, String>, double: bool, a: &Value) -> Result<How, String> {
+        let held = held_keys(a)?;
         let why = match at {
             Ok(v) => {
                 let (x, y) = (num(&v["x"]), num(&v["y"]));
-                let mut steps = vec![Native::Wake, Native::Mouse(Mouse::Move, x, y, 0), Native::Mouse(Mouse::Down, x, y, 1), Native::Mouse(Mouse::Up, x, y, 1)];
+                let mut steps = vec![Native::Wake, mouse(Mouse::Move, x, y, 0), Native::Mouse(Mouse::Down, x, y, 1, held.clone()), Native::Mouse(Mouse::Up, x, y, 1, held.clone())];
                 if double {
-                    steps.extend([Native::Mouse(Mouse::Down, x, y, 2), Native::Mouse(Mouse::Up, x, y, 2)]);
+                    steps.extend([Native::Mouse(Mouse::Down, x, y, 2, held.clone()), Native::Mouse(Mouse::Up, x, y, 2, held.clone())]);
                 }
                 match self.native(steps) {
                     Ok(()) => {
@@ -828,7 +843,7 @@ impl Page<'_> {
             }
             Err(why) => why,
         };
-        if !js_allowed(a) {
+        if !js_allowed(a) || held != Key::default() {
             return Err(format!("Native click failed: {why}."));
         }
         self.files(Files::Watch, Duration::from_secs(5))?;
@@ -841,7 +856,7 @@ impl Page<'_> {
             Ok(v) => {
                 let (x, y) = (num(&v["x"]), num(&v["y"]));
                 // Two moves: the first one enters the element.
-                match self.native(vec![Native::Wake, Native::Mouse(Mouse::Move, x - 1.0, y, 0), Native::Mouse(Mouse::Move, x, y, 0)]) {
+                match self.native(vec![Native::Wake, mouse(Mouse::Move, x - 1.0, y, 0), mouse(Mouse::Move, x, y, 0)]) {
                     Ok(()) if v["tag"] == "IFRAME" || self.landed("mousemove", v["ev"]["mousemove"].as_u64().unwrap_or(0), Duration::from_secs(1)) => return Ok(How::Native),
                     Ok(()) => NOT_SEEN.to_string(),
                     Err(e) => e,
@@ -947,24 +962,24 @@ impl Page<'_> {
             return Ok(How::Js("drag and drop of a page element needs the real mouse otherwise".into()));
         }
         let (x, y) = (num(&v["x"]), num(&v["y"]));
-        self.native(vec![Native::Wake, Native::Mouse(Mouse::Move, x, y, 0), Native::Mouse(Mouse::Down, x, y, 1)])?;
+        self.native(vec![Native::Wake, mouse(Mouse::Move, x, y, 0), mouse(Mouse::Down, x, y, 1)])?;
         // The target is located with the button down: some pages show drop zones only then.
         let (tx, ty) = match to_spec {
             None => (num(&to["x"]), num(&to["y"])),
             Some(t) => match self.ready(&format!("return __aim({t},{{n}},true)"), Instant::now() + secs(a, 3.0)) {
                 Ok(v) => (num(&v["x"]), num(&v["y"])),
                 Err((_, e)) => {
-                    let _ = self.native(vec![Native::Mouse(Mouse::Up, x, y, 1)]);
+                    let _ = self.native(vec![mouse(Mouse::Up, x, y, 1)]);
                     return Err(e);
                 }
             },
         };
         for i in 1..=12 {
             let f = f64::from(i) / 12.0;
-            self.native(vec![Native::Mouse(Mouse::Drag, x + (tx - x) * f, y + (ty - y) * f, 1)])?;
+            self.native(vec![mouse(Mouse::Drag, x + (tx - x) * f, y + (ty - y) * f, 1)])?;
             std::thread::sleep(Duration::from_millis(12));
         }
-        self.native(vec![Native::Mouse(Mouse::Drag, tx, ty, 1), Native::Mouse(Mouse::Up, tx, ty, 1)])?;
+        self.native(vec![mouse(Mouse::Drag, tx, ty, 1), mouse(Mouse::Up, tx, ty, 1)])?;
         if self.landed("mousedown", v["ev"]["mousedown"].as_u64().unwrap_or(0), Duration::from_secs(2)) { Ok(How::Native) } else { Err(format!("{NOT_SEEN}.")) }
     }
 
@@ -1104,6 +1119,24 @@ fn parse_key(s: &str) -> Key {
     k
 }
 
+/// A mouse step without modifier keys.
+fn mouse(k: Mouse, x: f64, y: f64, clicks: u32) -> Native {
+    Native::Mouse(k, x, y, clicks, Key::default())
+}
+
+/// `modifiers` of a click.
+fn held_keys(a: &Value) -> Result<Key, String> {
+    let names: Vec<&str> = a["modifiers"].as_array().map(|m| m.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    if let Some(bad) = names.iter().find(|m| !["Shift", "Alt", "Meta", "Control", "ControlOrMeta"].contains(m)) {
+        return Err(format!("Unknown modifier {bad}."));
+    }
+    let k = parse_key(&format!("{}+x", names.join("+")));
+    if cfg!(target_os = "macos") && k.ctrl {
+        return Err("Control+click opens the context menu on a Mac: use Meta or ControlOrMeta.".into());
+    }
+    Ok(Key { key: String::new(), ..k })
+}
+
 /// Select all, undo and the clipboard shortcuts work with Control and Meta on both systems.
 fn platform_key(k: &Key) -> Key {
     let mut k = k.clone();
@@ -1128,7 +1161,11 @@ fn js_str(s: &str) -> String {
 }
 
 fn run_tool(proxy: &EventLoopProxy<Ev>, name: &str, a: &Value) -> Value {
-    run(&Page { proxy, tab: a["tab"].as_u64().and_then(|t| u32::try_from(t).ok()) }, name, a).unwrap_or_else(|e| text_result(&e, true))
+    let frame = a["frame"].as_u64();
+    if frame.is_some() && name != "evaluate" {
+        return text_result("frame works with evaluate only.", true);
+    }
+    run(&Page { proxy, tab: a["tab"].as_u64().and_then(|t| u32::try_from(t).ok()), frame }, name, a).unwrap_or_else(|e| text_result(&e, true))
 }
 
 fn run(p: &Page, name: &str, a: &Value) -> Result<Value, String> {
@@ -1155,7 +1192,7 @@ fn run(p: &Page, name: &str, a: &Value) -> Result<Value, String> {
         "open_tab" | "navigate" => {
             let url = agent_url(a["url"].as_str().ok_or("url is required")?)?;
             let cmd = if name == "open_tab" { Cmd::NewTab(url.clone(), a["background"] == true) } else { Cmd::Navigate(p.tab, url.clone()) };
-            let fresh = Page { proxy: p.proxy, tab: if name == "open_tab" { Some(u32::MAX) } else { p.tab } };
+            let fresh = Page { proxy: p.proxy, tab: if name == "open_tab" { Some(u32::MAX) } else { p.tab }, frame: None };
             let (tab, loaded) = fresh.load(
                 || {
                     let mut v = p.call(cmd, Duration::from_secs(20))?;
@@ -1166,7 +1203,7 @@ fn run(p: &Page, name: &str, a: &Value) -> Result<Value, String> {
                 secs(a, 30.0),
             )?;
             let note = if loaded { "" } else { " (still loading)" };
-            Ok(text_result(&format!("tab {}{note}\n{}", tab.unwrap_or(0), Page { proxy: p.proxy, tab }.line()), false))
+            Ok(text_result(&format!("tab {}{note}\n{}", tab.unwrap_or(0), Page { proxy: p.proxy, tab, frame: None }.line()), false))
         }
         "go_back" | "go_forward" | "reload" => {
             let act = match name {
@@ -1220,7 +1257,7 @@ fn run(p: &Page, name: &str, a: &Value) -> Result<Value, String> {
         }
         "hover" => {
             if let Some((x, y)) = point(a) {
-                p.native(vec![Native::Wake, Native::Mouse(Mouse::Move, x, y, 0)])?;
+                p.native(vec![Native::Wake, mouse(Mouse::Move, x, y, 0)])?;
                 return Ok(text_result(&format!("Mouse at {x}, {y} (native input)."), false));
             }
             let how = p.hover(&loc(a)?, a)?;
@@ -1241,7 +1278,7 @@ fn run(p: &Page, name: &str, a: &Value) -> Result<Value, String> {
                 Some("drag") => Mouse::Drag,
                 _ => Mouse::Move,
             };
-            p.native(vec![Native::Wake, Native::Mouse(k, x, y, u32::from(k != Mouse::Move))])?;
+            p.native(vec![Native::Wake, mouse(k, x, y, u32::from(k != Mouse::Move))])?;
             Ok(text_result("Done (native input).", false))
         }
         "type" => {
@@ -1431,6 +1468,10 @@ fn run(p: &Page, name: &str, a: &Value) -> Result<Value, String> {
             let v = p.call(Cmd::Screenshot(p.tab), Duration::from_secs(20))?;
             Ok(json!({"content": [{"type": "image", "data": v["png"], "mimeType": "image/png"}]}))
         }
+        "list_frames" => {
+            p.eval("return 1".into())?; // refuses a page with a filled password
+            Ok(text_result(&p.call(Cmd::Frames(p.tab), Duration::from_secs(10))?.to_string(), false))
+        }
         "evaluate" => {
             let v = p.evaluate(a, secs(a, 30.0))?;
             Ok(text_result(&serde_json::to_string_pretty(&v).unwrap_or_default(), false))
@@ -1560,6 +1601,9 @@ fn agent_url(u: &str) -> Result<String, String> {
     }
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") || lower == "about:blank" {
+        if lower != "about:blank" && crate::load_target(&url) == "about:blank" {
+            return Err(format!("Not a valid address: {url}"));
+        }
         Ok(url)
     } else {
         Err("Only http and https addresses can be opened by AI agents.".into())
@@ -1785,13 +1829,27 @@ impl App {
                 },
                 Err(e) => Err(e),
             },
+            Cmd::Frames(id) => match self.agent_look(id) {
+                Ok(i) => match &self.tabs[i].view {
+                    Some(v) => return crate::frames::page_frames(v, move |r| drop(tx.send(r))),
+                    None => Err("The tab has no page.".into()),
+                },
+                Err(e) => Err(e),
+            },
+            Cmd::EvalIn(id, frame, body) => match self.agent_look(id) {
+                Ok(i) => match &self.tabs[i].view {
+                    Some(v) => return crate::frames::eval_in(v, frame, &wrap(&body), move |r| drop(tx.send(r.map(|s| parse_eval(&s))))),
+                    None => Err("The tab has no page.".into()),
+                },
+                Err(e) => Err(e),
+            },
             Cmd::Native(id, steps) => self.agent_look(id).and_then(|i| {
                 let v = self.tabs[i].view.as_ref().ok_or("The tab has no page.")?;
                 input::files_watch(v);
                 for n in steps {
                     match n {
                         Native::Wake => input::wake(v),
-                        Native::Mouse(k, x, y, c) => input::mouse(v, k, x, y, c)?,
+                        Native::Mouse(k, x, y, c, held) => input::mouse(v, k, x, y, c, &held)?,
                         Native::Wheel(x, y, dx, dy) => input::wheel(v, x, y, dx, dy)?,
                         Native::Text(t) => input::text(v, &t)?,
                         Native::Key(k) => input::key(v, &k)?,
@@ -1942,6 +2000,15 @@ mod tests {
             assert_eq!((k.ctrl, k.meta), (!mac, mac), "{s}");
         }
         assert!(platform_key(&parse_key("Control+k")).ctrl);
+    }
+
+    #[test]
+    fn click_modifiers() {
+        let k = held_keys(&json!({"modifiers": ["Shift", "Alt"]})).unwrap();
+        assert_eq!((k.key.as_str(), k.shift, k.alt, k.ctrl, k.meta), ("", true, true, false, false));
+        assert_eq!(held_keys(&json!({})).unwrap(), Key::default());
+        assert!(held_keys(&json!({"modifiers": ["Hyper"]})).is_err());
+        assert_eq!(held_keys(&json!({"modifiers": ["Control"]})).is_err(), cfg!(target_os = "macos"));
     }
 
     #[test]

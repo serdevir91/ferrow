@@ -9,6 +9,7 @@ mod agent;
 mod ask_ai;
 mod blocking;
 mod connect;
+mod frames;
 mod home;
 mod layout;
 mod look;
@@ -286,7 +287,45 @@ fn load_target(url: &str) -> String {
             return format!("http://ferrow.{rest}");
         }
     }
+    parseable(url)
+}
+
+/// wry unwraps `NSURL(string:)`, so one address macOS cannot parse (`https://a:b.c`, typed as `a:b.c`) would
+/// end the whole browser. Such an address gets its odd characters escaped; if that does not help, an empty page loads.
+#[cfg(target_os = "macos")]
+fn parseable(url: &str) -> String {
+    use objc2_foundation::{NSString, NSURL};
+    let ok = |u: &str| NSURL::URLWithString(&NSString::from_str(u)).is_some();
+    if ok(url) {
+        return url.to_string();
+    }
+    let mut out = String::with_capacity(url.len() + 16);
+    for b in url.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~:/?#@!$&'()*+,;=%".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    if ok(&out) { out } else { "about:blank".into() }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn parseable(url: &str) -> String {
     url.to_string()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn broken_addresses_do_not_crash() {
+    for same in ["https://example.com/a?b=%20c#d", "ferrow://home/", "data:text/html,hi"] {
+        assert_eq!(load_target(same), same);
+    }
+    for bad in ["http://[bad/", "http://exa mple.com/", "https://data:text/html,<p>a</p>", "https://a:b.c", ""] {
+        let u = load_target(bad);
+        assert!(u == "about:blank" || objc2_foundation::NSURL::URLWithString(&objc2_foundation::NSString::from_str(&u)).is_some(), "{bad}");
+    }
+    assert_eq!(load_target("https://a:b.c"), "about:blank");
 }
 
 /// Inverse of [`load_target`]: maps what a webview reports back to Ferrow's own URL.
@@ -1113,7 +1152,8 @@ fn main() {
     let window = WindowBuilder::new()
         .with_title("Ferrow")
         .with_visible(false) // shown once the toolbar has painted (`show_window`)
-        .with_inner_size(LogicalSize::new(1280.0, 820.0))
+        // Scripts get a large page: dashboards switch to their narrow layout below about 1300 px.
+        .with_inner_size(if automation { LogicalSize::new(1400.0, 950.0) } else { LogicalSize::new(1280.0, 820.0) })
         .with_min_inner_size(LogicalSize::new(480.0, 320.0))
         .with_visible(!automation)
         .with_focused(!automation);

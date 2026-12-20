@@ -227,6 +227,13 @@ class Ferrow:
         """Runs a function body in the page (use return, await is allowed); gives back the JSON value."""
         return json.loads(self.text("evaluate", script=script, arg=arg) or "null")
 
+    def frames(self) -> list:
+        """Frames of the page, also of other sites: [{"id", "url"}]. `eval_in` runs a script in one (macOS)."""
+        return json.loads(self.text("list_frames"))
+
+    def eval_in(self, frame: int, script: str, arg: Any = None) -> Any:
+        return json.loads(self.text("evaluate", frame=frame, script=script, arg=arg) or "null")
+
     def choose_files(self, paths: list, timeout: float = 10) -> str:
         """Answers the file dialog the page opened ([] cancels it)."""
         return self.text("choose_files", paths=[str(Path(p).resolve()) for p in paths], timeout=timeout)
@@ -306,6 +313,13 @@ def _glob(url: str) -> str:
     return f"^{out}$"
 
 
+def _held(button: str, modifiers: Optional[List[str]]) -> Optional[List[str]]:
+    """Modifier keys of a click; other mouse buttons do not exist here (they would open the real context menu)."""
+    if button != "left":
+        raise FerrowError(f"Only left clicks are possible (button={button!r}).")
+    return list(modifiers) if modifiers else None
+
+
 def _paths(files: Any) -> List[str]:
     files = [files] if isinstance(files, (str, os.PathLike)) else list(files)
     return [str(Path(f).resolve()) for f in files]
@@ -320,12 +334,18 @@ def launch(profile: Optional[str] = None, *, timeout: float = 60_000, js_events:
     if not api._connect():
         args = [_binary(), *([] if profile in (None, "", "default") else ["--profile", profile]), "--automation"]
         flags = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+        app = args[0].partition(".app/Contents/MacOS/")[0] + ".app" if ".app/Contents/MacOS/" in args[0] else None
+        if app:  # macOS brings an app started from its binary to the front; `open -g` does not. -W: lives as long as Ferrow
+            data = os.environ.get("FERROW_DATA")
+            args = ["open", "-W", "-g", "-n", *(["--env", f"FERROW_DATA={data}"] if data else []), "-a", app, "--args", *args[1:]]
         started = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **flags)
         until = time.time() + timeout / 1000
         while not api._connect():
             code = started.poll()
             if code == 3:
                 raise FerrowError("AI agent access is turned off in this profile (Ferrow: Settings > AI agents).")
+            if app and code is not None and not api._connect():  # `open` hides Ferrow's own exit code
+                raise FerrowError("Ferrow ended while starting. Is AI agent access turned off in this profile (Settings > AI agents)?")
             if code is not None and code != 0:
                 raise FerrowError(f"Ferrow ended while starting (exit code {code}).")
             if time.time() > until:
@@ -475,8 +495,9 @@ class Locator(_Scope):
     def _do(self, tool: str, timeout: Optional[float] = None, **args: Any) -> str:
         return self.page._do(tool, timeout, locator=self._chain, strict=True, desc=self._desc, **args)
 
-    def click(self, *, timeout: Optional[float] = None, force: bool = False, click_count: int = 1, **_: Any) -> None:
-        self._do("click", timeout, force=force, double=click_count == 2)
+    def click(self, *, timeout: Optional[float] = None, force: bool = False, click_count: int = 1, button: str = "left",
+              modifiers: Optional[List[str]] = None, **_: Any) -> None:
+        self._do("click", timeout, force=force, double=click_count == 2, modifiers=_held(button, modifiers))
 
     def dblclick(self, *, timeout: Optional[float] = None, force: bool = False, **_: Any) -> None:
         self._do("click", timeout, force=force, double=True)
@@ -816,9 +837,9 @@ class Mouse:
         self._down = False
         self._page._do("mouse", action="up", x=self._x, y=self._y)
 
-    def click(self, x: float, y: float, *, click_count: int = 1, **_: Any) -> None:
+    def click(self, x: float, y: float, *, click_count: int = 1, button: str = "left", modifiers: Optional[List[str]] = None, **_: Any) -> None:
         self._x, self._y = x, y
-        self._page._do("click", x=x, y=y, double=click_count == 2)
+        self._page._do("click", x=x, y=y, double=click_count == 2, modifiers=_held(button, modifiers))
 
     def dblclick(self, x: float, y: float, **_: Any) -> None:
         self.click(x, y, click_count=2)
