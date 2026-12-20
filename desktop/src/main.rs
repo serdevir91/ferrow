@@ -24,6 +24,9 @@ mod system;
 mod update;
 mod vault;
 mod secure;
+mod import;
+#[cfg(not(feature = "mas"))]
+mod browsers;
 #[cfg(windows)]
 mod win;
 
