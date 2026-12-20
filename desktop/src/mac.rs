@@ -982,3 +982,37 @@ pub fn ask_default_browser() -> bool {
     alert.addButtonWithTitle(&NSString::from_str("Not now"));
     alert.runModal() == NSAlertFirstButtonReturn
 }
+
+/// CoreGraphics colour, only passed from one AppKit call to the next.
+#[repr(C)]
+struct CGColor {
+    _p: [u8; 0],
+}
+
+// SAFETY: `CGColorRef` is an opaque pointer with this encoding.
+unsafe impl objc2::RefEncode for CGColor {
+    const ENCODING_REF: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGColor", &[]));
+}
+
+/// Paints the part of a resized page that WebKit has not drawn yet in the page's own background
+/// colour. Without it a page that grows (the side panel closes) shows WebKit's grey or white for
+/// a few frames.
+pub fn page_backdrop(v: &WebView) {
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, sel};
+    let wk = v.webview();
+    // SAFETY: main thread (all window code); plain getters and a setter on live objects, all nil-checked.
+    unsafe {
+        let has: bool = msg_send![&*wk, respondsToSelector: sel!(underPageBackgroundColor)]; // macOS 12
+        if !has {
+            return;
+        }
+        let color: *mut AnyObject = msg_send![&*wk, underPageBackgroundColor];
+        let layer: *mut AnyObject = msg_send![&*wk, layer];
+        if color.is_null() || layer.is_null() {
+            return;
+        }
+        let cg: *mut CGColor = msg_send![color, CGColor];
+        let _: () = msg_send![layer, setBackgroundColor: cg];
+    }
+}
