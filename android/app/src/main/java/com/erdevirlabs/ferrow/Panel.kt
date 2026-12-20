@@ -97,6 +97,11 @@ class Panel(private val ui: Ui, private val host: PanelHost) {
             NOTES -> notes()
             DOWNLOADS -> downloads()
         }
+        // Section change: the new list rises in softly.
+        if (Motion.on && content.isAttachedToWindow) {
+            content.alpha = 0f; content.translationY = ui.dp(10).toFloat()
+            content.animate().alpha(1f).translationY(0f).setDuration(240).setInterpolator(Motion.standard).start()
+        }
     }
 
     private fun empty(text: String) = content.addView(ui.text(text, 14f, pal.dim).apply {

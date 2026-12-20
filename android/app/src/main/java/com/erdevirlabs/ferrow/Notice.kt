@@ -7,8 +7,6 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.Window
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
 import java.util.WeakHashMap
@@ -31,8 +29,8 @@ class Notice private constructor(private val act: Activity, private val ui: Ui) 
         ellipsize = TextUtils.TruncateAt.END
         gravity = Gravity.CENTER
         setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8))
-        background = ui.round(ui.pal.card, 10, 1, ui.pal.stroke)
-        elevation = ui.dp(4).toFloat()
+        // Glass card, no outline and no shadow (a shadow shows through a see-through fill).
+        background = Glass.surface(ui, ui.pal.card, 10, opacity = Glass.opacity(ui.pal, false))
         visibility = View.GONE
     }
     private var shown = false
@@ -70,7 +68,7 @@ class Notice private constructor(private val act: Activity, private val ui: Ui) 
         }
         bar.visibility = View.VISIBLE
         shown = true
-        bar.animate().alpha(1f).translationY(0f).scaleX(1f).setDuration(260).setInterpolator(OvershootInterpolator(1.1f)).withEndAction(null).start()
+        bar.animate().alpha(1f).translationY(0f).scaleX(1f).setDuration(380).setInterpolator(Motion.spring).withEndAction(null).start()
         act.window.decorView.postDelayed(hideTask, 2000)
     }
 
@@ -79,7 +77,7 @@ class Notice private constructor(private val act: Activity, private val ui: Ui) 
         shown = false
         act.window.decorView.removeCallbacks(hideTask)
         bar.animate().cancel()
-        bar.animate().alpha(0f).translationY(-ui.dp(18).toFloat()).setDuration(170).setInterpolator(DecelerateInterpolator())
+        bar.animate().alpha(0f).translationY(-ui.dp(18).toFloat()).setDuration(200).setInterpolator(Motion.exit)
             .withEndAction { if (!shown) bar.visibility = View.GONE }.start()
     }
 

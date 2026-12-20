@@ -89,6 +89,7 @@ class Ui(val ctx: Activity, val pal: Palette) {
             background = ripple(radius = sizeDp / 2)
             isClickable = true
             setOnClickListener { onClick() }
+            Motion.press(this, 0.86f)
         }
     }
 
@@ -105,13 +106,25 @@ class Ui(val ctx: Activity, val pal: Palette) {
         views.forEach { addView(it) }
     }
 
-    fun dialog(): AlertDialog.Builder = AlertDialog.Builder(ctx,
-        if (pal.light) android.R.style.Theme_DeviceDefault_Light_Dialog_Alert else android.R.style.Theme_DeviceDefault_Dialog_Alert)
+    /** Alert dialog on a glass card (radius 10, no outline) with the screen behind it blurred where the device can. */
+    fun dialog(): AlertDialog.Builder = object : AlertDialog.Builder(ctx,
+        if (pal.light) android.R.style.Theme_DeviceDefault_Light_Dialog_Alert else android.R.style.Theme_DeviceDefault_Dialog_Alert) {
+        override fun create(): AlertDialog = super.create().also { d ->
+            val w = d.window ?: return@also
+            val blurred = Glass.blurBehind(w, this@Ui)
+            w.setBackgroundDrawable(android.graphics.drawable.InsetDrawable(
+                Glass.surface(this@Ui, pal.card, opacity = Glass.opacity(pal, blurred)), dp(16), dp(24), dp(16), dp(24)))
+            w.setDimAmount(if (blurred) 0.28f else 0.5f)
+        }
+    }
 
     /** Colors the system bars and pads [root] for them (edge to edge on Android 15+). */
     fun systemBars(root: View, statusColor: Int = pal.bar, navColor: Int = pal.bar) {
-        @Suppress("DEPRECATION") ctx.window.statusBarColor = statusColor
-        @Suppress("DEPRECATION") ctx.window.navigationBarColor = navColor
+        // Colour changes fade (ArgbEvaluator); Android 15+ draws the bars over our own root background instead.
+        if (Build.VERSION.SDK_INT < 35) {
+            @Suppress("DEPRECATION") Motion.color(ctx.window.statusBarColor, statusColor) { @Suppress("DEPRECATION") ctx.window.statusBarColor = it }
+            @Suppress("DEPRECATION") Motion.color(ctx.window.navigationBarColor, navColor) { @Suppress("DEPRECATION") ctx.window.navigationBarColor = it }
+        }
         if (Build.VERSION.SDK_INT >= 30) {
             val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             ctx.window.insetsController?.setSystemBarsAppearance(if (pal.light) mask else 0, mask)

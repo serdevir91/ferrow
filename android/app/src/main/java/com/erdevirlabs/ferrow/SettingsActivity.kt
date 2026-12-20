@@ -43,6 +43,7 @@ open class SettingsActivity : Activity() {
         setContentView(root)
         ui.systemBars(root)
         build()
+        Motion.fadeIn(this) // theme or accent just changed: the old look fades out
     }
 
     private fun rebuild() { list.removeAllViews(); build() }
@@ -65,8 +66,8 @@ open class SettingsActivity : Activity() {
 
         section("Appearance")
         choice("Theme", listOf("system" to "Follow system", "light" to "Light", "dark" to "Dark", "black" to "Black (AMOLED)"),
-            { p.theme }) { p.theme = it; recreate() }
-        choice("Accent color", Palette.ACCENTS.keys.map { it to it.replaceFirstChar(Char::uppercase) }, { p.accent }) { p.accent = it; recreate() }
+            { p.theme }) { p.theme = it; Motion.recreate(this) }
+        choice("Accent color", Palette.ACCENTS.keys.map { it to it.replaceFirstChar(Char::uppercase) }, { p.accent }) { p.accent = it; Motion.recreate(this) }
 
         section("Layout")
         choice("Address bar position", listOf("top" to "Top", "bottom" to "Bottom (one-handed)"),

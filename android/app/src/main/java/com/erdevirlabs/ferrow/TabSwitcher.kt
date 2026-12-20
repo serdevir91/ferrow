@@ -39,6 +39,9 @@ class TabSwitcher(
     private lateinit var topBar: View
     private lateinit var bottomBar: View
     private var hiding = false
+    private lateinit var glass: View
+    /** The browser behind the manager; blurred while it is open (Android 12+). */
+    var backdrop: View? = null
     val view: FrameLayout
 
     init {
@@ -75,6 +78,7 @@ class TabSwitcher(
             setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
             contentDescription = label
             setOnClickListener { onClick(this) }
+            Motion.press(this)
         }
         val bottom = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -88,11 +92,17 @@ class TabSwitcher(
         topBar = top; bottomBar = bottom
         val column = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pal.bg)
+            // Glass over the blurred page; nearly solid where nothing blurs behind it.
+            background = Glass.surface(ui, pal.bg, 0, opacity = when {
+                !Glass.blurs -> 0xF7
+                pal.bg == 0xFF000000.toInt() -> 0xD4
+                else -> 0xBC
+            })
             addView(top, LinearLayout.LayoutParams(-1, ui.dp(56)))
             addView(deck, LinearLayout.LayoutParams(-1, 0, 1f))
             addView(bottom, LinearLayout.LayoutParams(-1, -2))
         }
+        glass = column
         view = FrameLayout(ui.ctx).apply {
             addView(column, FrameLayout.LayoutParams(-1, -1))
             visibility = View.GONE
@@ -103,28 +113,36 @@ class TabSwitcher(
     val isShown get() = view.visibility == View.VISIBLE
 
     fun show() {
+        val again = hiding
         hiding = false
         deck.pos = host.active.toFloat()
         refresh()
-        view.animate().cancel()
+        view.animate().cancel(); deck.animate().cancel()
         view.alpha = 1f
         view.visibility = View.VISIBLE
-        // Zoom out from the page into the deck; bars slide in.
-        deck.scaleX = 1.12f; deck.scaleY = 1.12f; deck.alpha = 0f
-        deck.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(240).setInterpolator(DecelerateInterpolator(1.6f)).start()
+        if (!again) Glass.hold(backdrop, true)
+        if (!Motion.on) { deck.scaleX = 1f; deck.scaleY = 1f; deck.alpha = 1f; glass.alpha = 1f; return }
+        // The page shrinks into its card: the deck zooms out from full-screen size while the glass and blur fade in.
+        val zoom = 1f / 0.74f
+        deck.pivotX = deck.width / 2f; deck.pivotY = deck.height / 2f
+        deck.scaleX = zoom; deck.scaleY = zoom; deck.alpha = 0f
+        deck.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(380).setInterpolator(Motion.enter).start()
+        glass.alpha = 0f
+        glass.animate().alpha(1f).setDuration(220).setInterpolator(Motion.standard).start()
         topBar.translationY = -ui.dp(24).toFloat(); topBar.alpha = 0f
-        topBar.animate().translationY(0f).alpha(1f).setDuration(220).setStartDelay(40).start()
+        topBar.animate().translationY(0f).alpha(1f).setDuration(360).setStartDelay(60).setInterpolator(Motion.spring).start()
         bottomBar.translationY = ui.dp(40).toFloat(); bottomBar.alpha = 0f
-        bottomBar.animate().translationY(0f).alpha(1f).setDuration(240).setStartDelay(40).setInterpolator(DecelerateInterpolator(1.6f)).start()
+        bottomBar.animate().translationY(0f).alpha(1f).setDuration(400).setStartDelay(60).setInterpolator(Motion.spring).start()
     }
 
-    /** Fades out with a small zoom in toward the page; [animated] false hides at once. */
+    /** Zooms the deck back toward the page while the glass and blur fade; [animated] false hides at once. */
     fun hide(animated: Boolean = true) {
         if (view.visibility == View.GONE || hiding) return
-        if (!animated) { view.visibility = View.GONE; onHide(); return }
+        Glass.hold(backdrop, false, animate = animated)
+        if (!animated || !Motion.on) { view.visibility = View.GONE; deck.scaleX = 1f; deck.scaleY = 1f; onHide(); return }
         hiding = true
-        deck.animate().scaleX(1.08f).scaleY(1.08f).setDuration(170).start()
-        view.animate().alpha(0f).setDuration(170).withEndAction {
+        deck.animate().scaleX(1.16f).scaleY(1.16f).setDuration(220).setInterpolator(Motion.exit).start()
+        view.animate().alpha(0f).setDuration(220).setInterpolator(Motion.standard).withEndAction {
             hiding = false
             view.visibility = View.GONE
             view.alpha = 1f
@@ -138,7 +156,8 @@ class TabSwitcher(
         if (hiding) return
         host.switchTo(host.tabs.indexOf(t))
         card.bringToFront()
-        card.animate().scaleX(1.22f).scaleY(1.22f).setDuration(170).setInterpolator(DecelerateInterpolator()).start()
+        // The card grows back to full screen (1 / card width share) while the manager fades.
+        card.animate().scaleX(1.35f).scaleY(1.35f).setDuration(240).setInterpolator(Motion.standard).start()
         hide()
     }
 
@@ -345,7 +364,7 @@ class TabSwitcher(
                             val far = -c.translationY > c.height * 0.25f || (vy < -minFling * 6 && e.actionMasked == MotionEvent.ACTION_UP)
                             if (t.locked && (far || -c.translationY > c.height * 0.05f)) host.closeTab(host.tabs.indexOf(t)) // explains the lock
                             if (far && !t.locked) closeCard(t)
-                            else c.animate().translationY(0f).alpha(1f).setDuration(320).setInterpolator(OvershootInterpolator(1.4f)).start()
+                            else c.animate().translationY(0f).alpha(1f).setDuration(380).setInterpolator(Motion.spring).start()
                         }
                     }
                     mode = 0; target = null
@@ -368,8 +387,8 @@ class TabSwitcher(
         fun closeCard(t: Tab) {
             if (t.locked) { host.closeTab(host.tabs.indexOf(t)); return } // refuses and explains
             val c = cards.firstOrNull { it.tag === t } ?: return
-            c.animate().translationY(-c.height.toFloat()).alpha(0f).scaleX(0.9f).scaleY(0.9f).setDuration(180)
-                .setInterpolator(DecelerateInterpolator()).withEndAction {
+            c.animate().translationY(-c.height.toFloat()).alpha(0f).scaleX(0.9f).scaleY(0.9f).setDuration(200)
+                .setInterpolator(Motion.exit).withEndAction {
                 val i = host.tabs.indexOf(t)
                 if (i < 0) return@withEndAction
                 val old = cards.filter { it !== c }.associate { (it.tag as Tab) to it.translationX }
@@ -387,8 +406,8 @@ class TabSwitcher(
             cards.forEach { c -> old[c.tag as Tab]?.let { shift[c.tag as Tab] = it - c.translationX } }
             if (shift.isEmpty()) return
             ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 260
-                interpolator = DecelerateInterpolator(1.4f)
+                duration = 340
+                interpolator = Motion.spring
                 addUpdateListener { shiftF = it.animatedValue as Float; place() }
                 addListener(object : android.animation.AnimatorListenerAdapter() {
                     override fun onAnimationEnd(a: android.animation.Animator) { shift.clear(); shiftF = 1f; place() }

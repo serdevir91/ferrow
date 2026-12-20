@@ -18,6 +18,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -25,25 +27,41 @@ import android.widget.Switch
 import android.widget.TextView
 import java.text.NumberFormat
 
-/** Bottom sheet: a rounded card that slides up from the bottom; back or a tap outside closes it. */
+/**
+ * Bottom sheet: a glass card that springs up from the bottom over a fading scrim while the activity behind it
+ * blurs (Android 12+); back, a tap outside or pulling the card down closes it. The dialog window fills the
+ * screen (scrim behind the system bars too); the card keeps clear of the navigation bar and the keyboard.
+ */
 class Sheet(val ui: Ui) {
     private val pal = ui.pal
     val body = LinearLayout(ui.ctx).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(ui.dp(20), 0, ui.dp(20), ui.dp(16))
     }
-    val dialog = Dialog(ui.ctx, if (pal.light) android.R.style.Theme_DeviceDefault_Light_Dialog else android.R.style.Theme_DeviceDefault_Dialog)
+    val dialog = Dialog(ui.ctx, if (pal.light) android.R.style.Theme_DeviceDefault_Light_NoActionBar else android.R.style.Theme_DeviceDefault_NoActionBar)
     var onDismiss: (() -> Unit)? = null
     private var scroll: ScrollView? = null
+    private val card = SheetCard()
+    private val scrim = View(ui.ctx).apply {
+        setBackgroundColor(when {
+            Glass.blurs -> if (pal.light) 0x38000000 else 0x5C000000
+            else -> if (pal.light) 0x59000000 else 0x80000000.toInt()
+        })
+        isClickable = true
+        setOnClickListener { dismiss() }
+    }
+    /** What blurs behind the sheet: the activity's content (bars included). */
+    private val backdrop: View? = ui.ctx.findViewById(android.R.id.content)
+    private var blurHeld = false
+    private var closing = false
+    /** Menu-style entry: scale and fade from this screen x (the button that opened it) instead of sliding. */
+    private var fromX = -1f
 
     init {
-        val card = SheetCard().apply {
+        card.apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(pal.card)
-                val r = ui.dp(16).toFloat()
-                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-            }
+            val r = ui.dp(16).toFloat()
+            background = Glass.surface(ui, pal.card, radii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f))
             // Handle strip; the whole card (see SheetCard) can be dragged down to close.
             addView(FrameLayout(ui.ctx).apply {
                 addView(View(ui.ctx).apply { background = ui.round(pal.stroke, 3) },
@@ -52,22 +70,43 @@ class Sheet(val ui: Ui) {
             // List at most 78% of the screen (card about 85% with handle and insets): the dimmed strip above stays tappable to close.
             val maxH = (ui.ctx.resources.displayMetrics.heightPixels * 0.78f).toInt()
             scroll = object : ScrollView(ui.ctx) {
-                override fun onMeasure(w: Int, h: Int) =
-                    super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST))
+                override fun onMeasure(w: Int, h: Int) {
+                    val cap = if (View.MeasureSpec.getMode(h) == View.MeasureSpec.UNSPECIFIED) maxH else minOf(maxH, View.MeasureSpec.getSize(h))
+                    super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST))
+                }
             }.apply { isVerticalScrollBarEnabled = false; addView(body) }
             addView(scroll, LinearLayout.LayoutParams(-1, -2))
-            // Keep the content above the navigation bar on edge-to-edge screens.
+        }
+        val w = ui.ctx.resources.displayMetrics.widthPixels
+        // The card sits above the keyboard and below the status bar; its glass runs on behind the navigation bar.
+        val holder = FrameLayout(ui.ctx).apply {
+            addView(card, FrameLayout.LayoutParams(if (w > ui.dp(600)) ui.dp(600) else -1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
             setOnApplyWindowInsetsListener { v, insets ->
-                val bottom = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.navigationBars()).bottom
-                    else @Suppress("DEPRECATION") insets.systemWindowInsetBottom
-                v.setPadding(0, 0, 0, bottom)
+                val top: Int; val nav: Int; val ime: Int
+                if (Build.VERSION.SDK_INT >= 30) {
+                    top = insets.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
+                    nav = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+                    ime = insets.getInsets(WindowInsets.Type.ime()).bottom
+                } else {
+                    @Suppress("DEPRECATION") top = insets.systemWindowInsetTop
+                    @Suppress("DEPRECATION") nav = insets.stableInsetBottom
+                    @Suppress("DEPRECATION") ime = insets.systemWindowInsetBottom
+                }
+                v.setPadding(0, top, 0, maxOf(0, ime - nav))
+                card.setPadding(0, 0, 0, nav)
                 insets
             }
         }
+        val root = FrameLayout(ui.ctx).apply {
+            addView(scrim, FrameLayout.LayoutParams(-1, -1))
+            addView(holder, FrameLayout.LayoutParams(-1, -1))
+        }
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        dialog.setContentView(card)
-        dialog.setCanceledOnTouchOutside(true)
-        dialog.setOnDismissListener { onDismiss?.invoke() }
+        dialog.setContentView(root)
+        dialog.setOnDismissListener {
+            releaseBlur()
+            onDismiss?.invoke()
+        }
         // Some skins (MIUI/HyperOS) do not route the back gesture to a dialog with predictive back on: close it ourselves.
         dialog.setOnKeyListener { _, code, e ->
             if (code == KeyEvent.KEYCODE_BACK && e.action == KeyEvent.ACTION_UP) { dismiss(); true } else code == KeyEvent.KEYCODE_BACK
@@ -76,16 +115,84 @@ class Sheet(val ui: Ui) {
             android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY) { dismiss() }
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setGravity(Gravity.BOTTOM)
-            val w = ui.ctx.resources.displayMetrics.widthPixels
-            setLayout(minOf(w, ui.dp(600)), ViewGroup.LayoutParams.WRAP_CONTENT)
-            setWindowAnimations(android.R.style.Animation_InputMethod)
-            setDimAmount(0.45f)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setWindowAnimations(0) // the sheet animates itself
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            @Suppress("DEPRECATION") statusBarColor = Color.TRANSPARENT
+            @Suppress("DEPRECATION") navigationBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= 29) { isNavigationBarContrastEnforced = false; isStatusBarContrastEnforced = false }
+            if (Build.VERSION.SDK_INT >= 28) attributes = attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
+            if (Build.VERSION.SDK_INT >= 30) {
+                setDecorFitsSystemWindows(false)
+                val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                insetsController?.setSystemBarsAppearance(if (pal.light) mask else 0, mask)
+            } else {
+                @Suppress("DEPRECATION")
+                decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or (if (pal.light) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
+            }
         }
     }
 
-    fun show() = dialog.show()
-    fun dismiss() { if (dialog.isShowing) dialog.dismiss() }
+    /** Shows the sheet; with [from] (the button that opened it) the card grows out of that spot like a menu. */
+    fun show(from: View? = null) {
+        if (ui.ctx.isFinishing || dialog.isShowing) return
+        fromX = from?.let { val xy = IntArray(2); it.getLocationOnScreen(xy); xy[0] + it.width / 2f } ?: -1f
+        Motion.pressAll(body)
+        closing = false
+        if (!blurHeld) { blurHeld = true; Glass.hold(backdrop, true) }
+        if (Motion.on) {
+            scrim.alpha = 0f
+            card.alpha = 0f // until it has a size to start from
+        }
+        dialog.show()
+        if (!Motion.on) return
+        scrim.animate().alpha(1f).setDuration(260).setInterpolator(Motion.enter).start()
+        card.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                card.viewTreeObserver.removeOnPreDrawListener(this)
+                if (closing) return true
+                if (fromX >= 0f) {
+                    // Menu: scale + fade from the button, a short rise.
+                    val xy = IntArray(2); card.getLocationOnScreen(xy)
+                    card.pivotX = (fromX - xy[0]).coerceIn(0f, card.width.toFloat())
+                    card.pivotY = card.height.toFloat()
+                    card.scaleX = 0.86f; card.scaleY = 0.86f
+                    card.translationY = ui.dp(24).toFloat()
+                    card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(340).setInterpolator(Motion.spring).start()
+                } else {
+                    card.alpha = 1f
+                    card.translationY = card.height.toFloat()
+                    card.animate().translationY(0f).setDuration(420).setInterpolator(Motion.spring).start()
+                }
+                return true
+            }
+        })
+    }
+
+    /** Slides (or shrinks) the card away, fades the scrim and the blur, then closes the window. */
+    fun dismiss() {
+        if (!dialog.isShowing || closing) return
+        closing = true
+        releaseBlur()
+        if (!Motion.on || ui.ctx.isFinishing || card.height == 0) { dialog.dismiss(); return }
+        scrim.animate().cancel()
+        scrim.animate().alpha(0f).setDuration(200).setInterpolator(Motion.standard).start()
+        card.animate().cancel()
+        val a = card.animate().setDuration(220).setInterpolator(Motion.exit)
+        if (fromX >= 0f && card.translationY < card.height / 8f) a.alpha(0f).scaleX(0.9f).scaleY(0.9f).translationY(ui.dp(16).toFloat())
+        else a.translationY(card.height.toFloat())
+        a.withEndAction { if (dialog.isShowing) dialog.dismiss() }.start()
+    }
+
+    private fun releaseBlur() {
+        if (!blurHeld) return
+        blurHeld = false
+        Glass.hold(backdrop, false, animate = !ui.ctx.isFinishing)
+    }
 
     /**
      * The card takes over a downward drag that starts anywhere on it while its list is scrolled to the top,
@@ -113,17 +220,30 @@ class Sheet(val ui: Ui) {
     private inner class DragToClose : View.OnTouchListener {
         private var y0 = 0f
         private var t0 = 0L
+        private var base = 0f
         override fun onTouch(v: View, e: MotionEvent): Boolean {
             val card = if (v is SheetCard) v else v.parent as View
+            if (closing) return true
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { y0 = e.rawY; t0 = e.eventTime }
-                MotionEvent.ACTION_MOVE -> card.translationY = maxOf(0f, e.rawY - y0)
+                MotionEvent.ACTION_DOWN -> {
+                    // Catch the card where the entry animation has it, so a pull works at once.
+                    card.animate().cancel()
+                    card.alpha = 1f; card.scaleX = 1f; card.scaleY = 1f
+                    y0 = e.rawY; t0 = e.eventTime; base = maxOf(0f, card.translationY)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    card.translationY = maxOf(0f, base + e.rawY - y0)
+                    if (card.height > 0) scrim.alpha = 1f - (card.translationY / card.height).coerceIn(0f, 1f) * 0.7f
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val dy = e.rawY - y0
                     val fast = dy > ui.dp(40) && e.eventTime - t0 < 250
-                    if (e.actionMasked == MotionEvent.ACTION_UP && (dy > card.height / 4f || fast)) {
-                        card.animate().translationY(card.height.toFloat()).setDuration(150).withEndAction { dismiss() }.start()
-                    } else card.animate().translationY(0f).setDuration(150).start()
+                    if (e.actionMasked == MotionEvent.ACTION_UP && (card.translationY > card.height / 4f || fast)) {
+                        fromX = -1f; dismiss()
+                    } else {
+                        card.animate().translationY(0f).setDuration(320).setInterpolator(Motion.spring).start()
+                        scrim.animate().alpha(1f).setDuration(200).start()
+                    }
                 }
             }
             return true

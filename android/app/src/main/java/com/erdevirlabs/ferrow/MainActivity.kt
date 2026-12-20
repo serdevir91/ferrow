@@ -142,7 +142,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     /** Page full screen + Ferrow's player overlay on this window (VideoScreen.kt). */
-    private val video by lazy { VideoScreen(this) { ui.systemBars(rootView); if (recreateAfterVideo) { recreateAfterVideo = false; recreate() } } }
+    private val video by lazy { VideoScreen(this) { ui.systemBars(rootView); if (recreateAfterVideo) { recreateAfterVideo = false; Motion.recreate(this) } } }
     /** The tab whose page is in full screen or handed a video to the player overlay. */
     private var videoTab: Tab? = null
     private var recreateAfterVideo = false
@@ -200,6 +200,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             else -> if (!restoreSession()) newTab(homePage())
         }
         if (!autoMode && retained == null && !incognito && Profile.isDefault) Updates.cleanup(this)
+        Motion.fadeIn(this) // theme or accent change: the old look fades out
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -222,7 +223,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (p.theme == "system" && Palette.of(this, p, incognito) != pal) { if (video.active) recreateAfterVideo = true else recreate() }
+        if (p.theme == "system" && Palette.of(this, p, incognito) != pal) { if (video.active) recreateAfterVideo = true else Motion.recreate(this) }
     }
 
     // ---------------------------------------------------------------- chrome (toolbars, tab strip, tab manager)
@@ -236,7 +237,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progressTintList = ColorStateList.valueOf(pal.accent)
-            progressBackgroundTintList = ColorStateList.valueOf(pal.bar)
+            progressBackgroundTintList = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
             visibility = View.INVISIBLE
         }
         strip = if (p.tabStrip) TabStrip(ui, this) else null
@@ -248,23 +249,31 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             if (!incognito) tabs.forEach { it.thumb = null }
         }, incognito, if (Incognito.supported) ({ switchProfile() }) else null)
 
+        // Bars above and below the page each form one glass bar surface (lit edge toward the page); a soft fade
+        // on the page edges replaces the hard line where bar and page meet.
+        val prog = LinearLayout.LayoutParams(-1, ui.dp(3))
+        val topGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = Glass.bar(pal, pageBelow = true) }
+        val bottomGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = Glass.bar(pal, pageBelow = false) }
+        if (p.addressTop) {
+            strip?.let { topGroup.addView(it.view) }
+            topGroup.addView(toolbarRow, dock()); topGroup.addView(findBar); topGroup.addView(progress, prog)
+            bottomBar?.let { bottomGroup.addView(it) }
+        } else {
+            bottomGroup.addView(progress, prog)
+            strip?.let { bottomGroup.addView(it.view) }
+            bottomGroup.addView(toolbarRow, dock()); bottomGroup.addView(findBar)
+            bottomBar?.let { bottomGroup.addView(it) }
+        }
+        container.foreground = Glass.edges(ui, if (topGroup.childCount > 0) Glass.barEdge(pal) else pal.bar,
+            if (bottomGroup.childCount > 0) Glass.barEdge(pal) else pal.bar)
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pal.bar)
-            val prog = LinearLayout.LayoutParams(-1, ui.dp(3))
-            if (p.addressTop) {
-                strip?.let { addView(it.view) }
-                addView(toolbarRow, dock()); addView(findBar); addView(progress, prog)
-                addView(container, LinearLayout.LayoutParams(-1, 0, 1f))
-                bottomBar?.let { addView(it) }
-            } else {
-                addView(container, LinearLayout.LayoutParams(-1, 0, 1f))
-                addView(progress, prog)
-                strip?.let { addView(it.view) }
-                addView(toolbarRow, dock()); addView(findBar)
-                bottomBar?.let { addView(it) }
-            }
+            if (topGroup.childCount > 0) addView(topGroup)
+            addView(container, LinearLayout.LayoutParams(-1, 0, 1f))
+            if (bottomGroup.childCount > 0) addView(bottomGroup)
         }
+        switcher.backdrop = column
         val root = FrameLayout(this).apply {
             setBackgroundColor(pal.bar)
             addView(column, FrameLayout.LayoutParams(-1, -1))
@@ -304,7 +313,6 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(pal.bar)
             setPadding(0, ui.dp(2), 0, ui.dp(2))
         }
         for (a in p.barButtons) {
@@ -367,7 +375,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                     isFocusableInTouchMode = false
                 }
                 t?.let { showAddress(it) }
-                (parent as? View)?.background = addressBg(focused)
+                morphAddress(focused)
                 clearButton.visibility = if (focused && text.isNotEmpty()) View.VISIBLE else View.GONE
                 pillReload.visibility = if (focused) View.GONE else reloadVisibility()
                 shield.visibility = if (focused) View.GONE else shieldVisibility()
@@ -404,7 +412,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = addressBg(false)
+            background = addressBg()
             addView(secIcon)
             addView(address, LinearLayout.LayoutParams(0, -1, 1f))
             addView(clearButton)
@@ -424,8 +432,37 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         address.post { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(address, 0) }
     }
 
-    /** Address field: flat filled box, accent ring only while typing. */
-    private fun addressBg(focused: Boolean) = ui.round(pal.pill, 10, if (focused) 2 else 0, pal.accent)
+    /** Address field: one flat glass surface; while typing it takes an accent tint and ring (morphs, see [morphAddress]). */
+    private var addrBg: android.graphics.drawable.GradientDrawable? = null
+    private var addrF = 0f
+    private var addrAnim: android.animation.ValueAnimator? = null
+
+    private fun addressBg() = android.graphics.drawable.GradientDrawable().apply {
+        orientation = android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM
+        cornerRadius = ui.dp(Ui.MAX_RADIUS).toFloat()
+        addrBg = this
+        paintAddress(if (::address.isInitialized && address.hasFocus()) 1f else 0f)
+    }
+
+    private fun paintAddress(f: Float) {
+        addrF = f
+        val d = addrBg ?: return
+        val base = Glass.mix(pal.pill, pal.accent, 0.1f * f)
+        d.colors = intArrayOf(Glass.sheen(pal, base), base, base)
+        d.setStroke(ui.dp(2), Glass.alpha(pal.accent, (255 * f).toInt()))
+    }
+
+    private fun morphAddress(focused: Boolean) {
+        addrAnim?.cancel()
+        val to = if (focused) 1f else 0f
+        if (!Motion.on) { paintAddress(to); return }
+        addrAnim = android.animation.ValueAnimator.ofFloat(addrF, to).apply {
+            duration = 240
+            interpolator = Motion.standard
+            addUpdateListener { paintAddress(it.animatedValue as Float) }
+            start()
+        }
+    }
 
     /** Long-press on the address bar. */
     private fun addressMenu(anchor: View) {
@@ -557,7 +594,6 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         }
         findCount = ui.text("", 13f, pal.dim).apply { setPadding(ui.dp(8), 0, ui.dp(2), 0) }
         return ui.row().apply {
-            setBackgroundColor(pal.bar)
             setPadding(ui.dp(8), ui.dp(6), ui.dp(4), ui.dp(6))
             addView(findInput, LinearLayout.LayoutParams(0, ui.dp(44), 1f))
             addView(findCount)
@@ -598,7 +634,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         suggest = ListPopupWindow(this).apply {
             isModal = false
             inputMethodMode = ListPopupWindow.INPUT_METHOD_NEEDED
-            setBackgroundDrawable(ui.round(pal.card, 10, 1, pal.stroke))
+            setBackgroundDrawable(Glass.surface(ui, pal.card, 10, opacity = Glass.opacity(pal, false)))
             setAdapter(object : BaseAdapter() {
                 override fun getCount() = suggestRows.size
                 override fun getItem(i: Int) = suggestRows[i]
@@ -912,7 +948,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14))
             setOnClickListener { act { shieldSheet() } }
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(14) })
-        sh.show()
+        sh.show(anchor)
     }
 
     override fun tabMenu(index: Int, anchor: View) {
@@ -1255,7 +1291,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     /** Applies settings changed in SettingsActivity. */
     private fun applyPrefs() {
-        if (Palette.of(this, p, incognito) != pal) { recreate(); return }
+        if (Palette.of(this, p, incognito) != pal) { Motion.recreate(this); return }
         adblock = adblockOverride ?: p.adblock
         allowSites = p.allowSites
         tabs.forEach { t -> t.view?.let { applySettings(it, t) } }
@@ -1451,20 +1487,39 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         tabs.getOrNull(active)?.let { if (it !== tabs[index]) captureThumb(it) }
         closeFind()
         if (address.hasFocus()) hideKeyboard()
-        container.removeAllViews()
+        val leaving = (0 until container.childCount).map { container.getChildAt(it) }
         active = index
         val tab = tabs[index]
         tab.lastUsed = System.nanoTime()
         // A sleeping tab reloads anyway, so this is the one moment a renderer restart costs nothing visible.
         if (tab.view == null && !unlimited && recycleEvery > 0 && pagesSinceRecycle >= recycleEvery) recycleRenderer()
         val view = tab.view ?: wake(tab)
-        (view.parent as? ViewGroup)?.removeView(view)
-        container.addView(view, FrameLayout.LayoutParams(-1, -1))
+        crossfadeTo(view, leaving)
         progress.visibility = if (tab.loading) View.VISIBLE else View.INVISIBLE
         bookmarked = false
         refreshChrome()
         refreshBookmarkState()
         enforceLiveLimit()
+    }
+
+    /** Puts [view] in the page area; the page it replaces stays under it while it fades in. */
+    private fun crossfadeTo(view: WebView, leaving: List<View>) {
+        view.animate().cancel()
+        if (view.parent !== container) {
+            (view.parent as? ViewGroup)?.removeView(view)
+            container.addView(view, FrameLayout.LayoutParams(-1, -1))
+        } else view.bringToFront()
+        val old = leaving.filter { it !== view && it.parent === container }
+        if (!Motion.on || old.isEmpty() || switcher.isShown) { old.forEach { container.removeView(it) }; view.alpha = 1f; return }
+        view.alpha = 0f
+        view.animate().alpha(1f).setDuration(180).setInterpolator(Motion.standard).withEndAction { endCrossfade() }.start()
+    }
+
+    /** Drops every page view but the current one (WebViews are reused: alpha back to 1). */
+    private fun endCrossfade() {
+        val cur = tabs.getOrNull(active)?.view
+        cur?.alpha = 1f
+        (container.childCount - 1 downTo 0).map { container.getChildAt(it) }.filter { it !== cur }.forEach { it.alpha = 1f; container.removeView(it) }
     }
 
     private fun showSwitcher() {
