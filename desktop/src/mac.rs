@@ -74,8 +74,6 @@ F.open();})();"#;
 const SMOKE_PROBE_JS: &str =
     "JSON.stringify({cos:!!window.__ferrowCosDone,probe:window.__ferrowProbe||null,title:document.title})";
 
-pub const EXTENSIONS_NOTE: &str = "Extensions are not available in Ferrow for Mac. They run on Microsoft Edge WebView2, which exists only on Windows; Apple's WebKit gives apps no extension API. Ad blocking and cosmetic filtering work without them.";
-
 /// Events from Mac-only code to the event loop.
 #[derive(Debug)]
 pub enum MacEv {
@@ -436,6 +434,10 @@ fn idle() {
 pub fn attach_rules(view: &WebView) {
     let manager = view.manager();
     unsafe { manager.removeAllContentRuleLists() };
+    // Extensions' declarativeNetRequest rules apply whether Ferrow's ad blocking is on or not.
+    for l in crate::ext::rt_mac::rule_lists() {
+        unsafe { manager.addContentRuleList(&l) };
+    }
     if !blocking::enabled() {
         return;
     }
@@ -746,7 +748,7 @@ impl App {
                     if s.tab == 0 {
                         // Rules are on: the smoke test page may open now.
                         s.started = std::time::Instant::now();
-                        let _ = self.proxy.send_event(Ev::SmokeExt(Err("extensions need Windows".into())));
+                        let _ = self.proxy.send_event(Ev::SmokeExt(Err("not part of the Mac smoke test (scripts/ext_store_test.py)".into())));
                     }
                 }
             }

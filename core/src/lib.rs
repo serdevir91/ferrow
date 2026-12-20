@@ -2,6 +2,8 @@
 
 pub mod blocker;
 pub mod crx;
+/// Extension manifests, match patterns, support level, update checks (desktop extensions).
+pub mod extension;
 #[cfg(feature = "download")]
 pub mod download;
 pub mod lists;

@@ -1,5 +1,5 @@
-//! Chrome extension packages (.crx / .zip) for the Windows build: Web Store ids, CRX headers,
-//! a small zip reader and unpacking to a folder that WebView2 can load as an unpacked extension.
+//! Chrome extension packages (.crx / .zip) for the desktop builds: Web Store ids, CRX headers,
+//! a small zip reader and unpacking to a folder that WebView2 (Windows) or Ferrow's own runtime (macOS) loads as an unpacked extension.
 //!
 //! A Web Store CRX carries the developer's public key. It is written into the unpacked
 //! `manifest.json` as `key`, so the extension keeps its Web Store id (storage, messaging and
@@ -159,9 +159,8 @@ fn json(bytes: &[u8]) -> Option<serde_json::Value> {
     serde_json::from_str(s.trim_start_matches('\u{feff}')).ok()
 }
 
-/// Unpacks a .crx or .zip into `root/<id>/`, replacing an older copy. `store` is the Web Store id
-/// it came from, if any; its matching public key goes into the manifest as `key`.
-pub fn unpack(bytes: &[u8], store: Option<&str>, root: &Path) -> Result<Unpacked, String> {
+/// Files of a package with `manifest.json` at the root (its Web Store key written in) and the id.
+fn prepare(bytes: &[u8], store: Option<&str>) -> Result<(String, serde_json::Value, Vec<(String, Vec<u8>)>), String> {
     let (keys, zip) = split(bytes)?;
     let mut files = unzip(zip)?;
     // Some packers put everything in one top folder; strip it so manifest.json is at the root.
@@ -185,20 +184,84 @@ pub fn unpack(bytes: &[u8], store: Option<&str>, root: &Path) -> Result<Unpacked
         obj.insert("key".into(), base64::engine::general_purpose::STANDARD.encode(k).into());
     }
     files[mi].1 = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+    Ok((id, manifest, files))
+}
 
+/// Reads a package without writing anything: its id and manifest (for the install question).
+/// The manifest's `__MSG_` strings are resolved from the package's `_locales`.
+pub fn inspect(bytes: &[u8], store: Option<&str>) -> Result<(String, serde_json::Value), String> {
+    let (id, mut manifest, files) = prepare(bytes, store)?;
+    let locale = manifest.get("default_locale").and_then(|l| l.as_str()).unwrap_or("en").to_string();
+    let msgs = [locale.as_str(), "en", "en_US"].iter().find_map(|l| {
+        let f = files.iter().find(|(n, _)| n.eq_ignore_ascii_case(&format!("_locales/{l}/messages.json")))?;
+        json(&f.1)
+    });
+    if let (Some(serde_json::Value::Object(msgs)), Some(obj)) = (msgs, manifest.as_object_mut()) {
+        for k in ["name", "description"] {
+            let Some(key) = obj.get(k).and_then(|v| v.as_str()).and_then(|v| v.strip_prefix("__MSG_")).and_then(|r| r.strip_suffix("__")).map(str::to_string) else { continue };
+            if let Some(m) = msgs.iter().find(|(n, _)| n.eq_ignore_ascii_case(&key)).and_then(|(_, v)| v.get("message")?.as_str()) {
+                obj.insert(k.into(), m.into());
+            }
+        }
+    }
+    Ok((id, manifest))
+}
+
+/// Unpacks a .crx or .zip into `root/<id>/`, replacing an older copy. `store` is the Web Store id
+/// it came from, if any; its matching public key goes into the manifest as `key`.
+pub fn unpack(bytes: &[u8], store: Option<&str>, root: &Path) -> Result<Unpacked, String> {
+    let (id, _, files) = prepare(bytes, store)?;
     let dir = root.join(&id);
     let tmp = root.join(format!("{id}.new"));
     let _ = std::fs::remove_dir_all(&tmp);
-    for (name, body) in &files {
-        let path = tmp.join(name);
+    write_files(&tmp, &files)?;
+    let old = root.join(format!("{id}.old"));
+    let _ = std::fs::remove_dir_all(&old);
+    // Move the old copy aside first, so a failed swap can put it back.
+    if dir.exists() {
+        std::fs::rename(&dir, &old).map_err(|e| e.to_string())?;
+    }
+    if let Err(e) = std::fs::rename(&tmp, &dir) {
+        let _ = std::fs::rename(&old, &dir);
+        return Err(e.to_string());
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    read(&dir).ok_or_else(|| "Unpacked, but manifest.json is unreadable.".into())
+}
+
+/// Writes a newer package over an installed folder that an engine keeps using (WebView2 on
+/// Windows holds the folder of an installed extension): files are overwritten in place and files
+/// the new version no longer has are deleted.
+pub fn unpack_in_place(bytes: &[u8], store: Option<&str>, root: &Path) -> Result<Unpacked, String> {
+    let (id, _, files) = prepare(bytes, store)?;
+    let dir = root.join(&id);
+    write_files(&dir, &files)?;
+    let keep: std::collections::HashSet<PathBuf> = files.iter().map(|(n, _)| dir.join(n)).collect();
+    fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() { walk(&p, out) } else { out.push(p) }
+        }
+    }
+    let mut all = Vec::new();
+    walk(&dir, &mut all);
+    for p in all {
+        if !keep.contains(&p) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    read(&dir).ok_or_else(|| "Unpacked, but manifest.json is unreadable.".into())
+}
+
+fn write_files(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+    for (name, body) in files {
+        let path = dir.join(name);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         std::fs::write(&path, body).map_err(|e| e.to_string())?;
     }
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::rename(&tmp, &dir).map_err(|e| e.to_string())?;
-    read(&dir).ok_or_else(|| "Unpacked, but manifest.json is unreadable.".into())
+    Ok(())
 }
 
 /// Reads an unpacked extension folder.
@@ -235,7 +298,10 @@ pub fn list(root: &Path) -> Vec<Unpacked> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().ends_with(".new"))
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            e.path().is_dir() && !n.ends_with(".new") && !n.ends_with(".old")
+        })
         .filter_map(|e| read(&e.path()))
         .collect();
     v.sort_by_key(|u| u.name.to_lowercase());
@@ -324,6 +390,16 @@ mod tests {
         assert_eq!(std::fs::read_to_string(u.dir.join("js/a.js")).unwrap(), "console.log(1)");
         let m = json(&std::fs::read(u.dir.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(m["key"].as_str().unwrap(), base64::engine::general_purpose::STANDARD.encode(key));
+        assert_eq!(list(&root).len(), 1);
+        let (iid, m) = inspect(&crx3(key, &z), Some(&id)).unwrap();
+        assert_eq!((iid.as_str(), m["name"].as_str()), (id.as_str(), Some("Test Ext")));
+        // A newer version written in place drops files it no longer has.
+        let z2 = zip(&[("manifest.json", br#"{"manifest_version":3,"name":"T2","version":"1.3"}"#, true)]);
+        let u2 = unpack_in_place(&crx3(key, &z2), Some(&id), &root).unwrap();
+        assert_eq!(u2.version, "1.3");
+        assert!(!u2.dir.join("js/a.js").exists());
+        let u3 = unpack(&crx3(key, &z), Some(&id), &root).unwrap();
+        assert_eq!(u3.version, "1.2");
         assert_eq!(list(&root).len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
