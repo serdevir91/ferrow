@@ -26,6 +26,7 @@ pub enum KeyError {
     /// The system has no key for this store (Keychain item deleted, files copied from another computer).
     Missing,
     /// The user or the system refused access.
+    #[cfg_attr(windows, allow(dead_code))] // DPAPI has no prompt to refuse
     Denied,
     Other(String),
 }

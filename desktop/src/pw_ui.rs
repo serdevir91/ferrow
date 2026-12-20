@@ -94,6 +94,7 @@ pub enum PwEv {
     Filled(u32, String),
     /// Short message on the toolbar key.
     Note(u32, String),
+    #[cfg_attr(feature = "mas", allow(dead_code))]
     Browsers(Value),
     Progress(String),
     /// One source was read: (name, what it holds, passwords already merged).
@@ -600,7 +601,7 @@ impl App {
                 self.pw_job(move |w| {
                     let r = w.vault().and_then(|v| v.csv()).and_then(|(text, n)| write_private(&path, text.as_bytes()).map(|_| n));
                     match r {
-                        Ok(n) => w.send(PwEv::Status(format!("Exported {n} passwords to {}. The file is not encrypted: delete it when you are done.", path.display()))),
+                        Ok(n) => w.send(PwEv::Status(format!("Exported {n} password{} to {}. The file is not encrypted: delete it when you are done.", if n == 1 { "" } else { "s" }, path.display()))),
                         Err(e) => w.failed(e),
                     }
                 });

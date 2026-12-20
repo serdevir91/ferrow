@@ -32,6 +32,7 @@ struct Known {
     /// Folder under Local AppData, or Roaming with a leading `~` (Windows).
     win: &'static str,
     /// Keychain account; the service is "<account> Safe Storage".
+    #[cfg_attr(windows, allow(dead_code))]
     safe: &'static str,
     /// How to export passwords there.
     export: &'static str,
