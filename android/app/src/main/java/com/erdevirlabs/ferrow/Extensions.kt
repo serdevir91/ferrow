@@ -66,12 +66,17 @@ object Extensions {
 
     /** Reads all installed extensions (meta + code; scripts are small). */
     fun load(ctx: Context) {
+        list = readAll(ctx)
+        ExtRuntime.refresh()
+    }
+
+    /** The installed extensions as on disk; changes nothing (any thread, e.g. sync in a background process). */
+    fun readAll(ctx: Context): List<Ext> {
         val out = ArrayList<Ext>()
         root(ctx).listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") && File(it, "meta.json").isFile }?.forEach { d ->
             try { out.add(read(d)) } catch (e: Exception) { android.util.Log.w(MainActivity.TAG, "extension ${d.name}: ${e.message}") }
         }
-        list = out.sortedBy { it.installed }
-        ExtRuntime.refresh()
+        return out.sortedBy { it.installed }
     }
 
     private fun read(d: File): Ext {

@@ -142,7 +142,7 @@ fn look_items(l: &look::Prefs) -> Vec<Item> {
         None => "off",
     };
     let tabs = |p: &look::Prefs| serde_json::to_value(p.tabs).unwrap_or(Value::Null);
-    let conn = crate::downloads::settings_state()["connections"].as_u64().unwrap_or(4);
+    let conn = crate::downloads::connections();
     vec![
         Item::setting("common.theme", json!(l.theme), l.theme == d.theme),
         Item::setting("common.accent", json!(l.accent), l.accent == d.accent),
@@ -191,7 +191,8 @@ impl App {
         }
         let k = self.sync.state.kinds;
         if k.settings {
-            for i in self.sync_items() {
+            // Extensions are not listed here (a folder scan each second): installing or removing one calls `sync::touch`.
+            for i in look_items(&self.look) {
                 (i.id, i.data.to_string()).hash(&mut h);
             }
             sync::touched().hash(&mut h);

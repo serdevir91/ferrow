@@ -391,6 +391,7 @@ impl App {
     /// An unpacked extension is on disk (install or update): start using it.
     #[cfg_attr(windows, allow(dead_code))]
     pub fn ext_installed(&mut self, folder: &str) {
+        crate::sync::touch();
         #[cfg(target_os = "macos")]
         self.ext_mac_reload(folder);
         #[cfg(not(target_os = "macos"))]
@@ -560,6 +561,7 @@ impl App {
     }
 
     pub fn ext_remove(&mut self, folder_or_id: &str) {
+        crate::sync::touch();
         let ids = self.ext_ids();
         let folder = ferrow_core::crx::list(&self.ext_root()).into_iter().find(|u| u.id == folder_or_id || ids.get(&u.id).map(String::as_str) == Some(folder_or_id));
         let Some(u) = folder else { return };

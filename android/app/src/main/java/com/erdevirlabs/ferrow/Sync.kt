@@ -142,7 +142,7 @@ object Sync {
         return set
     }
     fun setKind(kind: String, on: Boolean) {
-        prefs().edit().putStringSet("kinds", if (on) kinds() + kind else kinds() - kind).apply()
+        prefs().edit().putStringSet("kinds", if (on) kinds() + kind else kinds() - kind).putBoolean("kindsV2", true).apply()
         if (on) syncSoon(2000)
     }
 

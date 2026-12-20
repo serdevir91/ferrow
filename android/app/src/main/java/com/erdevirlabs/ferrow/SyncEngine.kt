@@ -39,6 +39,8 @@ object SyncKinds {
     /** Missing items of these are deletions; the rest of the shadow is passed on. */
     val OWNED = listOf(HOME, TODO, SCRIPT, EXTENSION, "$SITE\nallow:", "$SITE\nneverpw:", "$SITE\nlist:")
 
+    val ITEMS = listOf(HOME, TODO, SETTING, SITE, SCRIPT, EXTENSION)
+
     /** Item kinds of the enabled toggles. */
     fun items(toggles: Set<String>): List<String> =
         (if (HOME_PAGE in toggles) listOf(HOME, TODO) else emptyList()) + (if (SETTINGS in toggles) listOf(SETTING, SITE, SCRIPT, EXTENSION) else emptyList())
@@ -159,8 +161,11 @@ class SyncRun(
         val items = local.items(kinds, cfg.me, pwKey, SyncEngine.historyCutoff(now))
         // Item kinds: the core diffs them (same code as the desktop); the old rules never see them.
         val ik = SyncKinds.items(cfg.kinds)
+        // Item kinds of a toggle that is off: not sent, not taken, their shadow rows kept as they are, so
+        // turning the toggle on again diffs the unchanged stores against the old shadow (no false deletions).
+        val off = SyncKinds.ITEMS - ik.toSet()
         val itemRows = old.values.filter { it.kind in ik }
-        val records = SyncEngine.localRecords(items, old.filterValues { it.kind !in ik }, kinds, cfg.me, now)
+        val records = SyncEngine.localRecords(items, old.filterValues { it.kind !in ik && it.kind !in off }, kinds, cfg.me, now)
         val state = try { JSONObject(local.itemState()) } catch (e: Exception) { JSONObject() }
         var home: JSONObject? = null
         var pic: Pair<String, ByteArray>? = null
@@ -180,7 +185,7 @@ class SyncRun(
         val localJson = localArr.toString()
         val out = JSONObject(merge(localJson, remotes.toTypedArray(), cfg.me, now, pass))
         if (out.has("error") && !out.has("upload")) throw IllegalStateException("sync merge: ${out.optString("message")}")
-        val allowed = { r: SyncRecord -> r.kind !in SyncKinds.KNOWN || r.kind in kinds }
+        val allowed = { r: SyncRecord -> r.kind !in off && (r.kind !in SyncKinds.KNOWN || r.kind in kinds) }
         val apply = out.getJSONArray("apply_local").records().filter(allowed).toMutableList()
         val upload = out.getJSONArray("upload").records().filter(allowed)
         if (ik.isNotEmpty()) pictures(apply, upload, itemRows, state, ik, pic, folder, files)
@@ -210,7 +215,7 @@ class SyncRun(
         }
         // Shadow first (the stores already changed), then the upload: a failed upload is simply retried next time.
         val byKey = items.associateBy { SyncKinds.key(it.kind, it.id) }
-        shadow.replace(SyncEngine.newShadow(upload, apply, old, byKey, lids, kinds, cfg.me, pwKey))
+        shadow.replace(SyncEngine.newShadow(upload, apply, old, byKey, lids, kinds, cfg.me, pwKey) + old.values.filter { it.kind in off })
 
         val uploadJson = JSONArray().apply { upload.forEach { put(it.json()) } }.toString()
         val hash = SyncIds.sha256Hex("${cfg.name}\n${pass != null}\n$uploadJson")

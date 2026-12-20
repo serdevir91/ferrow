@@ -299,6 +299,35 @@ class SyncCycleTest {
         assertEquals(0, b.sync(d, ++t).applied)
     }
 
+    /** A toggle turned off and on again must not turn what changed meanwhile into deletions. */
+    @Test fun toggleOffAndOnKeepsOtherDevicesChanges() {
+        need()
+        val d = drive()
+        d.findFolder()?.let { d.delete(it) }
+        val all = SyncKinds.KNOWN + SyncKinds.HOME_PAGE + SyncKinds.SETTINGS
+        val a = MemDevice("a3a3").apply { kinds = all }
+        val b = MemDevice("b4b4").apply { kinds = all }
+        var t = 1_800_000_000_000L
+        a.layout.getJSONArray("shortcuts").put(HomeModel.shortcut("First", "https://first.test/"))
+        a.sync(d, t)
+        b.sync(d, ++t)
+        assertEquals("https://first.test/", b.links().last())
+        b.kinds = all - SyncKinds.HOME_PAGE - SyncKinds.SETTINGS
+        a.layout.getJSONArray("shortcuts").put(HomeModel.shortcut("Second", "https://second.test/"))
+        a.prefs["accent"] = "green"
+        a.sync(d, ++t)
+        b.sync(d, ++t)
+        assertFalse("off: nothing taken", "https://second.test/" in b.links())
+        b.kinds = all
+        b.sync(d, ++t)
+        a.sync(d, ++t)
+        assertTrue("https://second.test/" in a.links())
+        assertTrue("https://first.test/" in a.links())
+        assertTrue("https://second.test/" in b.links())
+        assertEquals("green", a.prefs["accent"])
+        assertEquals("green", b.prefs["accent"])
+    }
+
     @Test fun bookmarksHistoryNotesTabsPasswordsTravel() {
         need()
         val d = drive()

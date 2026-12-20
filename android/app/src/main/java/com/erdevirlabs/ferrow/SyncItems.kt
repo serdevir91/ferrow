@@ -93,7 +93,7 @@ class AndroidItems(private val ctx: Context) {
             p.neverSaveSites.sorted().forEach { item(SyncKinds.SITE, "neverpw:$it", JSONObject()) }
             if (Profile.isDefault) Filters.customLists(ctx).forEach { item(SyncKinds.SITE, "list:$it", JSONObject()) }
         }
-        val exts = if (SyncKinds.EXTENSION in kinds || SyncKinds.SCRIPT in kinds) onMain { Extensions.load(ctx); Extensions.list } else emptyList()
+        val exts = if (SyncKinds.EXTENSION in kinds || SyncKinds.SCRIPT in kinds) Extensions.readAll(ctx) else emptyList()
         if (SyncKinds.EXTENSION in kinds) exts.filter { it.type == "chrome" && it.storeId.isNotEmpty() }.forEach { item(SyncKinds.EXTENSION, it.storeId, JSONObject().put("name", it.name)) }
         if (SyncKinds.SCRIPT in kinds) exts.filter { it.type == "userscript" }.forEach { item(SyncKinds.SCRIPT, it.id, script(it)) }
         if (SyncKinds.HOME in kinds) o.put("home", onMain {
@@ -148,11 +148,13 @@ class AndroidItems(private val ctx: Context) {
             ed.commit()
             if (home != null || records.any { it.kind == SyncKinds.HOME && it.id == SyncRun.PICTURE }) onMain { applyHome(records, home) }
         }
+        // Open screens re-read prefs and the new tab page (settings-only applies too).
+        if (records.isNotEmpty()) Sync.itemsApplied++
     }
 
     /** A script from another device arrives turned off: code that runs on every page needs the user's OK on each device. */
     private fun applyScript(r: SyncRecord) {
-        val e = onMain { Extensions.list.firstOrNull { it.id == r.id } }
+        val e = Extensions.readAll(ctx).firstOrNull { it.id == r.id }
         if (r.deleted) { if (e != null && e.type == "userscript") onMain { Extensions.remove(ctx, e) }; return }
         val d = r.data as? JSONObject ?: return
         val pa = d.optJSONArray("parts") ?: return
@@ -189,7 +191,6 @@ class AndroidItems(private val ctx: Context) {
                 HomeModel.text(t.opt("text"), 500).takeIf { it.isNotEmpty() }?.let { HomeStore.Todo(if (t.has("id")) t.optLong("id") else next++, it, t.optBoolean("done")) }
             })
         }
-        Sync.itemsApplied++
     }
 
     fun picture(): ByteArray? = HomeStore.picture(ctx).takeIf { it.isFile && it.length() <= SyncRun.MAX_PICTURE }?.readBytes()

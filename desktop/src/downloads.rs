@@ -286,6 +286,11 @@ pub fn view_state() -> Value {
     s
 }
 
+/// Connections per download (cheap: the sync fingerprint reads it every second).
+pub fn connections() -> u8 {
+    mgr().map(|m| m.config().connections).unwrap_or(4)
+}
+
 /// Folder and connections for the settings window.
 pub fn settings_state() -> Value {
     let s = state();

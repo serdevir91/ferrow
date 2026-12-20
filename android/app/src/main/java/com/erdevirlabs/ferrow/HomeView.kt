@@ -514,13 +514,19 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
         if (panelToo && editing) fillPanel()
     }
 
-    /** The page changed in the store (a sync): show it, unless the user is changing it right now. */
+    /**
+     * The page changed in the store (a sync): show it. A save still waiting is dropped, because writing
+     * the older page over the synced one would delete what came from the other devices; an open editor
+     * shows the new page.
+     */
     fun reload() {
-        if (editing || dirty) return
+        main.removeCallbacks(saveSoon)
+        dirty = false
         l = HomeStore.layout(ctx)
         todos = HomeStore.todos(ctx)
         back.set(l.getJSONObject("bg"))
         frame(); refresh()
+        if (editing) fillPanel()
     }
 
     /** Writes a change that waits for its moment; call before the view goes away. */
