@@ -100,8 +100,9 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   running. Settings > AI agents adds Ferrow to each of them with one click, shows which ones have it, and
   has the config for other clients and an off switch. Clicks and keys are real browser input, so sites
   that ignore script events work; agents work in their own tab, also in the background, and never move
-  your mouse or take your keyboard. They never see incognito tabs, Ferrow's own pages, saved passwords
-  or cookies; an "AI agent" mark shows while one works.
+  your mouse or take your keyboard. They never see incognito tabs or Ferrow's own pages and have no tool
+  for saved passwords or the cookie store, but they can read and use pages you are signed in to. An
+  "AI agent" mark shows while one works.
   Manual setup: `claude mcp add --scope user ferrow -- /Applications/Ferrow.app/Contents/MacOS/ferrow --mcp`
   (Windows: `"%LOCALAPPDATA%\Programs\Ferrow\ferrow.exe"`, Store version: `ferrow`).
 - **Ask AI about this page** (main menu): copies the title, address and selected or main text and opens
