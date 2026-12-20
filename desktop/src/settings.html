@@ -142,7 +142,7 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
     <label><input type="checkbox" value="panels">Web panels</label>
   </div>
   <div class="row"><select id="psrc"></select><button class="ghost" id="pcopy">Copy into this profile</button></div>
-  <p class="hint">Saved passwords cannot be copied: they are kept inside the system web engine (WebView2 on Windows, WebKit on macOS) of each profile.</p>
+  <p class="hint">Saved passwords stay in their own profile. To move them, export them there and import the file here.</p>
   <div id="pstatus"></div>
 </section>
 <section id="sync">
@@ -168,7 +168,17 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
   </div>
   <div id="syncline"></div>
   <div class="errcard" id="syncerr" style="display:none"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg><span id="syncerrtext"></span><button class="small" id="syncretry">Try again</button></div>
-  <p class="hint">Passwords sync on Android only: on Windows and macOS they are kept inside the system web engine, which Ferrow cannot read.</p>
+  <p class="hint">Passwords do not sync on Windows and macOS yet. They stay on this computer.</p>
+</section>
+<section data-page="passwords">
+  <h2>Passwords</h2>
+  <p>Saved on this computer for this profile, encrypted. Ferrow offers to save them when you sign in to a site and fills them when you pick one.</p>
+  <button onclick="send('openPasswords')">Open passwords</button>
+</section>
+<section data-page="passwords">
+  <h2>Import</h2>
+  <p>Bring bookmarks, history and passwords<span class="nomas"> from another browser on this computer,</span> from exported files or from a Ferrow backup made on Android.</p>
+  <button onclick="send('openImport')">Import data…</button>
 </section>
 <section data-page="downloads">
   <h2>Files</h2>
@@ -246,10 +256,6 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
     <tr><td><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>Back / forward</td></tr>
   </table>
 </section>
-<section data-page="privacy">
-  <h2>Passwords</h2>
-  <p>Ferrow for Windows uses the WebView2 (Microsoft Edge) password and form autofill on this PC. Google Password Manager sync is not available on Windows; import your passwords from a Google Password Manager CSV export in a later version.</p>
-</section>
 </main></div>
 <script>
 // Ferrow for Mac uses Cmd shortcuts (menu bar); Ctrl+Tab stays.
@@ -278,6 +284,7 @@ const PAGES = [
   ['general', 'General', 'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z'],
   ['appearance', 'Appearance', 'M12 3a9 9 0 0 0 0 18c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.42-4.03-8-9-8zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z'],
   ['privacy', 'Privacy and ad blocking', 'M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z'],
+  ['passwords', 'Passwords and import', 'M12.65 10A5.99 5.99 0 0 0 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6a5.99 5.99 0 0 0 5.65-4H17v4h4v-4h2v-4H12.65zM7 14c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z'],
   ['sync-page', 'Sync', 'M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z', '#syncin'],
   ['profiles-page', 'Profiles', 'M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z', '#plist'],
   ['downloads', 'Downloads', 'M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z'],

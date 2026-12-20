@@ -303,7 +303,7 @@ mod tests {
     fn desktop_pages_keep_radius_at_most_10px() {
         // Owner rule: every corner radius <= 10 px (circles in % are fine).
         let pages = [("ui.html", include_str!("ui.html")), ("settings.html", include_str!("settings.html")), ("menu.html", include_str!("menu.html")), ("stats.html", include_str!("stats.html")),
-            ("extensions.html", include_str!("extensions.html")), ("downloads.html", include_str!("downloads.html")), ("panel.html", include_str!("panel.html")), ("profiles.html", include_str!("profiles.html")), ("motion.css", MOTION_CSS)];
+            ("extensions.html", include_str!("extensions.html")), ("downloads.html", include_str!("downloads.html")), ("panel.html", include_str!("panel.html")), ("profiles.html", include_str!("profiles.html")), ("passwords.html", include_str!("passwords.html")), ("import.html", include_str!("import.html")), ("motion.css", MOTION_CSS)];
         for (name, text) in pages {
             for part in text.split("border-radius:").skip(1) {
                 let value: String = part.chars().take_while(|c| *c != ';' && *c != '}' && *c != '"' && *c != '\'').collect();

@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 pub const PANEL_HTML: &str = include_str!("panel.html");
 /// Shown at `ferrow://downloads/` until the download manager page exists.
 
-pub const HISTORY_MAX: usize = 3000;
+/// Room for the history of another browser (`pw_ui.rs` import).
+pub const HISTORY_MAX: usize = 20_000;
 /// Entries sent to the history panel at once.
 const HISTORY_SHOWN: usize = 400;
 
@@ -165,9 +166,19 @@ impl Stores {
         }
     }
 
-    /// History is written at most every 10 s (`force` on exit).
+    /// After an import: everything is saved at once and counts as a local change (sync).
+    pub fn imported(&mut self) {
+        self.rev += 1;
+        self.save_bookmarks();
+        self.save_notes();
+        self.history_dirty = true;
+        self.flush(true);
+    }
+
+    /// History is written at most every 10 s, a long one every minute (`force` on exit).
     pub fn flush(&mut self, force: bool) {
-        if self.history_dirty && (force || self.history_saved.elapsed().as_secs() >= 10) {
+        let wait = if self.history.len() > 5000 { 60 } else { 10 };
+        if self.history_dirty && (force || self.history_saved.elapsed().as_secs() >= wait) {
             write(&self.dir.join("history.json"), &self.history);
             self.history_dirty = false;
             self.history_saved = Instant::now();

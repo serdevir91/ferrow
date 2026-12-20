@@ -1,5 +1,5 @@
 //! Windows-only WebView2 hooks: network ad blocking via WebResourceRequested, page tracking via
-//! NavigationStarting, Edge's built-in password save/fill, and browser extensions
+//! NavigationStarting, form autofill (passwords: `pw_ui.rs`), and browser extensions
 //! (ICoreWebView2Profile7). Every extension call is best effort: an older WebView2 runtime
 //! without extension support only gives an error, it never stops a tab from opening.
 
@@ -71,7 +71,7 @@ pub fn attach(wv: &wry::WebView, page: Arc<Mutex<String>>, blocked: Arc<AtomicU3
     let env = wv.environment();
     unsafe {
         if let Ok(s) = core.Settings().and_then(|s| s.cast::<ICoreWebView2Settings4>()) {
-            let _ = s.SetIsPasswordAutosaveEnabled(true);
+            let _ = s.SetIsPasswordAutosaveEnabled(false);
             let _ = s.SetIsGeneralAutofillEnabled(true);
         }
 

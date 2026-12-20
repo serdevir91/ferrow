@@ -1032,6 +1032,8 @@ impl Page<'_> {
         };
         self.files(Files::Watch, Duration::from_secs(5))?;
         let until = Instant::now() + timeout;
+        // The document is marked: no saved password is filled into it afterwards.
+        let js = format!("{}{js}", crate::pw_js::TOUCHED);
         let mut v = self.page(&js).map_err(|e| if e.starts_with(NO_ANSWER) { format!("{e} A syntax error in the script looks the same.") } else { e })?;
         if let Some(k) = v["p"].as_str().map(js_str) {
             loop {
@@ -1422,6 +1424,10 @@ fn run(p: &Page, name: &str, a: &Value) -> Result<Value, String> {
         }
         "wait_download" => wait_download(a),
         "screenshot" => {
+            // Going back can bring a filled document back as it was: ask the page as well.
+            if p.eval("return 1".into()).is_err_and(|e| e == FILLED) {
+                return Err(FILLED.into());
+            }
             let v = p.call(Cmd::Screenshot(p.tab), Duration::from_secs(20))?;
             Ok(json!({"content": [{"type": "image", "data": v["png"], "mimeType": "image/png"}]}))
         }
@@ -1549,6 +1555,9 @@ fn mime_of(name: &str) -> &'static str {
 fn agent_url(u: &str) -> Result<String, String> {
     let t = u.trim();
     let url = if t.contains("://") || t.starts_with("about:") { t.to_string() } else { format!("https://{t}") };
+    if is_internal(&url.to_ascii_lowercase()) {
+        return Err("Ferrow's own pages are not available to AI agents.".into());
+    }
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") || lower == "about:blank" {
         Ok(url)
@@ -1557,10 +1566,13 @@ fn agent_url(u: &str) -> Result<String, String> {
     }
 }
 
+/// Refusal for a page that holds a saved password (`pw_ui.rs`).
+const FILLED: &str = "The user filled a saved password into this page: AI agents cannot look at it until it loads again (reload or navigate).";
+
 /// Wraps a function body: the page answers `{value}` or `{error}` as a JSON string.
 fn wrap(body: &str) -> String {
     format!(
-        "(function(){{try{{var __v=(function(){{\n{body}\n}}).call(window);if(__v&&__v.error)return JSON.stringify({{error:String(__v.error)}});return JSON.stringify({{value:__v===undefined?null:__v}})}}catch(e){{return JSON.stringify({{error:String(e&&e.message||e)}})}}}})()"
+        "(function(){{try{{if(window.__ferrowFilled)return JSON.stringify({{error:{FILLED:?}}});var __v=(function(){{\n{body}\n}}).call(window);if(__v&&__v.error)return JSON.stringify({{error:String(__v.error)}});return JSON.stringify({{value:__v===undefined?null:__v}})}}catch(e){{return JSON.stringify({{error:String(e&&e.message||e)}})}}}})()"
     )
 }
 
@@ -1602,7 +1614,9 @@ impl App {
     /// The tab's webview for page access (scripts, screenshots): not on Ferrow's own pages.
     fn agent_page(&mut self, id: Option<u32>) -> Result<usize, String> {
         let i = self.agent_tab(id)?;
-        if is_internal(&self.tabs[i].url) {
+        // What the webview really shows counts, also while the tab's own record is behind.
+        let live = self.tabs[i].view.as_ref().and_then(|v| v.url().ok()).is_some_and(|u| is_internal(&u));
+        if live || is_internal(&self.tabs[i].url) {
             return Err("This is one of Ferrow's own pages (new tab, settings ...): AI agents cannot read or use it. Open a web page first.".into());
         }
         if self.tabs[i].view.is_none() {
@@ -1690,6 +1704,15 @@ impl App {
         }
     }
 
+    /// [`Self::agent_page`] for reading: not after the user filled a saved password into the page.
+    fn agent_look(&mut self, id: Option<u32>) -> Result<usize, String> {
+        let i = self.agent_page(id)?;
+        if self.pw_filled(self.tabs[i].id) {
+            return Err(FILLED.into());
+        }
+        Ok(i)
+    }
+
     pub(crate) fn on_agent(&mut self, cmd: Cmd, tx: Reply) {
         let r: Result<Value, String> = match cmd {
             Cmd::Tabs => Ok(Value::Array(
@@ -1745,7 +1768,7 @@ impl App {
                 }
                 json!(true)
             }),
-            Cmd::Eval(id, body) => match self.agent_page(id) {
+            Cmd::Eval(id, body) => match self.agent_look(id) {
                 Ok(i) => match &self.tabs[i].view {
                     Some(v) => {
                         let t = tx.clone();
@@ -1762,7 +1785,7 @@ impl App {
                 },
                 Err(e) => Err(e),
             },
-            Cmd::Native(id, steps) => self.agent_page(id).and_then(|i| {
+            Cmd::Native(id, steps) => self.agent_look(id).and_then(|i| {
                 let v = self.tabs[i].view.as_ref().ok_or("The tab has no page.")?;
                 input::files_watch(v);
                 for n in steps {
@@ -1792,7 +1815,7 @@ impl App {
                 }
                 Ok(json!(true))
             }),
-            Cmd::Screenshot(id) => match self.agent_page(id) {
+            Cmd::Screenshot(id) => match self.agent_look(id) {
                 Ok(i) => match &self.tabs[i].view {
                     Some(v) => {
                         let t = tx.clone();

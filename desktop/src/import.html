@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Import</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--on-accent:#0b1220;--soft:#38bdf822;--line:#e3ded6}
+@media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34}}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1100px 620px at 8% -12%,color-mix(in srgb,var(--accent) 16%,transparent),transparent 62%),radial-gradient(900px 560px at 108% 18%,color-mix(in srgb,var(--accent) 8%,transparent),transparent 64%),var(--bg);background-attachment:fixed;min-height:100vh;box-sizing:border-box;color:var(--fg);font:15px "Segoe UI",system-ui,sans-serif;padding:40px 16px}
+main>*{animation:ferrow-rise .55s var(--ease) both}main>*:nth-child(2){animation-delay:40ms}main>*:nth-child(n+3){animation-delay:90ms}
+main{max-width:720px;margin:0 auto}
+h1{font-size:26px;margin:0 0 4px}
+p.lead{color:var(--muted);margin:0 0 22px}
+section{background:color-mix(in srgb,var(--card) 80%,transparent);-webkit-backdrop-filter:saturate(160%) blur(20px);backdrop-filter:saturate(160%) blur(20px);box-shadow:inset 0 1px 0 color-mix(in srgb,#fff 6%,transparent),0 12px 32px -24px #0008;border:1px solid color-mix(in srgb,var(--line) 85%,transparent);border-radius:10px;padding:18px 20px;margin-bottom:16px}
+h2{font-size:15px;margin:0 0 12px}
+button{font:inherit;border:0;border-radius:10px;padding:9px 16px;background:var(--accent);color:var(--on-accent);font-weight:600;cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--fg);padding:6px 12px;font-weight:500;font-size:13px}
+button:disabled{opacity:.5;cursor:default}
+.switch{appearance:none;width:44px;height:26px;border-radius:10px;background:var(--line);position:relative;cursor:pointer;flex:none;margin-top:6px;transition:background .3s var(--ease)}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:8px;background:#fff;transition:left .4s var(--spring)}
+.switch:checked{background:var(--accent)}.switch:checked::after{left:21px}
+ul{margin:0;padding-left:20px;color:var(--muted);font-size:14px}li{margin:4px 0}
+a{color:var(--accent)}
+button.small{padding:5px 11px;font-size:13px;font-weight:500}
+button.danger{background:#d93a49;color:#fff;border-color:transparent}
+input[type=text],input[type=password],input[type=search]{height:38px;border-radius:9px;border:1px solid var(--line);background:color-mix(in srgb,var(--bg) 70%,transparent);color:var(--fg);padding:0 12px;font:inherit;outline:none;min-width:0}
+input[type=text]:focus,input[type=password]:focus,input[type=search]:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 20%,transparent)}
+input[type=checkbox]:not(.switch){accent-color:var(--accent);width:16px;height:16px;margin:0}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.muted{color:var(--muted)}.sm{font-size:13px}
+.card{display:flex;gap:10px;align-items:flex-start;margin:12px 0 0;padding:10px 12px;border-radius:10px;font-size:14px;line-height:1.45}
+.card.warn{background:color-mix(in srgb,#f59e0b 13%,transparent);border:1px solid color-mix(in srgb,#f59e0b 38%,transparent)}
+.card.err{background:color-mix(in srgb,#ff4d5e 11%,transparent);border:1px solid color-mix(in srgb,#ff4d5e 34%,transparent)}
+.card>div{flex:1;min-width:0}
+[hidden]{display:none!important}
+.br{display:flex;align-items:center;gap:12px;padding:11px 0;border-top:1px solid var(--line);cursor:pointer}
+.br:first-child{border-top:0}
+.br .ic{width:34px;height:34px;border-radius:9px;background:var(--soft);color:var(--accent);display:grid;place-items:center;font-weight:700;flex:none}
+.br .who{flex:1;min-width:0}.br .who b{font-weight:600}.br .who span{color:var(--muted);font-size:13px;display:block}
+.kinds{display:flex;flex-wrap:wrap;gap:8px 20px;margin:14px 0}
+.kinds label{display:flex;align-items:center;gap:8px;cursor:pointer}
+details{margin-top:12px}summary{cursor:pointer;color:var(--muted);font-size:14px}
+details ul{margin-top:8px}
+.res{padding:12px 0;border-top:1px solid var(--line)}.res:first-child{border-top:0;padding-top:0}
+.res b.n{font-weight:600}
+table{border-collapse:collapse;table-layout:fixed;width:100%;margin-top:8px;font-size:14px}
+th:first-child{width:24%}
+th:last-child{width:34%}
+th{font-weight:500;color:var(--muted);font-size:12px;text-align:right;padding:4px 0 4px 12px}
+td{padding:5px 0 5px 12px;text-align:right;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+.bar{height:3px;border-radius:2px;overflow:hidden;background:var(--line);margin:12px 0 8px}
+.bar i{display:block;width:35%;height:100%;background:var(--accent);border-radius:2px;animation:slide 1.2s ease-in-out infinite alternate}
+@keyframes slide{from{transform:translateX(-30%)}to{transform:translateX(220%)}}
+#pass{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}#pass input{flex:1 1 200px}
+</style></head>
+<body><main>
+<h1>Import</h1>
+<p class="lead">Bring bookmarks, history and passwords into this Ferrow profile. Nothing is changed or deleted in the other browser, and what is already here stays.</p>
+<section id="work" hidden><h2>Importing</h2><div class="bar"><i></i></div><div class="muted sm" id="progress" role="status"></div></section>
+<section id="ask" hidden><h2>Backup passphrase</h2><p class="muted" style="margin:0" id="asktext"></p>
+  <form id="pass" autocomplete="off"><input type="password" id="phrase" autocomplete="off" aria-label="Passphrase"><button type="submit">Import</button><button type="button" class="ghost" id="nopass">Without passwords</button><button type="button" class="ghost" id="askcancel">Cancel</button></form></section>
+<section id="report" hidden><h2>Result</h2><div id="results"></div></section>
+<section id="direct"><h2>From a browser on this computer</h2>
+  <div id="browsers"><p class="muted">Looking for browsers…</p></div>
+  <div id="browseropts" hidden>
+    <div class="kinds"><label><input type="checkbox" value="bookmarks" checked>Bookmarks</label><label><input type="checkbox" value="history" checked>History</label><label><input type="checkbox" value="passwords" checked>Passwords</label></div>
+    <div class="row"><button id="go">Import</button><span class="muted sm" id="gohint"></span></div>
+  </div>
+</section>
+<section><h2>From files</h2>
+  <p class="muted" style="margin:0 0 12px">Bookmarks (HTML), passwords (CSV from Chrome, Edge, Vivaldi, Firefox, Safari, Apple Passwords or Bitwarden), history (CSV, JSON), Safari's exported ZIP, or a Ferrow backup from Android.</p>
+  <button class="ghost" id="files">Choose files…</button>
+  <details><summary>How to export passwords from another browser</summary><ul>
+    <li><b>Chrome, Vivaldi, Brave, Opera:</b> open Password Manager settings (chrome://password-manager/settings), Export passwords, Download file.</li>
+    <li><b>Edge:</b> edge://settings/passwords, ⋯ menu above the list, Export passwords.</li>
+    <li><b>Firefox:</b> about:logins, ⋯ menu, Export passwords.</li>
+    <li class="mac"><b>Safari:</b> File menu, Export Browsing Data to File (a ZIP with bookmarks, history and passwords). Or in the Passwords app: File, Export All Passwords to File.</li>
+    <li><b>Bitwarden:</b> Tools, Export vault, format .csv.</li>
+    <li>Delete the exported file after the import: it holds your passwords as plain text.</li></ul></details>
+</section>
+</main>
+<script>
+const T = 'import';
+const send = (k, o) => window.ipc.postMessage(JSON.stringify(Object.assign({t: T, k}, o || {})));
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let S = {}, drawn = '';
+const picked = new Set();
+function names(s) { return (s.browsers || []).flatMap(b => b.profiles.map(p => ({b, p, key: b.id + '/' + p.dir, name: b.profiles.length > 1 || p.name !== 'Default' ? `${b.name} (${p.name})` : b.name}))); }
+function opts() {
+  const any = names(S).filter(x => picked.has(x.key)), kinds = [...document.querySelectorAll('.kinds input:checked')].map(i => i.value);
+  $('go').disabled = !any.length || !kinds.length || S.busy;
+  const pw = kinds.includes('passwords'), fox = any.filter(x => !x.b.passwords);
+  $('gohint').textContent = pw && fox.length ? `${fox[0].b.name} passwords need a CSV file: ${fox[0].b.export}.`
+    : pw && S.mac && any.length ? 'macOS asks for your permission to read each browser\'s password key.' : '';
+}
+$('browsers').onchange = e => { const k = e.target.value; if (e.target.checked) picked.add(k); else picked.delete(k); opts(); };
+document.querySelector('.kinds').onchange = opts;
+$('go').onclick = () => send('browsers', {data: JSON.stringify({
+  from: names(S).filter(x => picked.has(x.key)).map(x => [x.b.id, x.p.dir, x.name]),
+  kinds: [...document.querySelectorAll('.kinds input:checked')].map(i => i.value)})});
+$('files').onclick = () => send('files');
+$('pass').onsubmit = e => { e.preventDefault(); if ($('phrase').value) send('pass', {data: $('phrase').value}); $('phrase').value = ''; };
+$('nopass').onclick = () => { $('phrase').value = ''; send('pass', {data: ''}); };
+$('askcancel').onclick = () => { $('phrase').value = ''; send('cancel'); };
+const num = n => (n || 0).toLocaleString('en-US');
+function result(r) {
+  if (r.error) return `<div class="res"><b class="n">${esc(r.name)}</b><div class="card err"><div>${esc(r.error)}</div></div></div>`;
+  const rows = r.parts.map(p => {
+    const left = [p.present && `${num(p.present)} already there`, p.kept && `${num(p.kept)} with another password here (kept yours)`, p.locked && `${num(p.locked)} not readable`, p.old && `${num(p.old)} too old`].filter(Boolean).join(', ');
+    return `<tr><td>${esc(p.kind)}</td><td>${num(p.found)}</td><td>${num(p.added)}</td><td>${p.updated ? num(p.updated) : '–'}</td><td>${left || '–'}</td></tr>`;
+  }).join('');
+  return `<div class="res"><b class="n">${esc(r.name)}</b>${rows ? `<table><tr><th></th><th>Found</th><th>Added</th><th>Updated</th><th>Left as is</th></tr>${rows}</table>` : '<div class="muted">Nothing to import was found.</div>'}
+    ${r.skipped ? `<div class="muted sm" style="margin-top:6px">${num(r.skipped)} skipped: not web addresses (apps, bookmarklets, browser pages) or empty.</div>` : ''}
+    ${(r.notes || []).map(n => `<div class="card warn"><div>${esc(n)}</div></div>`).join('')}</div>`;
+}
+window.F = {
+  state(s) {
+    S = s;
+    $('work').hidden = !s.busy; $('progress').textContent = s.progress || '';
+    $('files').disabled = !!s.busy;
+    $('ask').hidden = !s.needPass;
+    if (s.needPass) { $('asktext').textContent = (s.needPass.wrong ? 'Wrong passphrase. ' : '') + `${s.needPass.name} holds passwords. Type the passphrase you chose on your phone.`; if (document.activeElement !== $('phrase')) $('phrase').focus(); }
+    $('report').hidden = !(s.report || []).length;
+    $('results').innerHTML = (s.report || []).map(result).join('');
+    $('direct').hidden = !s.direct;
+    document.querySelectorAll('.mac').forEach(e => { e.hidden = !s.mac; });
+    if (s.browsers && JSON.stringify(s.browsers) !== drawn) {
+      drawn = JSON.stringify(s.browsers);
+      const list = names(s);
+      $('browsers').innerHTML = list.map(x => `<label class="br"><input type="checkbox" value="${esc(x.key)}"><div class="ic">${esc(x.b.name.replace(/^(Google|Microsoft) /, '')[0])}</div><div class="who"><b>${esc(x.b.name)}</b><span>${esc(x.p.name)}</span></div></label>`).join('') || '<p class="muted">No other browser with a profile was found. Use files below.</p>';
+      $('browseropts').hidden = !list.length;
+    }
+    opts();
+    if (s.busy) scrollTo({top: 0});
+  }
+};
+send('ready');
+</script>
+</body></html>

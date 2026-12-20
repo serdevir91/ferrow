@@ -553,6 +553,8 @@ impl App {
             lines.push(item("panel:notes", "Notes"));
         }
         lines.push(item("downloads", "Downloads"));
+        lines.push(item("passwords", "Passwords"));
+        lines.push(item("import", "Import bookmarks and passwords…"));
         if cfg!(windows) {
             lines.push(item("extensions", "Extensions"));
         }
@@ -571,6 +573,8 @@ impl App {
             "extensions" => self.open_page(crate::EXTENSIONS),
             "stats" => self.open_page(crate::STATS),
             "askai" => self.ask_ai(),
+            "passwords" => self.open_page(crate::pw_ui::PASSWORDS),
+            "import" => self.open_page(crate::pw_ui::IMPORT),
             "settings" => self.open_settings(),
             r => {
                 if let Some(k) = r.strip_prefix("panel:") {
@@ -602,11 +606,15 @@ impl App {
         }
     }
 
-    /// Handles a menu pick with a `tab:`, `panel:`, `profile:`, `sync:` or `main:` id;
+    /// Handles a menu pick with a `tab:`, `panel:`, `profile:`, `pw:`, `sync:` or `main:` id;
     /// returns false for other ids.
     pub fn on_menu(&mut self, id: &str) -> bool {
         if let Some(rest) = id.strip_prefix("profile:") {
             self.on_profile_menu(rest);
+            return true;
+        }
+        if let Some(rest) = id.strip_prefix("pw:") {
+            self.on_pw_menu(rest);
             return true;
         }
         if let Some(rest) = id.strip_prefix("sync:") {

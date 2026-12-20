@@ -586,4 +586,33 @@ send({t: 'ready', data: navigator.userAgent});
   F.render = s => { render(s); if (s && s.downloads) F.dl(s.downloads); };
 })();
 </script>
+<style>
+/* Saved passwords for this page, or "Save password?" (pw_ui.rs sends `pw` with the chrome state). */
+#pw{display:none;align-items:center;gap:6px;height:28px;min-width:30px;padding:0 7px;border-radius:8px;color:var(--accent);flex:none;cursor:pointer;font-size:12.5px;font-weight:600;max-width:340px;animation:rise .35s var(--spring)}
+#pw:hover{background:var(--hover)}
+#pw.ask{background:var(--accent);color:var(--on-accent);padding:0 11px 0 9px}
+#pw.ask:hover{filter:brightness(1.07)}
+#pw svg{flex:none}
+#pw span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pw span:empty{display:none}
+</style>
+<script>
+(() => {
+  const b = document.createElement('div');
+  b.id = 'pw';
+  b.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M12.65 10A5.99 5.99 0 0 0 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6a5.99 5.99 0 0 0 5.65-4H17v4h4v-4h2v-4H12.65zM7 14c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"/></svg><span></span>';
+  document.getElementById('agent').before(b);
+  b.onclick = () => { const r = b.getBoundingClientRect(); send({t: 'pwMenu', data: [r.left, r.top, r.width, r.height].join(',')}); };
+  const render = F.render, text = b.querySelector('span');
+  F.render = s => {
+    render(s);
+    const p = s && s.pw;
+    b.style.display = p ? 'flex' : 'none';
+    if (!p) return;
+    b.classList.toggle('ask', !!p.ask);
+    b.title = p.title;
+    if (text.textContent !== p.text) text.textContent = p.text;
+  };
+})();
+</script>
 </body></html>
