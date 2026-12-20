@@ -204,12 +204,13 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
 </section>
 <section>
   <h2>AI agents</h2>
-  <p>AI assistants such as Claude Code and Claude Desktop can open tabs, read pages, click, type and take screenshots in Ferrow. They connect through MCP: no browser extension, nothing to pair. Ferrow starts by itself when an agent needs it. Agents never see incognito tabs or Ferrow's own pages, and a mark in the toolbar shows when an agent is working.</p>
+  <p>AI assistants can open tabs, read pages, click, type, choose files and take screenshots in Ferrow. They connect through MCP: no browser extension, nothing to pair. Ferrow starts by itself when an agent needs it, and an agent works in its own tab behind yours: your mouse and keyboard stay yours. Agents never see incognito tabs or Ferrow's own pages and have no tool for saved passwords or the cookie store; they can read and use the pages you are signed in to. A mark in the toolbar shows when an agent is working.</p>
   <div class="opt"><span>Let AI agents use Ferrow<small>Off: every agent request is refused.</small></span><button id="aitoggle" class="ghost small">Turn off</button></div>
-  <div class="opt"><span>Connect an assistant<small>Adds Ferrow to its MCP servers. Restart the assistant afterwards.</small></span><div class="row"><button class="small" onclick="send('aiConnect',{k:'code'})">Add to Claude Code</button><button class="ghost small" onclick="send('aiConnect',{k:'desktop'})">Add to Claude Desktop</button></div></div>
+  <div id="ailist"></div>
   <div class="opt"><span>Other assistants<small>MCP server entry for any client that reads <code>mcpServers</code>.</small></span><button class="ghost small" id="aicopy">Copy config</button></div>
   <pre id="aicfg"></pre>
-  <div id="aistatus"></div>
+  <div id="aistatus" style="margin-bottom:10px"></div>
+  <div class="opt"><span>Ask AI about this page<small>In the main menu: copies the page's title, address and text and opens this AI in the sidebar. You paste it there; Ferrow sends nothing.</small></span><div class="seg" data-key="askAi"><button data-v="claude">Claude</button><button data-v="chatgpt">ChatGPT</button><button data-v="gemini">Gemini</button></div></div>
 </section>
 <section data-page="privacy">
   <h2>Ad and tracker blocking</h2>
@@ -363,7 +364,7 @@ document.getElementById('wpadd').onclick = addPanel;
 document.getElementById('wpurl').addEventListener('keydown', e => { if (e.key === 'Enter') addPanel(); });
 document.getElementById('webpanels').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) send('webPanelRemove', {id: +b.dataset.rm}); });
 function renderLook(l) {
-  const val = {tabs: l.tabs, sidebar: l.sidebar || 'off', theme: l.theme, glass: String(l.glass !== false)};
+  const val = {tabs: l.tabs, sidebar: l.sidebar || 'off', theme: l.theme, glass: String(l.glass !== false), askAi: l.askAi};
   document.querySelectorAll('.seg').forEach(seg => { if (seg.dataset.key in val) seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === val[seg.dataset.key])); });
   placeThumbs();
   const native = l.glassMode === 'native';
@@ -383,6 +384,13 @@ function renderLook(l) {
   document.getElementById('webpanels').innerHTML = l.webPanels.map(p => `<div class="wp"><span>${esc(p.title || p.url)} <small>${esc(p.title ? p.url : '')}</small></span><button class="ghost small" data-rm="${p.id}">Remove</button></div>`).join('');
 }
 let aiOn = true;
+document.getElementById('ailist').onclick = e => { const b = e.target.closest('[data-ai]'); if (b) send('aiConnect', {k: b.dataset.ai}); };
+function renderAgents(list) {
+  const note = {on: 'Connected', off: 'Not connected', none: 'Not found on this computer'};
+  const html = list.map(a => `<div class="opt"><span>${esc(a.name)}<small>${note[a.state]}</small></span><button class="${a.state === 'off' ? '' : 'ghost '}small" data-ai="${a.id}"${a.state === 'none' && a.id !== 'code' ? ' disabled' : ''}>${a.state === 'on' ? 'Add again' : 'Add'}</button></div>`).join('');
+  const el = document.getElementById('ailist');
+  if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; } // keep the focus on a button
+}
 document.getElementById('aitoggle').onclick = () => look('aiAgents', aiOn ? 'false' : 'true');
 document.getElementById('aicopy').onclick = () => {
   const t = document.getElementById('aicfg').textContent, done = () => { document.getElementById('aistatus').textContent = 'Copied.'; };
@@ -574,6 +582,7 @@ window.F = {
       document.getElementById('makedef').style.display = s.isDefault ? 'none' : '';
     }
     if (s.mcp) document.getElementById('aicfg').textContent = JSON.stringify(s.mcp, null, 2);
+    if (s.agents) renderAgents(s.agents.list);
     if (s.agentStatus) document.getElementById('aistatus').textContent = s.agentStatus;
     document.getElementById('version').textContent = `Version ${s.version} · ${s.lists}`;
     document.getElementById('toggle').textContent = s.adblock ? 'Turn off' : 'Turn on';

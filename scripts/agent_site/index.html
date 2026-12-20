@@ -11,10 +11,37 @@
 <button onclick="out(confirm('Sure?')?'confirmed':'cancelled')">Ask</button>
 <button onclick="console.log('agent-log-test');console.error('agent-error-test');fetch('data.json').then(r=>r.json()).then(j=>out('data '+j.v))">Fetch</button>
 <a href="file.bin" download="file.bin">Download file</a>
+<h2>Trusted input</h2>
+<button id="tb">Trusted only</button><input id="ti" aria-label="Trusted field">
+<div id="ed" contenteditable role="textbox" aria-label="Rich editor" style="min-height:30px;border:1px solid #888"></div>
+<p><button id="pick">Pick a video</button></p>
+<p><select id="sel" aria-label="Colour"><option value="r">Red</option><option value="g">Green</option><option value="b">Blue</option></select>
+<label><input type="checkbox" id="cb"> Accept terms</label>
+<span role="switch" aria-checked="false" aria-label="Made with AI" tabindex="0" id="sw">switch</span></p>
+<div id="track" style="width:300px;height:20px;background:#ccc;position:relative"><div id="knob" style="width:20px;height:20px;background:#36c;position:absolute;left:0"></div></div>
+<div id="src" draggable="true" style="width:80px">Card</div><div id="dst" style="width:200px;height:40px;border:1px solid #888">Drop card here</div>
+<div id="list" style="height:60px;width:200px;overflow:auto"><div style="height:1000px">Long list</div></div>
+<div id="late"></div><button id="hidb" style="display:none">Hidden</button>
+<div class="row">Alpha <button>Open</button></div><div class="row">Beta <button>Open</button></div>
 <script>
 function out(t){document.getElementById('out').textContent=t}
 var h=document.getElementById('host').attachShadow({mode:'open'});h.innerHTML='<button id="sb">Shadow button</button>';h.getElementById('sb').onclick=function(){out('shadow clicked')};
 document.getElementById('file').onchange=function(e){out('files '+[].map.call(e.target.files,function(f){return f.name+':'+f.size}).join(','))};
 var d=document.getElementById('drop');d.ondragover=function(e){e.preventDefault()};d.ondrop=function(e){e.preventDefault();out('dropped '+[].map.call(e.dataTransfer.files,function(f){return f.name+':'+f.size}).join(','))};
+// Like the sites the automations work on: script events are ignored, only real input counts.
+function only(id,k,f){document.getElementById(id).addEventListener(k,function(e){if(e.isTrusted)f(e)})}
+only('tb','click',function(){out('trusted click')});
+only('ti','keydown',function(e){out('key '+(e.metaKey||e.ctrlKey?'mod+':'')+e.key)});
+// A rich editor with its own model: only trusted beforeinput events change it (Draft.js, Lexical ...).
+var model='',ed=document.getElementById('ed');function show(){ed.textContent=model;var r=document.createRange();r.selectNodeContents(ed);r.collapse(false);var s=getSelection();s.removeAllRanges();s.addRange(r)}
+ed.addEventListener('beforeinput',function(e){e.preventDefault();if(!e.isTrusted)return;var all=String(getSelection())===model;if(e.inputType==='insertText')model=(all?'':model)+(e.data||'');else if(e.inputType.indexOf('delete')===0)model=all?'':model.slice(0,-1);show()});
+only('pick','click',function(){var i=document.createElement('input');i.type='file';i.accept='video/*';i.onchange=function(){out('picked '+i.files[0].name+':'+i.files[0].size)};i.oncancel=function(){out('pick cancelled')};i.click()});
+only('sw','click',function(e){e.target.setAttribute('aria-checked',e.target.getAttribute('aria-checked')!=='true')});
+document.getElementById('sel').onchange=function(e){out('colour '+e.target.value)};
+var kn=document.getElementById('knob'),dr=null;kn.onmousedown=function(e){if(e.isTrusted)dr=e.clientX;e.preventDefault()};onmousemove=function(e){if(dr!=null&&e.isTrusted)kn.style.left=Math.max(0,Math.min(280,e.clientX-dr))+'px'};onmouseup=function(){if(dr!=null)out('knob '+Math.round(parseFloat(kn.style.left)));dr=null};
+document.getElementById('src').ondragstart=function(e){e.dataTransfer.setData('text/plain','card')};
+var ds=document.getElementById('dst');ds.ondragover=function(e){e.preventDefault()};ds.ondrop=function(e){e.preventDefault();out('drop '+e.dataTransfer.getData('text/plain'))};
+[].forEach.call(document.querySelectorAll('.row button'),function(b,i){b.onclick=function(){out('row '+i)}});
+function late(){setTimeout(function(){var b=document.createElement('button');b.textContent='Late button';b.onclick=function(){out('late clicked');setTimeout(function(){location.hash='#done'},300)};document.getElementById('late').appendChild(b)},900)}
 document.getElementById('hov').onmouseenter=function(){document.getElementById('menu').className='open'};
 </script>

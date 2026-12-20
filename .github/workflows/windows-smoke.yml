@@ -76,10 +76,20 @@ jobs:
         shell: pwsh
         run: |
           $env:AGENT_SHOT = "agent-shot.png"
+          $env:FERROW_DATA = "$env:RUNNER_TEMP\ferrow-agent"
           python scripts/agent_test.py "$env:LOCALAPPDATA\Programs\Ferrow\ferrow.exe"
           $code = $LASTEXITCODE
           Get-Process ferrow -ErrorAction SilentlyContinue | Stop-Process -Force
           if ($code -ne 0) { throw "agent tools test failed ($code)" }
+      - name: AI agents (ferrow --automation, window behind the others)
+        shell: pwsh
+        run: |
+          $env:CI = ""
+          $env:FERROW_DATA = "$env:RUNNER_TEMP\ferrow-automation"
+          python scripts/agent_test.py "$env:LOCALAPPDATA\Programs\Ferrow\ferrow.exe"
+          $code = $LASTEXITCODE
+          Get-Process ferrow -ErrorAction SilentlyContinue | Stop-Process -Force
+          if ($code -ne 0) { throw "automation test failed ($code)" }
       - name: Chrome Web Store install (Add to Ferrow, Dark Reader, content script)
         if: ${{ inputs.webstore }}
         shell: pwsh

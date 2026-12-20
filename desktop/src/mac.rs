@@ -573,6 +573,7 @@ pub fn build_menu() {
             &item("adblock", "Turn Ad Blocking On/Off", None),
             &item("stats", "Blocking Statistics", Some("Cmd+Shift+B")),
             &item("downloads", "Downloads", Some("Cmd+J")),
+            &item("main:askai", "Ask AI About This Page", None),
             &sep(),
             &PredefinedMenuItem::fullscreen(None),
         ],

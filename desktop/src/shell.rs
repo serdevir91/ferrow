@@ -225,6 +225,7 @@ impl App {
             #[cfg(target_os = "macos")]
             crate::mac::page_backdrop(v);
         }
+        self.agent_relayout();
         for (slot, want, role) in [(0, l.tabs_own.then_some(l.tabs), "tabs"), (1, l.strip, "strip")] {
             let view = if slot == 0 { &mut self.views.tabs } else { &mut self.views.strip };
             match want {
@@ -556,6 +557,7 @@ impl App {
             lines.push(item("extensions", "Extensions"));
         }
         lines.push(item("stats", "Blocking statistics"));
+        lines.push(self.ask_ai_line());
         lines.push(Line::Sep);
         lines.push(item("settings", "Settings"));
         self.show_menu("main", self.button_anchor(rect), lines, self.profile_meta());
@@ -568,6 +570,7 @@ impl App {
             "downloads" => self.open_page(crate::DOWNLOADS),
             "extensions" => self.open_page(crate::EXTENSIONS),
             "stats" => self.open_page(crate::STATS),
+            "askai" => self.ask_ai(),
             "settings" => self.open_settings(),
             r => {
                 if let Some(k) = r.strip_prefix("panel:") {

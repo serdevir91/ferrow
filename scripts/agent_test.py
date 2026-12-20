@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""End-to-end test of Ferrow's AI agent tools over `ferrow --mcp` (stdio MCP, cold start).
+"""End-to-end test of Ferrow's AI agent tools over `ferrow --mcp` (stdio MCP) and clients/python/ferrow.py.
 
-  python3 scripts/agent_test.py <path to ferrow binary> [--port 8765]
+  python3 scripts/agent_test.py <path to ferrow binary> [--port N] [--cold]
 
 Serves scripts/agent_site on 127.0.0.1 and drives it: read_page, type, click (ref/selector/text),
 shadow DOM, same-origin frame, upload_file (file input + drop zone), hover, dialogs, console/network
-logs, downloads, screenshot. Run it with FERROW_DATA set to a temp folder (CI and local tests).
-Exit 0 = all passed.
+logs, downloads, screenshot. Then native input on elements that ignore script events (button, rich
+editor, file dialog, slider), in the tab in front and in a background tab, and the Python client.
+Ferrow runs with --automation, so its window is behind all others the whole time (nothing on the
+screen changes). --cold (default on CI): `ferrow --mcp` starts Ferrow itself, with a normal window.
+Run it with FERROW_DATA set to a temp folder. Exit 0 = all passed.
 """
 from __future__ import annotations
 
@@ -26,18 +29,172 @@ from pathlib import Path
 SITE = Path(__file__).resolve().parent / "agent_site"
 
 
+def native(tool, out, check, f1, clip):
+    """Elements that only react to real input."""
+    def done(want, what):
+        for _ in range(20):
+            if want in (got := out()):
+                return
+            time.sleep(0.1)
+        check(False, f"{what}: {got}")
+
+    def is_native(text, what):
+        check("native input" in text, f"{what} used native input: {text}")
+
+    is_native(tool("click", text="Trusted only"), "click")
+    done("trusted click", "a button that ignores script clicks")
+    is_native(tool("type", role="textbox", name="Trusted field", text="Grüße 😀"), "type")
+    check("Grüße 😀" in tool("element_rect", selector="#ti"), "native text")
+    is_native(tool("press_key", key="x"), "press_key")
+    done("key x", "trusted keydown")
+    tool("press_key", key="Control+a")
+    tool("press_key", key="Backspace")
+    check('"value":""' in tool("element_rect", selector="#ti"), "select all and delete with keys")
+
+    is_native(tool("type", field="Rich editor", text="Hello rich text"), "rich editor")
+    check("Hello rich text" in tool("evaluate", script="return model"), "rich text editor with its own model")
+    tool("type", field="Rich editor", text="Second")
+    check(tool("evaluate", script="return model") == '"Second"', "typing replaces the text")
+
+    page = tool("click", text="Pick a video")
+    check("choose_files" in page, "the click says that the page asks for a file")
+    tool("choose_files", paths=[str(clip)])
+    done("picked clip.mp4:5000000", "file dialog answered")
+    tool("click", text="Pick a video")
+    tool("choose_files", paths=[])
+    tool("choose_files", expect_error=True, paths=[str(f1)], timeout=0.5)
+
+    tool("select_option", role="combobox", name="Colour", option="Blue")
+    done("colour b", "select_option")
+    tool("select_option", selector="#sel", option="Pink", expect_error=True)
+    is_native(tool("set_checkbox", text="Accept terms"), "set_checkbox")
+    check('"checked":true' in tool("element_rect", selector="#cb"), "check box")
+    check("Already" in tool("set_checkbox", selector="#cb", checked=True), "already checked")
+    tool("set_checkbox", role="switch", name="Made with AI", checked=True)
+    check('"checked":true' in tool("element_rect", selector="#sw"), "ARIA switch")
+
+    is_native(tool("drag", selector="#knob", to={"selector": "#track"}), "drag")
+    done("knob 1", "slider dragged to the middle")
+    tool("drag", selector="#src", to={"selector": "#dst"})
+    done("drop card", "page drag and drop")
+    is_native(tool("scroll", selector="#list", dy=120), "wheel")
+    time.sleep(0.5)
+    check(float(tool("evaluate", script="return document.getElementById('list').scrollTop")) > 50, "wheel scrolls a list")
+    is_native(tool("hover", text="Hover me"), "hover")
+    check(tool("evaluate", script="return document.getElementById('hov').matches(':hover')") == "true", ":hover applies")
+
+    tool("evaluate", script="late()")
+    tool("click", role="button", name="Late button")
+    tool("wait_for", url_regex="#done$", timeout=5)
+    check(tool("evaluate", script="const r = await fetch('data.json'); return (await r.json()).v + arg.n", arg={"n": 1}) == "43", "evaluate awaits and takes an argument")
+    check(tool("evaluate", selector="#tb", script="return el.id") == '"tb"', "evaluate on an element")
+    tool("click", selector="#hidb", timeout=0.3, expect_error=True)
+    tool("wait_for", selector="#hidb", state="attached", timeout=2)
+
+
+def client(exe, base, check, f1, f2, clip, attached):
+    """clients/python/ferrow.py: the Playwright-like API."""
+    print(f"--- Python client ({'attached' if attached else 'starts Ferrow'})")
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "clients/python"))
+    os.environ["FERROW_EXE"] = exe
+    import re
+    from ferrow import FerrowError, FerrowTimeoutError, launch
+
+    with launch() as browser:
+        check((browser.process is None) == attached, "launch() starts Ferrow only when needed")
+        page = browser.new_page()
+        page.set_default_timeout(8000)
+        page.goto(base + "index.html")
+        out = page.locator("#out")
+        page.get_by_placeholder("Your name").fill("Client")
+        page.keyboard.press("Enter")
+        page.get_by_text("Hello Client").wait_for()
+        page.get_by_role("button", name="Trusted only").click()
+        check(out.inner_text() == "trusted click" and "native input" in page.last, "client click is native")
+        check(page.locator(".row").count() == 2, "count")
+        page.locator(".row", has_text="Beta").get_by_role("button").click()
+        check(out.inner_text() == "row 1", "filter by text")
+        page.locator('.row:has-text("alpha") button:visible').click()
+        check(out.inner_text() == "row 0", ":has-text")
+        page.locator(".row").filter(has_text=re.compile("^beta", re.I)).locator("button").last.click()
+        check(out.inner_text() == "row 1", "regex filter")
+        check(page.locator("text=/trusted ONLY/i").count() == 1 and page.locator('text="trusted only"').count() == 0, "text= selectors")
+        check(page.locator("#nope").or_(page.get_by_text("Trusted only", exact=True)).get_attribute("id") == "tb", "or_, get_attribute")
+        try:
+            page.locator(".row button").click()
+            check(False, "a locator with two matches must fail")
+        except FerrowError as e:
+            check("2 elements" in str(e), "strict locators")
+        try:
+            page.get_by_role("button", name="Nobody").click(timeout=400)
+            check(False, "missing element must time out")
+        except FerrowTimeoutError:
+            pass
+        box = page.get_by_label("Accept terms")
+        box.check()
+        check(box.is_checked() and box.is_enabled(), "check")
+        box.uncheck()
+        check(not box.is_checked(), "uncheck")
+        page.get_by_label("Colour").select_option(label="Green")
+        check(out.inner_text() == "colour g", "select_option")
+        with page.expect_file_chooser() as fc:
+            page.get_by_text("Pick a video").click()
+        fc.value.set_files(clip)
+        page.get_by_text("picked clip.mp4:5000000").wait_for()
+        page.locator("#file").set_input_files([f1, f2])
+        page.get_by_text("files one.txt:11,two.png:3000000").wait_for()
+        ed = page.get_by_role("textbox", name="Rich editor")
+        ed.click()
+        page.keyboard.insert_text("one ")
+        page.keyboard.type("two", delay=5)
+        check(page.evaluate("() => model") == "one two", "keyboard into a rich editor")
+        ed.fill("new")
+        check(page.evaluate("model") == "new", "fill a rich editor")
+        with page.expect_download(timeout=30000) as d:
+            page.get_by_text("Download file").click()
+        copy = f1.parent / "copy.bin"
+        d.value.save_as(copy)
+        check(copy.stat().st_size == 200_000, "download")
+        d.value.delete()
+        page.evaluate("late()")
+        page.get_by_role("button", name="Late button").click()
+        page.wait_for_url(re.compile("#done"))
+        check(page.evaluate("async ([a, b]) => { const r = await fetch('data.json'); return (await r.json()).v + a + b }", [1, 2]) == 45, "evaluate async with argument")
+        check(page.get_by_label("Frame field").count() == 1 and page.frame_locator("#fr").locator("button").inner_text() == "Frame button", "same-origin frame")
+        check(page.locator("#track").bounding_box()["width"] == 300, "bounding_box")
+        check(page.screenshot()[:4] == b"\x89PNG", "screenshot")
+        check(len(browser.pages) >= 1 and page in browser.pages, "pages")
+
+
+def switch_off(exe, check):
+    """Settings > AI agents off: --automation does not even start."""
+    ui = Path(os.environ["FERROW_DATA"]) / "ui.json"
+    cfg = json.loads(ui.read_text()) if ui.exists() else {}
+    cfg["ai_agents"] = False
+    ui.write_text(json.dumps(cfg))
+    check(subprocess.run([exe, "--automation"], timeout=30).returncode == 3, "--automation respects the AI agents switch")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("exe")
-    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--port", type=int, default=0)
+    ap.add_argument("--cold", action="store_true", default=bool(os.environ.get("CI")))
     a = ap.parse_args()
+    if not os.environ.get("FERROW_DATA"):
+        sys.exit("set FERROW_DATA to a temp folder")
     (SITE / "file.bin").write_bytes(os.urandom(200_000))
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(SITE))
     http.server.SimpleHTTPRequestHandler.log_message = lambda *_: None
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{a.port}/"
+    base = f"http://127.0.0.1:{srv.server_port}/"
 
+    app = None if a.cold else subprocess.Popen([a.exe, "--automation"])
+    for _ in range(100):
+        if a.cold or (Path(os.environ["FERROW_DATA"]) / "bridge.json").exists():
+            break
+        time.sleep(0.2)
     p = subprocess.Popen([a.exe, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     n = 0
 
@@ -54,7 +211,7 @@ def main() -> int:
             sys.exit(f"{method}: {r['error']}")
         return r["result"]
 
-    def tool(name, expect_error=False, **args):
+    def tool(name, /, expect_error=False, **args):
         t = time.time()
         r = call("tools/call", {"name": name, "arguments": args})
         text = " | ".join(c.get("text", c["type"]) for c in r["content"])
@@ -73,7 +230,7 @@ def main() -> int:
     init = call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
     print("server:", init["serverInfo"])
     tools = [t["name"] for t in call("tools/list")["tools"]]
-    for t in ("upload_file", "find", "hover", "console_logs", "network_log", "handle_dialogs", "list_downloads", "wait_download"):
+    for t in ("choose_files", "select_option", "set_checkbox", "element_rect", "drag", "upload_file", "find", "hover", "console_logs", "network_log", "handle_dialogs", "list_downloads", "wait_download"):
         check(t in tools, f"tool {t} listed")
 
     tool("open_tab", url=base + "index.html")
@@ -97,9 +254,10 @@ def main() -> int:
     tool("click", selector="#nothing-here", expect_error=True)
 
     tmp = Path(tempfile.mkdtemp())
-    f1, f2 = tmp / "one.txt", tmp / "two.png"
+    f1, f2, f3 = tmp / "one.txt", tmp / "two.png", tmp / "clip.mp4"
     f1.write_bytes(b"hello agent")
     f2.write_bytes(os.urandom(3_000_000))
+    f3.write_bytes(os.urandom(5_000_000))
     tool("upload_file", text="Choose files", paths=[str(f1), str(f2)])
     check("files one.txt:11,two.png:3000000" in out(), "upload_file through the button's hidden input")
     tool("upload_file", selector="#drop", paths=[str(f1)])
@@ -134,6 +292,17 @@ def main() -> int:
     except OSError:
         pass
 
+    native(tool, out, check, f1, f3)
+    print("--- the same in a background tab")
+    other = tool("open_tab", url=base + "frame.html")
+    tab = int(tool("open_tab", url=base + "index.html", background=True).split()[1])
+    front = other.split()[1]
+    check(f"* tab {front}:" in tool("list_tabs"), "a background tab does not come to the front")
+    native(lambda name, /, **kw: tool(name, tab=tab, **kw), lambda: tool("evaluate", tab=tab, script="return document.getElementById('out').textContent"), check, f1, f3)
+    check(f"* tab {front}:" in tool("list_tabs"), "the tab in front stayed in front")
+    check(tool("evaluate", tab=tab, script="return document.visibilityState") == '"visible"', "the background tab runs like a visible one")
+    tool("close_tab", tab=int(front))
+
     tool("press_key", key="Escape")
     shot = call("tools/call", {"name": "screenshot", "arguments": {}})["content"]
     img = [c for c in shot if c["type"] == "image"]
@@ -142,16 +311,24 @@ def main() -> int:
     tool("list_tabs")
     p.stdin.close()
     p.wait(10)
+    client(a.exe, base, check, f1, f2, f3, attached=True)
+    if app:
+        check(subprocess.run([a.exe, "--automation"], timeout=20).returncode == 0, "second --automation start finds the running one")
+        check(subprocess.run([a.exe, "--quit"], timeout=30).returncode == 0, "--quit")
+        check(app.wait(10) == 0, "Ferrow ended")
+        check(not (Path(os.environ["FERROW_DATA"]) / "session.json").exists(), "--automation saves no session")
+        client(a.exe, base, check, f1, f2, f3, attached=False)
+        check(not (Path(os.environ["FERROW_DATA"]) / "bridge.json").exists(), "the client ended the Ferrow it started")
+        switch_off(a.exe, check)
+    else:
+        check(subprocess.run([a.exe, "--quit"], timeout=30).returncode == 4, "--quit leaves the owner's Ferrow alone")
+        # A test data folder: quit the Ferrow the MCP server started (normal use keeps it open for the user).
+        pid = json.loads((Path(os.environ["FERROW_DATA"]) / "bridge.json").read_text()).get("pid")
+        try:
+            os.kill(int(pid), 15)
+        except OSError:
+            pass
     srv.shutdown()
-    # A test data folder: quit the Ferrow the MCP server started (normal use keeps it open for the user).
-    data = os.environ.get("FERROW_DATA")
-    if data and (Path(data) / "bridge.json").is_file():
-        pid = json.loads((Path(data) / "bridge.json").read_text()).get("pid")
-        if pid:
-            try:
-                os.kill(int(pid), 15)
-            except OSError:
-                pass
     print("AI agent tools OK")
     return 0
 

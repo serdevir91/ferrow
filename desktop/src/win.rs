@@ -296,3 +296,12 @@ pub fn mica(window: &tao::window::Window) -> bool {
     window.set_background_color(Some((0, 0, 0, 0)));
     true
 }
+
+/// Shows the window behind all others without activating it (`--automation`).
+pub fn show_behind(window: &tao::window::Window) {
+    use tao::platform::windows::WindowExtWindows;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW};
+    // SAFETY: tao's own live window handle on its thread.
+    let _ = unsafe { SetWindowPos(HWND(window.hwnd() as _), Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+}
