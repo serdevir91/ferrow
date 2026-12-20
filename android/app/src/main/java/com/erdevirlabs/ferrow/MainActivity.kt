@@ -81,7 +81,7 @@ import kotlin.math.abs
  *   recycle   recycle the renderer after this many page loads (default 8, 0 = never)
  * Results go to logcat tag "Ferrow".
  */
-open class MainActivity : Activity(), TabHost, PanelHost {
+open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
     override val tabs = ArrayList<Tab>()
     override var active = -1
     override val homeUrl = HOME
@@ -165,6 +165,9 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         Stats.init(applicationContext, persist = !incognito)
         Extensions.load(this)
         ui = Ui(this, pal)
+        ExtRuntime.init(this)
+        ExtRuntime.host = this
+        if (!incognito) ExtInstall.dailyCheck(this)
         store = Store.get(this)
         maxLiveOverride = intent.getIntExtra("maxLive", 0)
         recycleEvery = intent.getIntExtra("recycle", 8)
@@ -514,7 +517,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             Action.PANEL -> showPanel()
             Action.INCOGNITO -> openIncognito(null)
             Action.SHIELD -> shieldSheet()
-            Action.EXTENSIONS -> openExtensions()
+            Action.EXTENSIONS -> extensionsMenu()
             Action.BOOKMARKS -> openLibrary(history = false)
             Action.NOTES -> showPanel(Panel.NOTES)
             Action.DARK_PAGES -> { p.darkenPages = !p.darkenPages; tabs.forEach { t -> t.view?.let { applySettings(it, t) } }
@@ -911,7 +914,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             add(Tile(R.drawable.ic_download, "Downloads") { openDownloads() })
             add(Tile(R.drawable.ic_panel, "Panel") { showPanel() })
             add(Tile(R.drawable.ic_note, "Notes") { showPanel(Panel.NOTES) })
-            add(Tile(R.drawable.ic_extension, "Extensions", badge = ext) { openExtensions() })
+            add(Tile(R.drawable.ic_extension, "Extensions", badge = ext) { extensionsMenu() })
             add(Tile(R.drawable.ic_dark, "Dark pages", on = p.darkenPages) { run(Action.DARK_PAGES, anchor) })
             if (closed.isNotEmpty()) add(Tile(R.drawable.ic_up, "Reopen tab") { reopenClosed() })
             if (Profile.supported && !incognito) add(Tile(R.drawable.ic_profile, "Profiles") { ProfilesUi(this@MainActivity, ui) { Extensions.load(this@MainActivity); applyPrefs() }.show() })
@@ -1446,8 +1449,9 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         val c = ClosedTab(t.id, t.url, t.title, state, index, t.icon)
         closed.addFirst(c)
         while (closed.size > 25) closed.removeLast()
-        t.view?.let { pageUrl.remove(it); (it.parent as? ViewGroup)?.removeView(it); it.destroy() }
+        t.view?.let { pageUrl.remove(it); ExtRuntime.pageStarted(it); (it.parent as? ViewGroup)?.removeView(it); it.destroy() }
         t.view = null
+        ExtRuntime.tabRemoved(t.id)
         if (tabs.isEmpty() && incognito) { active = -1; closeIncognito(); return }
         when {
             tabs.isEmpty() -> { active = -1; newTab(homePage()) }
@@ -1627,6 +1631,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     override fun onResume() {
         super.onResume()
         if (incognito) p = Prefs(this, true) // settings may have changed in the main process
+        ExtRuntime.host = this
         Extensions.load(this)
         applyPrefs()
         if (incognito) return
@@ -1770,8 +1775,10 @@ open class MainActivity : Activity(), TabHost, PanelHost {
         if (js.isNotEmpty()) view.evaluateJavascript(js, null)
     }
 
-    /** Runs the user's extensions that match [url] (top frame). */
+    /** Runs the user's extensions that match [url] (user scripts: top frame; Chrome extensions: ExtRuntime). */
     private fun injectExtensions(view: WebView, url: String) {
+        tabs.firstOrNull { it.view === view }?.let { ExtRuntime.inject(view, it, url) }
+        ExtInstall.storeScript(url)?.let { view.evaluateJavascript(it, null) }
         val js = Extensions.scriptFor(url, incognito) ?: return
         view.evaluateJavascript(js, null)
     }
@@ -1825,6 +1832,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     private fun makeWebView(tab: Tab): WebView = WebView(if (p.savePasswords && Build.VERSION.SDK_INT >= 26) NoAutofill(this) else this).apply {
         setBackgroundColor(pal.bg)
         addJavascriptInterface(CosmeticBridge(this, tab), "__ferrowCos")
+        ExtRuntime.attach(this)
         pwUi.attach(this)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
@@ -1879,6 +1887,9 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 tab.loading = true
                 // Scriptlets as early as WebView allows (no document-start API without androidx).
                 injectCosmetics(view, url)
+                ExtRuntime.pageStarted(view)
+                ExtRuntime.inject(view, tab, url)
+                ExtRuntime.tabUpdated(tab, true)
                 tab.resetBlocked()
                 pagesSinceRecycle++
                 if (tabs.getOrNull(active) === tab) { showAddress(tab); refreshBookmarkState() }
@@ -1896,6 +1907,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                 if (url.startsWith("http") && p.videoPlayer && !tab.pagePlaysVideo && tab.playerUrl != url && tabs.getOrNull(active) === tab)
                     view.evaluateJavascript(MEDIA_DOC_JS) { r -> if (r == "1" && tab.view === view) { tab.playerUrl = url; openPlayer(tab, JSONObject().put("src", url).put("title", Uri.parse(url).lastPathSegment ?: ""), fromDoc = true) } }
                 tab.loading = false
+                ExtRuntime.tabUpdated(tab, false)
                 if (tabs.getOrNull(active) === tab) { showAddress(tab); strip?.refresh() }
                 tabsChanged()
                 val title = view.title ?: ""
@@ -1951,6 +1963,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
                 val url = req.url.toString()
                 if (!url.startsWith("http")) return null
+                ExtRuntime.intercept(view, req, false, pageUrl[view])?.let { return it }
                 val isMain = req.isForMainFrame
                 if (isMain) { tab.media.clear(); tab.pagePlaysVideo = false }
                 // A pop-up waits here for its first address: tap-to-ad pop-ups never load.
@@ -1960,6 +1973,8 @@ open class MainActivity : Activity(), TabHost, PanelHost {
                     main.post { settlePopup(tab, !bad) }
                     if (bad) return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
+                if (ExtDnr.blocks(this@MainActivity, url, if (isMain) null else pageUrl[view], req.requestHeaders["Accept"] ?: "", isMain))
+                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 if (!adblock || !Filters.ready) { sniffMedia(tab, req); return null }
                 val start = System.nanoTime()
                 if (isMain) pageUrl[view] = url
@@ -2357,18 +2372,23 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     }
 
     /** Downloads a user script or extension from [url] and asks before installing it. */
-    private fun installExtension(url: String) {
-        snackText("Loading extension…")
-        Thread {
-            val r = try { Result.success(Extensions.fetch(url)) } catch (e: Exception) { Result.failure(e) }
-            main.post {
-                if (isFinishing) return@post
-                Notice.of(this, ui).hide()
-                r.onSuccess { ext -> ExtensionsActivity.confirm(this, ui, ext) { snackText("${ext.name} installed"); tabs.getOrNull(active)?.view?.reload() } }
-                r.onFailure { e -> ui.dialog().setTitle("Cannot install").setMessage(e.message ?: "Download failed").setPositiveButton("OK", null).show() }
-            }
-        }.start()
+    private fun installExtension(url: String) = ExtInstall.fromUrl(ui, url) { tabs.getOrNull(active)?.view?.reload() }
+
+    /** Menu "Extensions": popups of Chrome extensions when there are any, else the extensions screen. */
+    private fun extensionsMenu() {
+        if (Extensions.list.any { it.type == "chrome" }) ExtPages.actions(tabs.getOrNull(active)?.url ?: "", incognito) else openExtensions()
     }
+
+    // Chrome extension runtime (ExtRuntime.Host).
+    override val extTabs: List<Tab> get() = tabs
+    override val extActive: Tab? get() = tabs.getOrNull(active)
+    override val extIncognito: Boolean get() = incognito
+    override val extUi: Ui get() = ui
+    override fun extOpenTab(url: String, active: Boolean): Tab = newTab(url, background = !active)
+    override fun extShowTab(tab: Tab) { tabs.indexOf(tab).takeIf { it >= 0 }?.let { switchTo(it) } }
+    override fun extCloseTab(tab: Tab) { tabs.indexOf(tab).takeIf { it >= 0 }?.let { closeTab(it) } }
+    override fun extNotice(text: String) = snackText(text)
+    override fun extManage() = openExtensions()
 
     private fun showPanel(section: Int = -1) {
         hideKeyboard()

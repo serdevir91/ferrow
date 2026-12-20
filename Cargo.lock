@@ -689,6 +689,7 @@ version = "0.0.20"
 dependencies = [
  "ferrow-core",
  "jni",
+ "serde_json",
 ]
 
 [[package]]

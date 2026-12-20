@@ -44,18 +44,23 @@ open class ExtensionsActivity : Activity() {
     private fun build() {
         section("Installed")
         val exts = Extensions.list
-        if (exts.isEmpty()) note("No extensions yet. Add user scripts (for example from Greasy Fork) or Chrome extensions that change pages.")
+        if (exts.isEmpty()) note("No extensions yet. Add Chrome extensions from the Chrome Web Store (tap Add to Ferrow on an extension's page) or user scripts (for example from Greasy Fork).")
         for (e in exts) {
             val sw = ui.switch(e.enabled)
-            item(e.name, listOf(e.kind, e.version.takeIf { it.isNotBlank() }?.let { "v$it" }, sitesText(e)).filterNotNull().joinToString(" · "), sw,
+            val w = e.web
+            val level = w?.level()?.let { if (it == WebExt.Level.YES) null else "Works: ${it.label.lowercase()}" }
+            val upd = e.meta.optString("pendingUpdate").takeIf { it.isNotEmpty() }?.let { "Update v$it waiting" }
+            val row = item(e.name, listOfNotNull(e.kind, e.version.takeIf { it.isNotBlank() }?.let { "v$it" }, upd ?: level ?: sitesText(e)).joinToString(" · "), sw,
                 if (e.type == "userscript") R.drawable.ic_note else R.drawable.ic_extension) { details(e) }
+            if (w != null) ExtInstall.iconOf(w, 48)?.let { b -> (row.getChildAt(0) as? android.widget.ImageView)?.apply { setImageBitmap(b); imageTintList = null } }
             sw.isClickable = true
             sw.setOnCheckedChangeListener { _, on -> e.enabled = on; Extensions.setFlags(this, e) }
         }
 
         section("Add")
+        item("Chrome Web Store", "Open an extension's page and tap Add to Ferrow", null, R.drawable.ic_extension) { open("https://chromewebstore.google.com/") }
         item("Get user scripts", "Opens Greasy Fork; tap Install on a script", null, R.drawable.ic_globe) { open("https://greasyfork.org/") }
-        item("Install from link", "User script (.user.js), .crx, .zip or Chrome Web Store page", null, R.drawable.ic_add) { askLink() }
+        item("Install from link", "Chrome Web Store page, .crx, .zip or user script (.user.js)", null, R.drawable.ic_add) { askLink() }
         item("Install from file", "User script, .crx or .zip on this device", null, R.drawable.ic_download) {
             @Suppress("DEPRECATION") startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_FILE)
         }
@@ -71,9 +76,11 @@ open class ExtensionsActivity : Activity() {
         item("Add filter list", "Any list in Adblock Plus or uBlock Origin format", null, R.drawable.ic_add) { askList() }
 
         section("About extensions on Android")
-        note("Android's WebView cannot run full Chrome extensions. Ferrow runs user scripts and the content scripts and styles of " +
-            "Chrome extensions, on the main page frame. Background pages, toolbar buttons and most chrome.* features are not available, " +
-            "and saved values are kept per site. Extensions are off in incognito unless you allow them.")
+        note("Android's WebView cannot load Chrome extensions, so Ferrow runs them itself: content scripts and styles, background " +
+            "pages and service workers (as a hidden page, only while the extension is on), popups (Menu > Extensions), options pages, " +
+            "storage, messaging, alarms, basic tabs and simple request rules. Missing: webRequest, context menus, keyboard shortcuts, " +
+            "side panels, sign-in (identity) and frames from other sites. Each extension shows what works. Extensions belong to this " +
+            "profile and are off in incognito unless you allow them. Ad blocking is built in; ad-blocker extensions are not needed.")
     }
 
     private fun sitesText(e: Extensions.Ext): String {
@@ -86,6 +93,7 @@ open class ExtensionsActivity : Activity() {
     }
 
     private fun details(e: Extensions.Ext) {
+        e.web?.let { chromeDetails(e, it); return }
         val sh = Sheet(ui)
         sh.title(e.name, listOf(e.kind, e.version.takeIf { it.isNotBlank() }?.let { "v$it" }).filterNotNull().joinToString(" · "),
             if (e.type == "userscript") R.drawable.ic_note else R.drawable.ic_extension)
@@ -107,6 +115,35 @@ open class ExtensionsActivity : Activity() {
         sh.show()
     }
 
+    /** A Chrome extension: what works, its pages, flags, updates. */
+    private fun chromeDetails(e: Extensions.Ext, w: WebExt) {
+        val sh = Sheet(ui)
+        ExtInstall.header(sh, w, listOfNotNull(e.kind, e.version.takeIf { it.isNotBlank() }?.let { "v$it" }).joinToString(" · "))
+        ExtInstall.describe(sh, w)
+        if (e.missingApis.isNotEmpty()) {
+            sh.label("Used, not available in Ferrow")
+            sh.note(e.missingApis.take(15).joinToString(", ") { "chrome.$it" } + if (e.missingApis.size > 15) " …" else "")
+        }
+        sh.divider()
+        if (w.popup != null) sh.item(R.drawable.ic_extension, "Open popup", null) { sh.dismiss(); ExtPages.popup(w, ui) }
+        if (w.options != null) sh.item(R.drawable.ic_settings, "Options", null) { sh.dismiss(); ExtPages.options(w, ui) }
+        sh.toggle(R.drawable.ic_bolt, "On", null, e.enabled) { e.enabled = it; Extensions.setFlags(this, e); rebuild() }
+        sh.toggle(R.drawable.ic_incognito, "Allow in incognito", "Its data stays in memory there", e.incognito) { e.incognito = it; Extensions.setFlags(this, e) }
+        val pending = e.meta.optString("pendingUpdate")
+        if (e.storeId.isNotEmpty()) sh.item(R.drawable.ic_reload, if (pending.isNotEmpty()) "Update to v$pending" else "Check for update",
+            if (pending.isNotEmpty()) "Asks for new permissions" else "Updates are also checked once a day") {
+            sh.dismiss(); ExtInstall.fromStore(ui, e.storeId) { rebuild() }
+        }
+        if (e.storeId.isNotEmpty()) sh.item(R.drawable.ic_globe, "Web Store page", null) { sh.dismiss(); open("https://chromewebstore.google.com/detail/${e.storeId}") }
+        sh.item(R.drawable.ic_delete, "Remove", "Also deletes its saved data") {
+            sh.dismiss()
+            Extensions.remove(this, e)
+            rebuild()
+            toast("${e.name} removed")
+        }
+        sh.show()
+    }
+
     private fun askLink() {
         val input = field("https://…", InputType.TYPE_TEXT_VARIATION_URI)
         ui.dialog().setTitle("Install from link").setView(box(input))
@@ -114,18 +151,7 @@ open class ExtensionsActivity : Activity() {
             .setNegativeButton("Cancel", null).show()
     }
 
-    private fun install(url: String) {
-        toast("Downloading…")
-        Thread {
-            val r = try { Result.success(Extensions.fetch(url)) } catch (e: Exception) { Result.failure(e) }
-            runOnUiThread { if (!isFinishing) handle(r) }
-        }.start()
-    }
-
-    private fun handle(r: Result<Extensions.Ext>) {
-        r.onSuccess { confirm(this, ui, it) { rebuild(); toast("${it.name} installed") } }
-        r.onFailure { ui.dialog().setTitle("Cannot install").setMessage(it.message ?: "Unknown error").setPositiveButton("OK", null).show() }
-    }
+    private fun install(url: String) = ExtInstall.fromUrl(ui, url) { rebuild() }
 
     private fun askList() {
         val input = field("https://…/list.txt", InputType.TYPE_TEXT_VARIATION_URI)
@@ -159,12 +185,13 @@ open class ExtensionsActivity : Activity() {
         if (requestCode != REQ_FILE || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         Thread {
-            val r = try {
+            try {
                 val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "file"
                 val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-                Result.success(Extensions.parse(bytes, name))
-            } catch (e: Exception) { Result.failure(e) }
-            runOnUiThread { if (!isFinishing) handle(r) }
+                runOnUiThread { if (!isFinishing) ExtInstall.fromBytes(ui, bytes, name) { rebuild() } }
+            } catch (e: Exception) {
+                runOnUiThread { if (!isFinishing) ui.dialog().setTitle("Cannot install").setMessage(e.message ?: "Cannot read the file").setPositiveButton("OK", null).show() }
+            }
         }.start()
     }
 
@@ -188,13 +215,14 @@ open class ExtensionsActivity : Activity() {
         list.addView(ui.text(text, 13.5f, ui.pal.dim).apply { setPadding(ui.dp(20), ui.dp(6), ui.dp(20), ui.dp(10)) })
     }
 
-    private fun item(title: String, subtitle: String?, end: android.view.View?, icon: Int, onClick: () -> Unit) {
+    private fun item(title: String, subtitle: String?, end: android.view.View?, icon: Int, onClick: () -> Unit): LinearLayout {
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(ui.text(title, 16f).apply { setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END })
             if (!subtitle.isNullOrBlank()) addView(ui.text(subtitle, 13f, ui.pal.dim).apply { setPadding(0, ui.dp(2), 0, 0); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
         }
-        list.addView(ui.row().apply {
+        return ui.row().apply {
+            list.addView(this)
             setPadding(ui.dp(10), ui.dp(10), ui.dp(16), ui.dp(10))
             minimumHeight = ui.dp(60)
             background = ui.ripple(null, 0)
@@ -202,7 +230,7 @@ open class ExtensionsActivity : Activity() {
             addView(texts, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(6) })
             if (end != null) addView(end)
             setOnClickListener { onClick() }
-        })
+        }
     }
 
     companion object {

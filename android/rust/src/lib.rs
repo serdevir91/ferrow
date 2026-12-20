@@ -209,3 +209,25 @@ pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_syncDecode(
     };
     out(&mut env, &r)
 }
+
+/// Unpacks a .crx / .zip (`ferrow_core::crx::unpack`) into `root/<id>/`. `store` = Web Store id it
+/// came from ("" = none; its public key keeps the id). Returns `{"id","name","version","dir"}` or `{"error"}`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_crxUnpack(
+    mut env: JNIEnv,
+    _: JClass,
+    file: JByteArray,
+    store: JString,
+    root: JString,
+) -> jstring {
+    let store = jstr(&mut env, &store);
+    let root = jstr(&mut env, &root);
+    let r = match bytes(&env, &file) {
+        Some(b) => match ferrow_core::crx::unpack(&b, (!store.is_empty()).then_some(store.as_str()), std::path::Path::new(&root)) {
+            Ok(u) => serde_json::json!({"id": u.id, "name": u.name, "version": u.version, "dir": u.dir.to_string_lossy()}),
+            Err(e) => serde_json::json!({ "error": e }),
+        },
+        None => serde_json::json!({"error": "No data."}),
+    };
+    out(&mut env, &r.to_string())
+}
