@@ -4,9 +4,10 @@
   asc_mac.py metadata            texts, categories, age rating, price, review notes from store/appstore_listing.json
   asc_mac.py screenshots DIR     replaces the Mac screenshots with DIR/*.png (sorted)
   asc_mac.py attach BUILD        puts build number BUILD on the version
+  asc_mac.py testflight BUILD [EMAIL...]   beta texts, groups, testers, and BUILD sent to beta review
   asc_mac.py status              version, build and review state
 
-Keys come from ~/Code/apple_credentials. It never submits for review.
+Keys come from ~/Code/apple_credentials. It never submits the App Store version for review.
 """
 import hashlib, json, os, sys, time
 from pathlib import Path
@@ -67,8 +68,7 @@ def metadata():
     update("ageRatingDeclarations", age["id"], **age_answers(new))
     update("apps", app, contentRightsDeclaration="USES_THIRD_PARTY_CONTENT")
     d = call("GET", f"appStoreVersions/{vid}/appStoreReviewDetail", ok=(200, 404)).get("data")
-    contact = {"contactFirstName": "Soner", "contactLastName": "Erdevir", "contactPhone": "", "contactEmail": "serdevir91@gmail.com",
-               "demoAccountRequired": False, "notes": L["review"]["notes"]}
+    contact = {**contact_info(), "demoAccountRequired": False, "notes": L["review"]["notes"]}
     if d:
         update("appStoreReviewDetails", d["id"], **contact)
     else:
@@ -127,6 +127,48 @@ def screenshots(folder):
     print("screenshots:", st)
 
 
+def contact_info():
+    """Name, phone and email for Apple's reviewers. Private, so it is kept outside the repo."""
+    return json.loads((CRED / "contact.json").read_text())
+
+
+def testflight(number, testers):
+    """Internal group (every build) for TESTERS, public link group, and build NUMBER sent to beta review."""
+    b = call("GET", "builds", **{"filter[app]": app, "filter[version]": number, "filter[preReleaseVersion.platform]": "MAC_OS"})["data"][0]["id"]
+    info = {"description": L["beta"]["description"], "feedbackEmail": contact_info()["contactEmail"],
+            "marketingUrl": L["marketing_url"], "privacyPolicyUrl": L["privacy_policy_url"]}
+    loc = next((x["id"] for x in call("GET", f"apps/{app}/betaAppLocalizations")["data"] if x["attributes"]["locale"] == L["language"]), None)
+    if loc:
+        update("betaAppLocalizations", loc, **info)
+    else:
+        call("POST", "betaAppLocalizations", {"data": {"type": "betaAppLocalizations", "attributes": {**info, "locale": L["language"]},
+                                                       "relationships": {"app": rel("apps", app)}}})
+    update("betaAppReviewDetails", call("GET", f"apps/{app}/betaAppReviewDetail")["data"]["id"], **contact_info(),
+           demoAccountRequired=False, notes=L["review"]["notes"])
+    new = {"whatsNew": L["beta"]["what_to_test"]}
+    loc = next((x["id"] for x in call("GET", f"builds/{b}/betaBuildLocalizations")["data"] if x["attributes"]["locale"] == L["language"]), None)
+    if loc:
+        update("betaBuildLocalizations", loc, **new)
+    else:
+        call("POST", "betaBuildLocalizations", {"data": {"type": "betaBuildLocalizations", "attributes": {**new, "locale": L["language"]},
+                                                         "relationships": {"build": rel("builds", b)}}})
+    groups = {g["attributes"]["name"]: g["id"] for g in call("GET", f"apps/{app}/betaGroups")["data"]}
+    for name, attrs in (("Test", {"isInternalGroup": True, "hasAccessToAllBuilds": True}), ("Public Beta", {"publicLinkEnabled": True})):
+        if name not in groups:
+            groups[name] = call("POST", "betaGroups", {"data": {"type": "betaGroups", "attributes": {"name": name, "feedbackEnabled": True, **attrs},
+                                                                "relationships": {"app": rel("apps", app)}}})["data"]["id"]
+    have = {t["attributes"]["email"] for t in call("GET", f"betaGroups/{groups['Test']}/betaTesters")["data"]}
+    for email in set(testers) - have:
+        call("POST", "betaTesters", {"data": {"type": "betaTesters", "attributes": {"email": email},
+                                              "relationships": {"betaGroups": {"data": [{"type": "betaGroups", "id": groups["Test"]}]}}}})
+        print("internal tester added")
+    call("POST", f"betaGroups/{groups['Public Beta']}/relationships/builds", {"data": [{"type": "builds", "id": b}]})
+    if not call("GET", "betaAppReviewSubmissions", **{"filter[build]": b})["data"]:
+        call("POST", "betaAppReviewSubmissions", {"data": {"type": "betaAppReviewSubmissions", "relationships": {"build": rel("builds", b)}}})
+    print(call("GET", f"builds/{b}/buildBetaDetail")["data"]["attributes"])
+    print(call("GET", f"betaGroups/{groups['Public Beta']}")["data"]["attributes"]["publicLink"])
+
+
 def attach(number):
     b = call("GET", "builds", **{"filter[app]": app, "filter[version]": number, "filter[preReleaseVersion.platform]": "MAC_OS"})["data"]
     if not b or b[0]["attributes"]["processingState"] != "VALID":
@@ -145,4 +187,5 @@ def status():
 
 
 cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
-{"metadata": metadata, "status": status, "screenshots": lambda: screenshots(sys.argv[2]), "attach": lambda: attach(sys.argv[2])}[cmd]()
+{"metadata": metadata, "status": status, "screenshots": lambda: screenshots(sys.argv[2]), "attach": lambda: attach(sys.argv[2]),
+ "testflight": lambda: testflight(sys.argv[2], sys.argv[3:])}[cmd]()
