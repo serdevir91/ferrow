@@ -521,7 +521,9 @@ pub fn plain_error(e: &DriveError) -> (String, bool) {
         DriveError::Timeout => later("The Google sign-in page waited 10 minutes without an answer. Try again."),
         DriveError::Network(_) => later("Ferrow could not reach Google. Check the internet connection, then try again."),
         DriveError::Http { status: 401, .. } => again("Google no longer accepts this link. Sign in again."),
-        DriveError::Http { status: 403, body } if body.contains("insufficient") || body.contains("SCOPE") => {
+        // Scope missing (Drive box unticked on the consent page). Not `insufficientFilePermissions`:
+        // that is one file, a new sign-in would not help.
+        DriveError::Http { status: 403, body } if body.contains("insufficientPermissions") || body.contains("ACCESS_TOKEN_SCOPE_INSUFFICIENT") => {
             again("Ferrow may not use Google Drive with this sign-in. Sign in again and tick the Google Drive box.")
         }
         DriveError::Http { status: 403 | 429, body } if body.contains("storageQuotaExceeded") => {

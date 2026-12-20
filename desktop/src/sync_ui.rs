@@ -414,10 +414,10 @@ impl App {
                 self.sync_refresh();
             }
             SyncEv::SignInRequest => {
-                if self.sync.signed_in() && !self.sync.state.relink {
-                    // Already linked: show which account.
-                    self.open_settings_at("sync");
-                } else if self.sync.api.is_none() {
+                // Explicit "Link Google account" / "Switch account" from another profile: always
+                // a new sign-in (Google shows the account picker); another account replaces the
+                // old one in `SignedIn`.
+                if self.sync.api.is_none() {
                     self.open_settings_at("sync");
                 } else {
                     self.sync_action("signin", "", false);

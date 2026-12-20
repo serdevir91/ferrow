@@ -329,6 +329,8 @@ fn errors_in_plain_words() {
         (E::Http { status: 401, body: "{\"error\":\"unauthenticated\"}".into() }, true),
         (E::Http { status: 403, body: "{\"reason\":\"insufficientPermissions\"}".into() }, true),
         (E::Http { status: 403, body: "{\"reason\":\"storageQuotaExceeded\"}".into() }, false),
+        (E::Http { status: 403, body: "{\"reason\":\"insufficientFilePermissions\"}".into() }, false),
+        (E::Http { status: 403, body: "{\"reason\":\"ACCESS_TOKEN_SCOPE_INSUFFICIENT\"}".into() }, true),
         (E::Http { status: 403, body: "{\"reason\":\"userRateLimitExceeded\"}".into() }, false),
         (E::Http { status: 503, body: "<html>backend</html>".into() }, false),
         (E::Http { status: 400, body: "{\"x\":1}".into() }, false),

@@ -327,6 +327,7 @@ function renderTabs(s) {
   if (el.dataset.shape !== shape) {
     // Side or frame changed: new skeleton (the tab list inside is filled below).
     el.dataset.shape = shape;
+    delete el.dataset.ready; // rebuilt skeleton: tabs appear without the grow-in
     el.className = (vertical ? 'v ' : 'h ') + side;
     const newBtn = `<div class="tbtn new" data-act="new" title="New tab (Ctrl+T)">${svg(ADD, 18)}</div>`;
     const incBtn = `<div class="tbtn inc" data-act="incognito" title="New incognito tab (Ctrl+Shift+N)">${svg(MASK_D, 18)}</div>`;
