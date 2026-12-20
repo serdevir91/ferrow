@@ -310,7 +310,7 @@ pub struct Home {
 
 impl Home {
     pub fn load(dir: &Path) -> Home {
-        let h = Home {
+        Home {
             dir: dir.to_path_buf(),
             layout: read(&dir.join("home.json")).map(|v| sanitize(&v)).unwrap_or_else(default_layout),
             todos: read(&dir.join("home_todos.json")).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default(),
@@ -323,12 +323,16 @@ impl Home {
             top: (u64::MAX, Vec::new()),
             sent: String::new(),
             waiting: None,
-        };
+        }
+    }
+
+    /// [`Home::load`] for this process's profile: the served pages use its folder from now on.
+    pub fn open(dir: &Path) -> Home {
         if let Ok(mut p) = PAGE.write() {
             p.dir = Some(dir.to_path_buf());
             p.token = crate::sync::new_note_id();
         }
-        h
+        Home::load(dir)
     }
 
     fn save(&self) {
@@ -829,7 +833,7 @@ mod tests {
     #[test]
     fn served_page_is_safe_and_private_one_is_empty() {
         let d = tmp("serve");
-        let h = Home::load(&d);
+        let h = Home::open(&d);
         std::fs::write(d.join("home_bg.jpg"), b"pic").unwrap();
         let token = {
             let mut p = PAGE.write().unwrap();

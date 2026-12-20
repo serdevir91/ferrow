@@ -40,7 +40,7 @@ h1 span{color:var(--accent)}
 
 .card{height:100%;min-height:118px;padding:14px 16px;border-radius:10px;background:color-mix(in srgb,var(--card) var(--glass),transparent);box-shadow:0 14px 34px -26px #000a;display:flex;flex-direction:column;gap:10px;min-width:0}
 .pic-on .card,.pic-on .field,.grad .card{-webkit-backdrop-filter:saturate(160%) blur(22px);backdrop-filter:saturate(160%) blur(22px)}
-.head{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12.5px;font-weight:600;min-height:22px}
+.head{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12.5px;font-weight:600;min-height:26px}
 .head svg{width:16px;height:16px}.head b{flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .list{display:flex;flex-direction:column;gap:2px;overflow-y:auto;max-height:232px;margin:0 -8px;scrollbar-width:thin}
 .row{display:flex;align-items:center;gap:10px;min-height:34px;padding:5px 8px;border-radius:8px;min-width:0;text-align:left;width:100%}
@@ -67,7 +67,7 @@ h1 span{color:var(--accent)}
 
 .tiles{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;padding:12px 0 6px}
 .left .tiles{justify-content:flex-start}
-.tile{position:relative;width:92px;border-radius:10px;color:var(--bfg);transition:background-color .2s var(--ease)}
+.tile{position:relative;width:88px;border-radius:10px;color:var(--bfg);transition:background-color .2s var(--ease)}
 .tile:hover,.tile:focus-within{background:color-mix(in srgb,var(--bfg) 8%,transparent)}
 .tile>.go{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 6px 9px;width:100%}
 .tile i{font-style:normal;width:48px;height:48px;border-radius:10px;display:grid;place-items:center;font-size:20px;font-weight:700;color:#fff;box-shadow:0 8px 18px -12px #000a}
@@ -91,7 +91,7 @@ button.line:hover{color:var(--bfg)}
 .big b{font-size:32px}
 .bars{display:flex;align-items:flex-end;gap:8px;height:74px;margin-top:auto}
 [data-size=wide] .bars{height:104px;gap:14px}
-.bars div{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:5px;min-width:0}
+.bars>div{flex:1;height:100%;display:flex;flex-direction:column;align-items:center;gap:5px;min-width:0}.bars p{flex:1;min-height:0;margin:0;width:100%;display:flex;align-items:flex-end;justify-content:center}
 .bars u{display:block;text-decoration:none;width:100%;max-width:46px;min-height:3px;border-radius:5px 5px 2px 2px;background:color-mix(in srgb,var(--accent) 34%,transparent);transition:height .5s var(--ease)}
 .bars .now u{background:var(--accent)}.bars small{font-size:11px;color:var(--muted)}.bars .now small{color:var(--fg);font-weight:600}
 .note{position:relative;border-radius:8px;background:color-mix(in srgb,var(--track) 60%,transparent);flex:none}
@@ -117,7 +117,7 @@ button.line:hover{color:var(--bfg)}
 .grab{cursor:grab!important;touch-action:none}.drag{z-index:9;cursor:grabbing}.drag .grab{cursor:grabbing!important}.drag>*{filter:drop-shadow(0 14px 20px #0005)}
 body.dragging{user-select:none;-webkit-user-select:none;cursor:grabbing}
 
-#tune{position:fixed;right:18px;bottom:18px;z-index:5;display:flex;align-items:center;gap:8px;height:38px;padding:0 13px;border-radius:10px;font-weight:600;background:color-mix(in srgb,var(--card) 78%,transparent);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);box-shadow:0 10px 26px -18px #000a;color:color-mix(in srgb,var(--fg) 82%,var(--card))}
+#tune{position:fixed;right:18px;bottom:18px;z-index:5;display:flex;align-items:center;gap:8px;height:38px;padding:0 13px;border-radius:10px;font-weight:600;background:color-mix(in srgb,var(--card) 92%,var(--fg) 4%);box-shadow:0 10px 26px -16px #000c;color:color-mix(in srgb,var(--fg) 82%,var(--card))}
 #tune:hover{color:var(--fg);background:var(--card)}#tune svg{width:18px;height:18px}.edit #tune{opacity:0;pointer-events:none}
 
 #panel{position:fixed;z-index:20;top:12px;right:12px;bottom:12px;width:336px;/*sheet*/border-radius:16px;background:color-mix(in srgb,var(--card) 93%,transparent);-webkit-backdrop-filter:saturate(170%) blur(30px);backdrop-filter:saturate(170%) blur(30px);box-shadow:0 30px 70px -30px #000c;display:flex;flex-direction:column;overflow:hidden;visibility:hidden;opacity:0;transform:translateX(26px);transition:transform .38s var(--ease),opacity .25s var(--ease),visibility 0s .38s}
@@ -364,7 +364,7 @@ const BODY = {
     const max = Math.max(1, ...s.last7);
     return card('stats', act, h('div.nums', null, num(s.today, 'Today'), num(s.week, '7 days'), num(s.total, 'All time')),
       h('div.bars', {role: 'img', 'aria-label': 'Blocked in the last 7 days: ' + s.last7.join(', ')}, s.last7.map((n, i) =>
-        h(i === 6 ? 'div.now' : 'div', {title: `${i === 6 ? 'Today' : DAY(i - 6)}: ${n.toLocaleString('en-US')}`}, h('u', {style: `height:${n / max * 100}%`}), h('small', null, i === 6 ? 'Today' : DAY(i - 6))))));
+        h(i === 6 ? 'div.now' : 'div', {title: `${i === 6 ? 'Today' : DAY(i - 6)}: ${n.toLocaleString('en-US')}`}, h('p', null, h('u', {style: `height:${n / max * 100}%`})), h('small', null, i === 6 ? 'Today' : DAY(i - 6))))));
   },
   notes() {
     const add = h('input.in', {placeholder: 'Write a note and press Enter', 'aria-label': 'New note', onkeydown: e => {

@@ -1011,7 +1011,7 @@ fn main() {
         profile_status: String::new(),
         sync: sync_ui::SyncUi::load(&data),
         exts: ext::Exts::load(&data),
-        home: home::Home::load(&data),
+        home: home::Home::open(&data),
     };
     app.relayout();
     // Extensions first, so the session's tabs get their scripts from the first page load.
