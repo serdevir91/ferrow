@@ -1,0 +1,755 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>New tab</title>
+<style>
+:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--on-accent:#0b1220;--soft:#38bdf822;--line:#e3ded6;--track:#ece7df;
+--bfg:var(--fg);--bmuted:color-mix(in srgb,var(--fg) 74%,var(--bg));--glass:84%;--label:transparent;--shadow:none;--b1:var(--bg);--b2:var(--bg);--b3:transparent;--b4:transparent;--pad:24px}
+@media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34;--track:#262a30}}
+*{box-sizing:border-box}
+html{height:100%;background:var(--bg)}
+body{margin:0;min-height:100%;color:var(--fg);font:14px "Segoe UI",system-ui,-apple-system,sans-serif;overflow-x:hidden;-webkit-font-smoothing:antialiased}
+button,input,textarea{font:inherit;color:inherit}
+button{border:0;background:none;cursor:pointer;padding:0}
+input,textarea{border:0;outline:none}
+a{color:inherit;text-decoration:none}
+svg{width:20px;height:20px;fill:currentColor;display:block;flex:none}
+[hidden]{display:none!important}
+:where(button,a,[tabindex]):focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 55%,transparent);border-radius:8px}
+
+#bg,#bg>div{position:fixed;inset:0;pointer-events:none}
+#bg{z-index:-1;overflow:hidden;background:var(--bg)}
+#base{background:radial-gradient(1100px 620px at 8% -12%,color-mix(in srgb,var(--accent) 13%,transparent),transparent 62%),radial-gradient(900px 560px at 108% 18%,color-mix(in srgb,var(--accent) 7%,transparent),transparent 64%)}
+.grad #base{background:radial-gradient(70% 80% at 12% 4%,var(--b3),transparent 72%),radial-gradient(65% 75% at 94% 92%,var(--b4),transparent 72%),linear-gradient(160deg,var(--b1),var(--b2))}
+#bg>.pic{background-size:cover;background-position:center;opacity:0;transition:opacity .45s var(--ease)}
+#bg>.pic.on{opacity:1}
+#bg>#pre{transition:none}
+#scrim{background:transparent}
+
+main{container-type:inline-size;margin:0 auto;padding:clamp(40px,11vh,120px) var(--pad) 96px;max-width:calc(860px + 2*var(--pad));transition:max-width .4s var(--ease),transform .4s var(--ease)}
+.narrow main{max-width:calc(640px + 2*var(--pad))}.wide main{max-width:calc(1200px + 2*var(--pad))}
+.left main{margin-left:clamp(0px,4vw,72px)}
+h1{margin:0 0 22px;font-weight:800;letter-spacing:-.02em;font-size:34px;line-height:1.2;text-align:center;color:var(--bfg);text-shadow:var(--shadow)}
+h1 span{color:var(--accent)}
+.left h1{text-align:left}
+#grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:stretch}
+.w{position:relative;min-width:0;grid-column:span 2}
+.w[data-size=small]{grid-column:span 1}.w[data-size=wide]{grid-column:1/-1}
+@container (max-width:699px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}.w,.w[data-size=medium]{grid-column:1/-1}.w[data-size=small]{grid-column:span 1}}
+@container (max-width:330px){.w[data-size=small]{grid-column:1/-1}}
+
+.card{height:100%;min-height:118px;padding:14px 16px;border-radius:10px;background:color-mix(in srgb,var(--card) var(--glass),transparent);box-shadow:0 14px 34px -26px #000a;display:flex;flex-direction:column;gap:10px;min-width:0}
+.pic-on .card,.pic-on .field,.grad .card{-webkit-backdrop-filter:saturate(160%) blur(22px);backdrop-filter:saturate(160%) blur(22px)}
+.head{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12.5px;font-weight:600;min-height:26px}
+.head svg{width:16px;height:16px}.head b{flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.list{display:flex;flex-direction:column;gap:2px;overflow-y:auto;max-height:232px;margin:0 -8px;scrollbar-width:thin}
+.row{display:flex;align-items:center;gap:10px;min-height:34px;padding:5px 8px;border-radius:8px;min-width:0;text-align:left;width:100%}
+.row:hover{background:var(--soft)}
+.row .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row small{color:var(--muted);font-size:12px;white-space:nowrap}
+.row .x{opacity:0}.row:hover .x,.row:focus-within .x{opacity:1}
+.let{width:22px;height:22px;border-radius:6px;display:grid;place-items:center;font-size:11px;font-weight:700;color:#fff;flex:none}
+.x{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;color:var(--muted);flex:none}
+.x:hover{color:var(--fg);background:color-mix(in srgb,var(--fg) 9%,transparent)}.x svg{width:16px;height:16px}
+.empty{color:var(--muted);line-height:1.45;margin:auto 0;font-size:13px}
+.in{width:100%;background:color-mix(in srgb,var(--track) 80%,transparent);border-radius:8px;padding:8px 11px}
+.in::placeholder,.field input::placeholder{color:var(--muted);opacity:1}
+.btn{border-radius:8px;padding:8px 14px;background:color-mix(in srgb,var(--track) 90%,transparent);font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.btn:hover{background:var(--track)}
+.btn.main{background:var(--accent);color:var(--on-accent)}.btn.main:hover{filter:brightness(1.06)}
+.btn svg{width:17px;height:17px}
+
+.field{display:flex;align-items:center;gap:12px;height:54px;max-width:620px;margin:0 auto;padding:0 18px;border-radius:10px;background:color-mix(in srgb,var(--card) 92%,transparent);box-shadow:0 16px 36px -26px #000b;transition:box-shadow .25s var(--ease)}
+.left .field{margin:0}.field svg{color:var(--muted)}
+.field input{flex:1;min-width:0;height:100%;background:none;font-size:16.5px}
+.field input:focus-visible{box-shadow:none}
+.field:focus-within{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 45%,transparent),0 16px 36px -22px #000b}
+
+.tiles{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;padding:12px 0 6px}
+.left .tiles{justify-content:flex-start}
+.tile{position:relative;width:88px;border-radius:10px;color:var(--bfg);transition:background-color .2s var(--ease)}
+.tile:hover,.tile:focus-within{background:color-mix(in srgb,var(--bfg) 8%,transparent)}
+.tile>.go{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 6px 9px;width:100%}
+.tile i{font-style:normal;width:48px;height:48px;border-radius:10px;display:grid;place-items:center;font-size:20px;font-weight:700;color:#fff;box-shadow:0 8px 18px -12px #000a}
+.tile span{font-size:12.5px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:1px 7px;border-radius:6px;background:var(--label)}
+.tile .x{position:absolute;top:3px;right:3px;width:24px;height:24px;opacity:0;color:var(--bfg)}.tile:hover .x,.tile:focus-within .x{opacity:.85}
+.tile.add i{background:color-mix(in srgb,var(--card) 66%,transparent);color:var(--bfg);box-shadow:none}
+.tile.add{opacity:.82}.tile.add:hover{opacity:1}
+
+.line{display:flex;width:fit-content;align-items:center;gap:8px;margin:6px auto;padding:7px 12px;border-radius:8px;color:var(--bmuted);background:var(--label);font-size:13px}
+.left .line{margin-left:0}.line svg{width:16px;height:16px;color:var(--accent)}.line b{color:var(--bfg);font-variant-numeric:tabular-nums}
+button.line:hover{color:var(--bfg)}
+.clock{text-align:center;color:var(--bfg);text-shadow:var(--shadow);padding:4px 0;font-variant-numeric:tabular-nums}
+.left .clock{text-align:left}
+.clock .time{font-size:68px;font-weight:700;letter-spacing:-.03em;line-height:1.05}
+.clock .time small{font-size:.34em;letter-spacing:0;margin-left:.25em;font-weight:600}
+.clock .date{font-size:16px;font-weight:600;margin-top:6px}
+.clock .hi{font-size:20px;font-weight:600;margin-bottom:2px}
+[data-size=small] .clock .time{font-size:40px}[data-size=small] .clock .hi{font-size:15px}[data-size=small] .clock .date{font-size:13.5px}
+.nums{display:flex;gap:10px}
+.nums>div{flex:1;min-width:0}.nums b{display:block;font-size:24px;line-height:1.15;font-variant-numeric:tabular-nums}.nums small{color:var(--muted);font-size:12.5px}
+.big b{font-size:32px}
+.bars{display:flex;align-items:flex-end;gap:8px;height:74px;margin-top:auto}
+[data-size=wide] .bars{height:104px;gap:14px}
+.bars>div{flex:1;height:100%;display:flex;flex-direction:column;align-items:center;gap:5px;min-width:0}.bars p{flex:1;min-height:0;margin:0;width:100%;display:flex;align-items:flex-end;justify-content:center}
+.bars u{display:block;text-decoration:none;width:100%;max-width:46px;min-height:3px;border-radius:5px 5px 2px 2px;background:color-mix(in srgb,var(--accent) 34%,transparent);transition:height .5s var(--ease)}
+.bars .now u{background:var(--accent)}.bars small{font-size:11px;color:var(--muted)}.bars .now small{color:var(--fg);font-weight:600}
+.note{position:relative;border-radius:8px;background:color-mix(in srgb,var(--track) 60%,transparent);flex:none}
+.note textarea{display:block;width:100%;resize:none;background:none;padding:8px 32px 8px 11px;line-height:1.45;border-radius:8px;overflow:hidden;min-height:34px}
+.note .x{position:absolute;top:4px;right:4px;opacity:0}.note:hover .x,.note:focus-within .x{opacity:1}
+.list.notes{gap:6px;padding:3px 8px}
+.chk{width:20px;height:20px;border-radius:6px;background:var(--track);display:grid;place-items:center;flex:none;color:var(--on-accent)}
+.chk svg{width:15px;height:15px;opacity:0;transform:scale(.4);transition:opacity .18s var(--ease),transform .25s var(--spring)}
+.done .chk{background:var(--accent)}.done .chk svg{opacity:1;transform:none}.done .t{color:var(--muted);text-decoration:line-through}
+.row.todo .t{white-space:normal;overflow-wrap:anywhere}
+.dl{padding:5px 8px;border-radius:8px;width:100%;text-align:left}.dl:hover{background:var(--soft)}
+.dl div{display:flex;gap:10px}.dl .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dl small{color:var(--muted);font-size:12px}
+.meter{height:5px;border-radius:3px;background:var(--track);margin-top:6px;overflow:hidden}.meter u{display:block;height:100%;border-radius:3px;background:var(--accent);transition:width 1s linear}
+.sky{display:flex;align-items:center;gap:14px}.sky svg{width:46px;height:46px;color:var(--accent)}.sky b{font-size:32px;line-height:1.1}.sky small{display:block;color:var(--muted);font-size:12.5px}
+.by{margin-left:auto;font-size:11px;color:var(--muted);text-decoration:none}.by:hover{text-decoration:underline}.by+button{margin-left:4px}
+.days{display:flex;gap:8px;margin-top:auto}.days div{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;color:var(--muted)}.days svg{width:22px;height:22px;color:var(--fg)}.days b{color:var(--fg);font-size:13px}
+
+/* edit mode: controls on the widgets */
+.ctl{display:none;position:absolute;z-index:3;top:-13px;right:8px;align-items:center;gap:1px;padding:3px;border-radius:9px;background:var(--card);box-shadow:0 8px 22px -10px #000a;color:var(--fg)}
+.edit .ctl{display:flex}.edit .w{border-radius:10px;background:color-mix(in srgb,var(--accent) 9%,transparent)}
+.edit #grid{gap:22px 14px}.edit .w[data-bare]{padding:14px 8px 6px}
+.ctl button{min-width:26px;height:26px;border-radius:7px;display:grid;place-items:center;font-size:12px;font-weight:700;color:var(--muted)}.ctl button:hover{color:var(--fg);background:var(--soft)}
+.ctl button.on{background:var(--accent);color:var(--on-accent)}.ctl svg{width:17px;height:17px}.ctl button:disabled{opacity:.35;cursor:default}
+.grab{cursor:grab!important;touch-action:none}.drag{z-index:9;cursor:grabbing}.drag .grab{cursor:grabbing!important}.drag>*{filter:drop-shadow(0 14px 20px #0005)}
+body.dragging{user-select:none;-webkit-user-select:none;cursor:grabbing}
+
+#tune{position:fixed;right:18px;bottom:18px;z-index:5;display:flex;align-items:center;gap:8px;height:38px;padding:0 13px;border-radius:10px;font-weight:600;background:color-mix(in srgb,var(--card) 92%,var(--fg) 4%);box-shadow:0 10px 26px -16px #000c;color:color-mix(in srgb,var(--fg) 82%,var(--card))}
+#tune:hover{color:var(--fg);background:var(--card)}#tune svg{width:18px;height:18px}.edit #tune{opacity:0;pointer-events:none}
+.tall #tune{width:38px;padding:0;justify-content:center}.tall #tune span{display:none}
+
+#panel{position:fixed;z-index:20;top:12px;right:12px;bottom:12px;width:336px;/*sheet*/border-radius:16px;background:color-mix(in srgb,var(--card) 93%,transparent);-webkit-backdrop-filter:saturate(170%) blur(30px);backdrop-filter:saturate(170%) blur(30px);box-shadow:0 30px 70px -30px #000c;display:flex;flex-direction:column;overflow:hidden;visibility:hidden;opacity:0;transform:translateX(26px);transition:transform .38s var(--ease),opacity .25s var(--ease),visibility 0s .38s}
+.edit #panel{visibility:visible;opacity:1;transform:none;transition:transform .42s var(--ease),opacity .25s var(--ease)}
+body{transition:padding .4s var(--ease)}@media (min-width:900px){.edit body{padding-right:348px}}
+@media (max-width:899px){#panel{top:auto;left:12px;width:auto;height:min(52vh,460px);transform:translateY(40px)}.edit main{padding-bottom:calc(min(52vh,460px) + 40px)}}
+#panel header{display:flex;align-items:center;gap:8px;padding:14px 14px 8px 18px}#panel header b{flex:1;font-size:16px}
+#panel .scroll{flex:1;overflow-y:auto;padding:2px 18px 18px;scrollbar-width:thin}
+h2{font-size:12px;margin:18px 0 8px;color:var(--muted);font-weight:700}
+.sw{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.sw button{height:44px;border-radius:9px;position:relative;display:grid;place-items:center;color:var(--fg);background-size:cover;background-position:center}
+.sw button svg{width:18px;height:18px}.sw .mark{position:absolute;right:4px;bottom:4px;width:18px;height:18px;border-radius:6px;background:var(--accent);color:var(--on-accent);display:none;place-items:center}
+.sw .mark svg{width:14px;height:14px}.sw .on .mark{display:grid}
+.opt{display:flex;align-items:center;gap:12px;min-height:38px}.opt>span{flex:1}.opt small{color:var(--muted)}
+.seg{display:flex;padding:3px;border-radius:9px;background:var(--track)}.seg button{padding:5px 11px;border-radius:7px;font-weight:600;font-size:13px;color:var(--muted)}.seg button.on{background:var(--accent);color:var(--on-accent)}
+.tog{appearance:none;-webkit-appearance:none;width:42px;height:25px;border-radius:9px;background:color-mix(in srgb,var(--fg) 20%,var(--track));position:relative;cursor:pointer;flex:none;margin:0}
+.tog::after{content:"";position:absolute;top:3px;left:3px;width:19px;height:19px;border-radius:7px;background:#fff;transition:left .3s var(--spring)}.tog:checked{background:var(--accent)}.tog:checked::after{left:20px}
+input[type=range]{-webkit-appearance:none;appearance:none;width:140px;height:22px;background:none;cursor:pointer;margin:0}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--track) var(--p,0%))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-6px;border-radius:7px;background:#fff;box-shadow:0 2px 7px #0006}
+.item{border-radius:9px;background:color-mix(in srgb,var(--track) 55%,transparent);margin-bottom:6px;padding:3px 5px}
+.item>div{display:flex;align-items:center;gap:6px;min-height:34px}.item .n{flex:1;min-width:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .grab{width:24px;height:30px;display:grid;place-items:center;color:var(--muted)}.item .seg{padding:2px}.item .seg button{padding:3px 8px;font-size:12px}
+.item .more{padding:0 6px 4px 30px;display:block;min-height:0}.item.drag{background:var(--card);box-shadow:0 12px 28px -14px #000a}
+.chips{display:flex;flex-wrap:wrap;gap:7px}.chips .btn{padding:7px 11px 7px 8px;font-size:13px}
+.hint{color:var(--muted);font-size:12.5px;line-height:1.45;margin:8px 0 0}.err{color:#e5484d}
+#modal{position:fixed;inset:0;z-index:40;display:grid;place-items:center;padding:20px;background:#0007;animation:ferrow-fade .2s var(--ease)}
+#modal form{width:min(380px,100%);/*sheet*/border-radius:16px;background:var(--card);padding:20px;box-shadow:0 30px 80px -24px #000d;display:flex;flex-direction:column;gap:12px;animation:ferrow-rise .3s var(--ease)}
+#modal h3{margin:0;font-size:17px}#modal p{margin:0;color:var(--muted);line-height:1.5}#modal label{font-size:12.5px;color:var(--muted);display:flex;flex-direction:column;gap:5px}#modal label input{font-size:14px;color:var(--fg)}
+.acts{display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:4px}.acts i{flex:1}
+.in-new{animation:ferrow-rise .4s var(--ease) both}
+.inc{max-width:620px;margin:0 auto 18px}.inc b{font-size:16px}.inc p{margin:0;color:var(--muted);line-height:1.5}.inc .card{min-height:0}
+html.private{--bg:#15111d!important;--card:#241e33!important;--fg:#ede9f6!important;--muted:#9c94ae!important;--line:#3a3150!important;--track:#312a44!important;color-scheme:dark}
+</style>
+<script nonce="__NONCE__">/*STATE*/
+// Before anything is painted: background colour, gradient or picture preview (see paintBackground).
+(() => {
+  const S = window.HOME || (window.HOME = {private: true}), R = document.documentElement;
+  if (S.private) R.classList.add('private');
+  // [base 1, base 2, glow 1, glow 2] for light and dark; the same table as Android's HomeArt.GRADIENTS.
+  const G = {
+    aurora: [['#e9f7f4', '#e6eefb', '#a9ecd6', '#b9ccff'], ['#0a1a20', '#0d1226', '#0f5b55', '#2b2f7d']],
+    dusk: [['#fdeee6', '#f1e9fb', '#ffc9ad', '#d3bdf7'], ['#1d1220', '#120f22', '#7a2f45', '#3a2a78']],
+    ocean: [['#e6f3fb', '#e3eefa', '#9fd8f7', '#a8c4f5'], ['#07151f', '#0a1024', '#0c5a80', '#1f3a8a']],
+    meadow: [['#f0f7e6', '#e6f5ee', '#cbe89e', '#a4e0c4'], ['#101a10', '#0b1a18', '#33631f', '#0f5a49']],
+    ember: [['#fff0e2', '#fde8e4', '#ffd08a', '#ffb3a1'], ['#1d120c', '#1a0d10', '#7a3d10', '#7a1f2b']],
+    lilac: [['#f4eefc', '#ecebfb', '#dcc4fb', '#bfc8fb'], ['#161022', '#0f1024', '#54308a', '#2c3a8a']],
+    graphite: [['#eef0f3', '#e4e7ec', '#ffffff', '#cfd5de'], ['#14161a', '#0c0e11', '#2b3038', '#1c222b']],
+  };
+  const media = matchMedia('(prefers-color-scheme:dark)');
+  S.dark = () => {
+    const s = getComputedStyle(R).colorScheme;
+    return s === 'dark' || (s !== 'light' && media.matches);
+  };
+  S.gradient = id => {
+    const c = v => v;
+    if (id === 'accent' || !G[id]) return S.dark()
+      ? ['color-mix(in srgb,var(--accent) 9%,#0e1013)', '#0c0e12', 'color-mix(in srgb,var(--accent) 38%,#0e1013)', 'color-mix(in srgb,var(--accent) 22%,#0e1013)']
+      : ['color-mix(in srgb,var(--accent) 12%,#fff)', '#f3f5f8', 'color-mix(in srgb,var(--accent) 42%,#fff)', 'color-mix(in srgb,var(--accent) 26%,#fff)'];
+    return G[id][S.dark() ? 1 : 0].map(c);
+  };
+  S.gradients = [...Object.keys(G), 'accent'];
+  // Light or dark text on a picture, and how much scrim that text needs for 4.5:1 on its dark (lo)
+  // or bright (hi) parts after the user's own dimming. Same rule as Android's HomeArt.tone.
+  S.tone = bg => {
+    const d = bg.dim / 100, lo = bg.image.lo / 255 * (1 - d), hi = bg.image.hi / 255 * (1 - d);
+    const a = Math.max(0, 1 - .465 / Math.max(hi, .001)), b = Math.max(0, (.487 - lo) / (1 - lo));
+    return a <= b + .08 ? {light: true, scrim: a} : {light: false, scrim: b};
+  };
+  S.vars = bg => {
+    const st = R.style, g = bg.kind === 'gradient', p = bg.kind === 'image' && bg.image;
+    R.classList.toggle('grad', g);
+    R.classList.toggle('pic-on', !!p);
+    const set = (k, v) => v == null ? st.removeProperty(k) : st.setProperty(k, v);
+    const c = g ? S.gradient(bg.gradient) : [];
+    ['--b1', '--b2', '--b3', '--b4'].forEach((k, i) => set(k, c[i]));
+    const t = p ? S.tone(bg) : null;
+    S.scrim = t ? t : null;
+    set('--bfg', t && (t.light ? '#fff' : '#0f1216'));
+    set('--bmuted', t && (t.light ? '#f1f3f6' : '#1a1f26'));
+    set('--label', t && (t.light ? '#0d111666' : '#ffffff80'));
+    set('--shadow', t && (t.light ? '0 1px 14px #0007' : '0 1px 14px #fff8'));
+    set('--glass', t && '88%');
+    st.backgroundColor = p ? p.color : '';
+  };
+  if (S.layout) S.vars(S.layout.bg);
+})();
+</script>
+</head>
+<body>
+<div id="bg" aria-hidden="true"><div id="base"></div><div id="pre" class="pic"></div><div id="img" class="pic"></div><div id="scrim"></div></div>
+<main><h1 id="brand" hidden>ferr<span>o</span>w</h1><div id="grid"></div></main>
+<button id="tune" hidden></button>
+<aside id="panel" role="dialog" aria-label="Customize this page" hidden></aside>
+<input type="file" id="file" accept="image/*" hidden>
+<script nonce="__NONCE__">
+'use strict';
+const S = window.HOME, R = document.documentElement, $ = id => document.getElementById(id);
+const CALM = matchMedia('(prefers-reduced-motion:reduce)');
+let L = S.layout, D = S.data || {};
+
+// ------------------------------------------------------------------ DOM helpers (text only, never markup)
+const ICON = {
+  search: 'M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z',
+  add: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z', close: 'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
+  check: 'M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z', tune: 'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z',
+  grab: 'M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z',
+  up: 'M12 8l-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z', down: 'M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z', prev: 'M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z', next: 'M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z',
+  shield: 'M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z',
+  edit: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
+  trash: 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z', star: 'M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z',
+  history: 'M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.95 8.95 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z',
+  download: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z', clock: 'M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z',
+  note: 'M19 3H4.99C3.88 3 3 3.9 3 5l.01 14c0 1.1.88 2 1.99 2h10l6-6V5c0-1.1-.9-2-2-2zM7 8h10v2H7V8zm5 6H7v-2h5v2zm2 5.5V14h5.5L14 19.5z', todo: 'M22 7h-9v2h9V7zm0 8h-9v2h9v-2zM5.54 11 2 7.46l1.41-1.41 2.12 2.12 4.24-4.24 1.41 1.41L5.54 11zm0 8L2 15.46l1.41-1.41 2.12 2.12 4.24-4.24 1.41 1.41L5.54 19z',
+  grid: 'M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z', image: 'M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z',
+  sun: 'M6.76 4.84 4.96 3.05 3.55 4.46l1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7 1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91 1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z',
+  moon: 'M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z', cloud: 'M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.99 5.99 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z',
+  part: 'M9.5 2a5 5 0 0 0-4.9 6.02A5.5 5.5 0 0 0 6.5 18.9h11.2a4.3 4.3 0 0 0 .5-8.57 6 6 0 0 0-4.02-4.3A5 5 0 0 0 9.5 2zm0 2c1.07 0 2.02.56 2.55 1.42a6 6 0 0 0-5.27 3.02l-.28.03A3 3 0 0 1 9.5 4z',
+  rain: 'M17.9 7.6A6 6 0 0 0 6.4 6.3 4.8 4.8 0 0 0 7 15.8h10.6a4.1 4.1 0 0 0 .3-8.2zM8 17.5l-1.5 4h1.7l1.5-4H8zm4 0-1.5 4h1.7l1.5-4H12zm4 0-1.5 4h1.7l1.5-4H16z', snow: 'M17.9 7.6A6 6 0 0 0 6.4 6.3 4.8 4.8 0 0 0 7 15.8h10.6a4.1 4.1 0 0 0 .3-8.2zM8 18a1.3 1.3 0 1 0 0 2.6A1.3 1.3 0 0 0 8 18zm4 1.6a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6zm4-1.6a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6z',
+  storm: 'M17.9 6.6A6 6 0 0 0 6.4 5.3 4.8 4.8 0 0 0 7 14.8h3.2L9 18h2.6l-1 4.5 5-6.2h-2.8l.8-1.5h4a4.1 4.1 0 0 0 .3-8.2z', fog: 'M17.9 6.6A6 6 0 0 0 6.4 5.3 4.8 4.8 0 0 0 4.4 13h16.3a4.1 4.1 0 0 0-2.8-6.4zM3 15h18v1.8H3V15zm3 3.4h12v1.8H6v-1.8z',
+};
+function icon(name) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); p.setAttribute('d', ICON[name]); s.append(p);
+  return s;
+}
+/** Element: class after a dot, props (on* = listener), children (strings become text nodes). */
+function h(tag, props, ...kids) {
+  const [t, ...c] = tag.split('.'), e = document.createElement(t);
+  if (c.length) e.className = c.join(' ');
+  if (t === 'button') e.type = 'button';
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'style') e.style.cssText = v;
+    else if (k in e && k !== 'list') e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...kids.flat().filter(x => x != null && x !== false));
+  return e;
+}
+const send = (k, data = '', id = 0) => { if (window.ipc) window.ipc.postMessage(JSON.stringify({t: 'home', k, data, id})); };
+const btn = (ic, label, fn, cls = 'x') => h('button.' + cls, {'aria-label': label, title: label, onclick: fn}, icon(ic));
+const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e5 ? Math.round(n / 1e3) + 'k' : (n || 0).toLocaleString('en-US');
+const size = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' kB';
+const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
+const webUrl = s => {
+  s = s.trim();
+  if (!s) return null;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'https://' + s;
+  try { const u = new URL(s); return (u.protocol === 'https:' || u.protocol === 'http:') && u.hostname.includes('.') || u.hostname === 'localhost' ? u.href : null; } catch (e) { return null; }
+};
+// Letter tiles: no favicon requests. White text reads on every colour here.
+const HUES = ['#2563eb', '#c2410c', '#15803d', '#7c3aed', '#be123c', '#0f766e', '#a21caf', '#4d5b6b', '#b45309', '#0369a1'];
+const hue = u => HUES[[...host(u)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % HUES.length];
+const letter = (name, url) => ([...(name || host(url) || '?').trim()][0] || '?').toUpperCase();
+
+// ------------------------------------------------------------------ background
+let local = null; // blob: URL of a picture that is still being saved
+function swatch(id) {
+  const c = S.gradient(id);
+  return `background:radial-gradient(70% 80% at 12% 4%,${c[2]},transparent 72%),radial-gradient(65% 75% at 94% 92%,${c[3]},transparent 72%),linear-gradient(160deg,${c[0]},${c[1]})`;
+}
+function paintBackground() {
+  const bg = L.bg, im = $('img'), pre = $('pre'), p = bg.kind === 'image' && bg.image;
+  S.vars(bg);
+  // The user's dimming is black, the automatic part follows the text colour.
+  const t = S.scrim, d = bg.dim / 100;
+  $('scrim').style.background = !p ? '' : t.light ? `rgba(0,0,0,${1 - (1 - d) * (1 - t.scrim)})` : `linear-gradient(rgba(255,255,255,${t.scrim}),rgba(255,255,255,${t.scrim})),rgba(0,0,0,${d})`;
+  pre.classList.toggle('on', !!(p && p.preview));
+  if (!p) { im.classList.remove('on'); return; }
+  if (p.preview) { pre.style.backgroundImage = `url("${p.preview}")`; pre.style.filter = 'blur(18px)'; pre.style.inset = '-40px'; }
+  const blur = bg.blur;
+  im.style.filter = blur ? `blur(${blur}px)` : '';
+  im.style.inset = blur ? `${-2 * blur}px` : '0';
+  const src = local || `bg-${p.rev}-${S.token}`;
+  if (im.dataset.src === src) { im.classList.add('on'); return; }
+  // The big picture is decoded off the main path and fades in over the preview.
+  const i = new Image();
+  i.src = src;
+  i.decode().then(() => {
+    if (L.bg.kind !== 'image') return;
+    im.dataset.src = src; im.style.backgroundImage = `url("${src}")`; im.classList.add('on');
+  }, () => {});
+}
+
+// ------------------------------------------------------------------ widgets
+const TYPES = {
+  search: ['Search', 'search', 'wide'], shortcuts: ['Shortcuts', 'grid', 'wide'], clock: ['Clock', 'clock', 'medium'], stats: ['Ad blocker', 'shield', 'medium'],
+  notes: ['Notes', 'note', 'medium'], bookmarks: ['Bookmarks', 'star', 'medium'], closed: ['Recently closed', 'history', 'medium'], downloads: ['Downloads', 'download', 'medium'],
+  todo: ['To-do', 'todo', 'medium'], weather: ['Weather', 'cloud', 'medium'],
+};
+const widget = t => L.widgets.find(w => w.type === t);
+const card = (t, act, ...kids) => h('div.card', null, h('div.head', null, icon(TYPES[t][1]), h('b', null, TYPES[t][0]), act), ...kids);
+const empty = s => h('p.empty', null, s);
+const siteRow = (url, title, extra) => h('a.row', {href: url, title: url}, h('span.let', {style: 'background:' + hue(url)}, letter(host(url), url)), h('span.t', null, title || host(url)), extra);
+const go = text => {
+  const t = text.trim();
+  if (!t) return;
+  location.href = /^https?:\/\//i.test(t) ? t : (/^[^\s/]+\.[^\s]+$/.test(t) && webUrl(t)) || 'https://www.google.com/search?q=' + encodeURIComponent(t);
+};
+function searchBox() {
+  const i = h('input', {type: 'text', 'aria-label': 'Search the web or type an address', placeholder: S.private ? 'Search privately' : 'Search the web or type an address', autocomplete: 'off', spellcheck: false,
+    onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) go(i.value); }});
+  return h('div.field', {onclick: () => i.focus()}, icon('search'), i);
+}
+
+const WMO = c => c <= 1 ? ['Clear', 'sun'] : c === 2 ? ['Partly cloudy', 'part'] : c === 3 ? ['Cloudy', 'cloud'] : c <= 48 ? ['Fog', 'fog'] : c <= 57 ? ['Drizzle', 'rain'] : c <= 67 ? ['Rain', 'rain']
+  : c <= 77 ? ['Snow', 'snow'] : c <= 82 ? ['Showers', 'rain'] : c <= 86 ? ['Snow showers', 'snow'] : ['Thunderstorm', 'storm'];
+const DAY = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.toLocaleDateString('en-US', {weekday: 'short'}); };
+
+const BODY = {
+  search: () => searchBox(),
+  shortcuts(w) {
+    const box = h('div.tiles');
+    L.shortcuts.forEach((s, i) => box.append(h('div.tile', {'data-i': i},
+      h('a.go', {href: s.url, title: s.url, onclick: e => { if (editing) { e.preventDefault(); editShortcut(i); } }}, h('i', {style: 'background:' + hue(s.url)}, letter(s.name, s.url)), h('span', null, s.name)),
+      btn('edit', 'Edit ' + s.name, () => editShortcut(i)))));
+    if (w.top) {
+      const have = new Set(L.shortcuts.map(s => host(s.url)));
+      (D.top || []).filter(s => !have.has(host(s.url))).slice(0, 8).forEach(s => box.append(h('div.tile', null,
+        h('a.go', {href: s.url, title: 'Most visited: ' + s.url}, h('i', {style: 'background:' + hue(s.url)}, letter(s.name, s.url)), h('span', null, s.name)))));
+    }
+    if (L.shortcuts.length < 24) box.append(h('div.tile.add', null, h('button.go', {onclick: () => editShortcut(-1)}, h('i', null, icon('add')), h('span', null, 'Add'))));
+    sortable(box, '.tile[data-i]', null, els => { L.shortcuts = els.map(e => L.shortcuts[+e.dataset.i]); changed(); });
+    return box;
+  },
+  clock(w) {
+    const n = new Date(), hr = n.getHours();
+    const h12 = w.hours === 'auto' ? new Intl.DateTimeFormat(undefined, {hour: 'numeric'}).resolvedOptions().hour12 : w.hours === '12';
+    const m = String(n.getMinutes()).padStart(2, '0');
+    return h('div.clock', null,
+      w.greeting && h('div.hi', null, hr < 5 ? 'Good night' : hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening'),
+      h('div.time', null, h12 ? `${hr % 12 || 12}:${m}` : `${String(hr).padStart(2, '0')}:${m}`, h12 && h('small', null, hr < 12 ? 'AM' : 'PM')),
+      h('div.date', null, n.toLocaleDateString('en-US', {weekday: 'long', month: 'long', day: 'numeric'})));
+  },
+  stats(w) {
+    const s = D.stats || {today: 0, week: 0, total: 0, last7: []}, open = () => send('stats');
+    if (w.line) return h('button.line', {onclick: open, title: 'Ad blocker statistics'}, icon('shield'),
+      h('span', null, h('b', null, fmt(s.today)), ' ads and trackers blocked today', s.total > s.today ? [' · ', h('b', null, fmt(s.total)), ' in all'] : null));
+    const num = (v, t) => h('div', null, h('b', null, fmt(v)), h('small', null, t));
+    const act = btn('next', 'All statistics', open);
+    if (w.size === 'small') return card('stats', act, h('div.nums.big', null, num(s.today, 'blocked today')));
+    const max = Math.max(1, ...s.last7);
+    return card('stats', act, h('div.nums', null, num(s.today, 'Today'), num(s.week, '7 days'), num(s.total, 'All time')),
+      h('div.bars', {role: 'img', 'aria-label': 'Blocked in the last 7 days: ' + s.last7.join(', ')}, s.last7.map((n, i) =>
+        h(i === 6 ? 'div.now' : 'div', {title: `${i === 6 ? 'Today' : DAY(i - 6)}: ${n.toLocaleString('en-US')}`}, h('p', null, h('u', {style: `height:${n / max * 100}%`})), h('small', null, i === 6 ? 'Today' : DAY(i - 6))))));
+  },
+  notes() {
+    const add = h('input.in', {placeholder: 'Write a note and press Enter', 'aria-label': 'New note', onkeydown: e => {
+      if (e.key === 'Enter' && !e.isComposing && add.value.trim()) { send('noteAdd', add.value); add.value = ''; } }});
+    const fit = t => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; };
+    const list = (D.notes || []).map(n => {
+      const t = h('textarea', {value: n.text, rows: 1, 'aria-label': 'Note', oninput: () => fit(t), onchange: () => send('noteSave', t.value, n.id)});
+      requestAnimationFrame(() => fit(t));
+      return h('div.note', null, t, btn('trash', 'Delete note', () => send('noteDelete', '', n.id)));
+    });
+    return card('notes', null, add, list.length ? h('div.list.notes', null, list) : empty('Notes you write here are also in the Notes panel.'));
+  },
+  bookmarks() {
+    const b = D.bookmarks || [];
+    return card('bookmarks', null, b.length ? h('div.list', null, b.map(x => siteRow(x.url, x.title))) : empty('Pages you bookmark with the star show up here.'));
+  },
+  closed() {
+    const c = D.closed || [];
+    return card('closed', null, c.length ? h('div.list', null, c.map(x => h('button.row', {title: x.url, onclick: () => send('reopen', '', x.id)},
+      h('span.let', {style: 'background:' + hue(x.url)}, letter(host(x.url), x.url)), h('span.t', null, x.title || host(x.url)), h('small', null, host(x.url))))) : empty('Tabs you close show up here until you quit Ferrow.'));
+  },
+  downloads() {
+    const d = D.downloads || [], open = () => send('downloads');
+    return card('downloads', btn('next', 'All downloads', open), d.length ? h('div.list', null, d.map(x => {
+      const p = x.total > 0 ? x.done / x.total * 100 : 0;
+      const st = x.status === 'paused' ? 'Paused' : x.status === 'queued' ? 'Waiting' : x.speed > 0 ? size(x.speed) + '/s' : 'Starting';
+      return h('button.dl', {onclick: open, title: x.name}, h('div', null, h('span.t', null, x.name), h('small', null, st)), h('div.meter', null, h('u', {style: `width:${p}%`})));
+    })) : empty('Nothing is downloading.'));
+  },
+  todo() {
+    const a = D.todo || [];
+    const add = h('input.in', {placeholder: 'Add a task and press Enter', 'aria-label': 'New task', maxlength: 500, onkeydown: e => {
+      if (e.key === 'Enter' && !e.isComposing && add.value.trim()) { send('todoAdd', add.value); add.value = ''; } }});
+    return card('todo', a.some(x => x.done) && btn('trash', 'Remove finished tasks', () => send('todoClear')), add, a.length ? h('div.list', null, a.map(x => h(x.done ? 'div.row.todo.done' : 'div.row.todo', null,
+      h('button.chk', {role: 'checkbox', 'aria-checked': String(x.done), 'aria-label': x.text, onclick: e => {
+        e.currentTarget.parentNode.classList.toggle('done'); send(x.done ? 'todoOpen' : 'todoDone', '', x.id); }}, icon('check')),
+      h('span.t', null, x.text), btn('close', 'Remove task', () => send('todoDelete', '', x.id))))) : empty('Nothing to do.'));
+  },
+  weather(w) {
+    const W = D.weather || {}, n = W.now;
+    if (!w.city || S.city) return card('weather', w.city && btn('close', 'Keep ' + w.city.name, () => { S.city = false; render(); }), cityBox(w, W));
+    const act = btn('edit', 'Change city', () => { S.city = true; render(); });
+    if (!n) return card('weather', act, empty(W.error ? `No forecast for ${w.city.name} right now. Ferrow tries again in a few minutes.` : `Getting the forecast for ${w.city.name}…`));
+    const T = c => Math.round(w.unit === 'f' ? c * 9 / 5 + 32 : c) + '°', [label, ic] = WMO(n.code), today = n.days[0];
+    const night = !n.day && ic === 'sun' ? 'moon' : ic;
+    return card('weather', [h('a.by', {href: 'https://open-meteo.com/', title: 'Weather data by Open-Meteo.com (CC BY 4.0)'}, 'Open-Meteo.com'), act], h('div.sky', null, icon(night), h('div', null, h('b', null, T(n.temp)),
+        h('small', null, w.size === 'small' ? w.city.name : `${label} in ${w.city.name}`), w.size !== 'small' && today && h('small', null, `High ${T(today.max)}, low ${T(today.min)}`))),
+      w.size !== 'small' && n.days.length > 1 && h('div.days', null, n.days.slice(1).map(d => h('div', {title: WMO(d.code)[0]},
+        h('span', null, new Date(d.date + 'T12:00').toLocaleDateString('en-US', {weekday: 'short'})), icon(WMO(d.code)[1]), h('b', null, `${T(d.max)} ${T(d.min)}`)))));
+  },
+};
+function cityBox(w, W) {
+  const c = W.cities, f = h('input.in', {placeholder: 'Type a city and press Enter', 'aria-label': 'City', maxlength: 80, value: (c && c.q) || '', onkeydown: e => {
+    if (e.key === 'Enter' && !e.isComposing && f.value.trim().length > 1) send('city', f.value); }});
+  const pickCity = p => { w.city = {name: p.name, lat: p.lat, lon: p.lon}; S.city = false; changed(); };
+  return h('div', {style: 'display:contents'}, f, c && c.error ? empty('The city search did not answer. Check your connection and press Enter again.')
+    : c && c.items.length ? h('div.list', null, c.items.map(p => h('button.row', {onclick: () => pickCity(p)}, h('span.t', null, p.name), h('small', null, p.area))))
+    : c ? empty('No city with that name.') : empty('The forecast comes from open-meteo.com. It gets the city, never your location.'));
+}
+const BARE = w => w.type === 'search' || w.type === 'shortcuts' || w.type === 'clock' || (w.type === 'stats' && w.line);
+const dataOf = t => t === 'shortcuts' ? [L.shortcuts, widget(t).top && D.top] : t === 'clock' ? Math.floor(Date.now() / 6e4) : t === 'weather' ? [D.weather, S.city] : D[t];
+
+// ------------------------------------------------------------------ page
+const els = {};
+let editing = false;
+function controls(w) {
+  const i = L.widgets.indexOf(w);
+  return h('div.ctl', {role: 'group', 'aria-label': TYPES[w.type][0]},
+    h('button.grab', {'aria-label': `Move ${TYPES[w.type][0]}: drag, or use the arrow keys`, title: 'Drag to move', onkeydown: e => arrows(e, w)}, icon('grab')),
+    ['small', 'medium', 'wide'].map(s => h(w.size === s ? 'button.on' : 'button', {'aria-label': s + ' size', 'aria-pressed': String(w.size === s), title: s[0].toUpperCase() + s.slice(1), onclick: () => { w.size = s; changed(); }}, s[0].toUpperCase())),
+    h('button', {'aria-label': 'Move earlier', title: 'Move earlier', disabled: i === 0, onclick: () => move(w, -1)}, icon('prev')),
+    h('button', {'aria-label': 'Move later', title: 'Move later', disabled: i === L.widgets.length - 1, onclick: () => move(w, 1)}, icon('next')),
+    h('button', {'aria-label': `Remove ${TYPES[w.type][0]}`, title: 'Remove', onclick: () => remove(w)}, icon('close')));
+}
+function paint(w) {
+  let e = els[w.type];
+  const sig = JSON.stringify([w, dataOf(w.type), editing && L.widgets.map(x => x.type)]);
+  if (e && e.sig === sig) return e;
+  // Never rebuild a field the user is typing in; it is painted again when they leave it.
+  const a = document.activeElement;
+  if (e && e.contains(a) && /INPUT|TEXTAREA/.test(a.tagName) && a.value && !S.force) { e.stale = true; return e; }
+  if (!e) {
+    e = els[w.type] = h('section.w', {'data-type': w.type});
+    if (ready) e.classList.add('in-new');
+    e.addEventListener('focusout', () => setTimeout(() => { if (e.stale && !e.contains(document.activeElement)) { e.stale = false; render(); } }));
+  }
+  const hadFocus = e.contains(a) && a, label = hadFocus && hadFocus.getAttribute('aria-label');
+  const keep = e.querySelector('.list'), top = keep && keep.scrollTop;
+  e.sig = sig;
+  e.dataset.size = w.size;
+  e.toggleAttribute('data-bare', BARE(w));
+  e.replaceChildren(BODY[w.type](w), editing ? controls(w) : '');
+  if (top) { const l = e.querySelector('.list'); if (l) l.scrollTop = top; }
+  if (label) { const f = [...e.querySelectorAll('[aria-label]')].find(x => x.getAttribute('aria-label') === label); if (f) (f.disabled ? e.querySelector('.grab') : f).focus(); }
+  return e;
+}
+let ready = false;
+function render() {
+  const g = $('grid');
+  for (const [k, n] of [['center', L.align === 'center'], ['left', L.align === 'left'], ['narrow', L.width === 'narrow'], ['wide', L.width === 'wide']]) R.classList.toggle(k, n);
+  $('brand').hidden = !L.brand;
+  g.hidden = !L.show;
+  let focus;
+  flip(g, () => {
+    const want = L.show ? L.widgets.filter(w => TYPES[w.type]).map(paint) : [];
+    focus = document.activeElement; // a moved node loses it
+    [...g.children].forEach(c => { if (!want.includes(c)) { c.remove(); delete els[c.dataset.type]; } });
+    want.forEach((e, i) => { if (g.children[i] !== e) g.insertBefore(e, g.children[i] || null); });
+  });
+  if (focus !== document.activeElement && g.contains(focus)) focus.focus({preventScroll: true});
+}
+/** Runs `change` and lets the children of `box` glide from their old to their new places. */
+function flip(box, change, skip) {
+  const move = ready && !CALM.matches, old = move ? new Map([...box.children].map(c => [c, c.getBoundingClientRect()])) : null;
+  change();
+  if (move) for (const c of box.children) {
+    const a = old.get(c), b = c.getBoundingClientRect();
+    if (!a || c === skip || (Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1)) continue;
+    c.animate([{transform: `translate(${a.x - b.x}px,${a.y - b.y}px)`}, {transform: 'none'}], {duration: 320, easing: 'cubic-bezier(.22,1,.36,1)'});
+  }
+}
+let timer = 0;
+const flush = () => { if (timer) { clearTimeout(timer); timer = 0; send('save', JSON.stringify(L)); } };
+/** Something in the layout changed: show it now, save it shortly after. */
+function changed(panel = true) {
+  render();
+  paintBackground();
+  if (editing && panel) renderPanel();
+  clearTimeout(timer);
+  timer = setTimeout(flush, 250);
+}
+addEventListener('pagehide', flush);
+document.addEventListener('visibilitychange', () => document.hidden ? flush() : S.layout && render());
+function move(w, d) {
+  const i = L.widgets.indexOf(w);
+  let j = i + d;
+  while (L.widgets[j] && !TYPES[L.widgets[j].type]) j += d; // a widget of a newer version, not shown here
+  if (j < 0 || j >= L.widgets.length) return;
+  L.widgets.splice(j, 0, L.widgets.splice(i, 1)[0]);
+  changed();
+}
+function arrows(e, w) {
+  const d = {ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1}[e.key];
+  if (d) { e.preventDefault(); move(w, d); }
+}
+const remove = w => { L.widgets = L.widgets.filter(x => x !== w); changed(); };
+
+/**
+ * Drag to reorder with the pointer. `handle` = selector of the grip, null = the whole item (after a
+ * few pixels, so clicks still work). `done` gets the items in their new order.
+ */
+function sortable(box, items, handle, done) {
+  box.addEventListener('dragstart', e => e.preventDefault()); // the engine's own link drag would cancel ours
+  box.addEventListener('pointerdown', e => {
+    if (e.button || e.target.closest('.x') || (handle && !e.target.closest(handle))) return;
+    const el = e.target.closest(items);
+    if (!el || el.parentNode !== box) return;
+    let x0 = e.clientX, y0 = e.clientY, on = false;
+    const place = ev => { el.style.transform = `translate(${ev.clientX - x0}px,${ev.clientY - y0}px)`; };
+    const mv = ev => {
+      if (!on) {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+        on = true; el.classList.add('drag'); document.body.classList.add('dragging');
+      }
+      place(ev);
+      // Layout places, not the painted ones: the others may still be moving.
+      const o = box.getBoundingClientRect(), inBox = el.offsetParent === box, list = [...box.children], at = list.indexOf(el);
+      let after = false;
+      const over = [...box.querySelectorAll(items)].find(c => {
+        if (c === el || c.parentNode !== box) return false;
+        const l = o.left + c.offsetLeft - (inBox ? 0 : box.offsetLeft), t = o.top + c.offsetTop - (inBox ? 0 : box.offsetTop);
+        const x = ev.clientX - l, y = ev.clientY - t, w = c.offsetWidth, hh = c.offsetHeight;
+        if (x < 0 || x > w || y < 0 || y > hh) return false;
+        after = list.indexOf(c) > at;
+        // Only past the middle, else two items of different size would swap back and forth.
+        const p = Math.abs(c.offsetTop - el.offsetTop) < 4 ? x / w : y / hh;
+        return after ? p > .5 : p < .5;
+      });
+      if (!over) return;
+      const ref = after ? over.nextSibling : over;
+      el.style.transform = '';
+      const a = el.getBoundingClientRect();
+      flip(box, () => box.insertBefore(el, ref), el);
+      const b = el.getBoundingClientRect();
+      x0 += b.x - a.x; y0 += b.y - a.y; // the item keeps its place under the pointer
+      place(ev);
+    };
+    const up = () => {
+      removeEventListener('pointermove', mv); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+      if (!on) return;
+      const a = el.getBoundingClientRect();
+      el.style.transform = ''; el.classList.remove('drag'); document.body.classList.remove('dragging');
+      const b = el.getBoundingClientRect();
+      if (!CALM.matches) el.animate([{transform: `translate(${a.x - b.x}px,${a.y - b.y}px)`}, {transform: 'none'}], {duration: 260, easing: 'cubic-bezier(.22,1,.36,1)'});
+      addEventListener('click', stop, true); // the link under the pointer must not open
+      setTimeout(() => removeEventListener('click', stop, true));
+      done([...box.querySelectorAll(items)]);
+    };
+    const stop = ev => { ev.preventDefault(); ev.stopPropagation(); };
+    addEventListener('pointermove', mv); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  });
+}
+
+// ------------------------------------------------------------------ dialogs
+function dialog(title, kids, acts, submit) {
+  const back = document.activeElement;
+  const close = () => { m.remove(); if (back && back.isConnected) back.focus(); };
+  const f = h('form', {role: 'dialog', 'aria-modal': 'true', 'aria-label': title, onsubmit: e => { e.preventDefault(); if (submit() !== false) close(); }}, h('h3', null, title), kids, h('div.acts', null, acts(close)));
+  const m = h('div', {id: 'modal', onpointerdown: e => { if (e.target === m) close(); }, onkeydown: e => {
+    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+    if (e.key !== 'Tab') return;
+    const a = [...f.querySelectorAll('button,input')].filter(x => !x.disabled), i = a.indexOf(document.activeElement);
+    if (e.shiftKey ? i <= 0 : i === a.length - 1) { e.preventDefault(); a[e.shiftKey ? a.length - 1 : 0].focus(); }
+  }}, f);
+  document.body.append(m);
+  (f.querySelector('input') || f.querySelector('.main')).focus();
+}
+function editShortcut(i) {
+  const s = L.shortcuts[i] || {name: '', url: ''};
+  const url = h('input.in', {value: s.url, placeholder: 'example.com', maxlength: 2000, autocomplete: 'off', spellcheck: false}), name = h('input.in', {value: s.name, placeholder: 'Name', maxlength: 60, autocomplete: 'off'});
+  const err = h('p.err', {role: 'alert', hidden: true}, 'Enter a web address, for example example.com.');
+  const shift = (d, close) => { const a = L.shortcuts; a.splice(i + d, 0, a.splice(i, 1)[0]); close(); changed(); };
+  dialog(i < 0 ? 'Add shortcut' : 'Edit shortcut', [h('label', null, 'Address', url), h('label', null, 'Name', name), err], close => [
+    i >= 0 && btn('trash', 'Remove shortcut', () => { L.shortcuts.splice(i, 1); close(); changed(); }),
+    i > 0 && btn('prev', 'Move earlier', () => shift(-1, close)), i >= 0 && i < L.shortcuts.length - 1 && btn('next', 'Move later', () => shift(1, close)),
+    h('i'), h('button.btn', {onclick: close}, 'Cancel'), h('button.btn.main', {type: 'submit'}, 'Save')], () => {
+    const u = webUrl(url.value);
+    if (!u) { err.hidden = false; url.focus(); return false; }
+    const n = {name: name.value.trim() || host(u), url: u};
+    if (i < 0) L.shortcuts.push(n); else L.shortcuts[i] = n;
+    changed();
+  });
+}
+const askReset = () => dialog('Reset this page?', h('p', null, 'Background, widgets, shortcuts and layout go back to the default, and your picture is removed from Ferrow. Notes, to-dos and bookmarks stay.'), close => [
+  h('i'), h('button.btn', {onclick: close}, 'Cancel'), h('button.btn.main', {type: 'submit'}, 'Reset')], () => { clearTimeout(timer); timer = 0; local = null; S.city = false; send('reset'); });
+
+// ------------------------------------------------------------------ customize panel
+const seg = (opts, cur, set) => h('div.seg', {role: 'group'}, opts.map(([v, t, l]) => h(v === cur ? 'button.on' : 'button', {'aria-pressed': String(v === cur), 'aria-label': l, title: l, onclick: () => set(v)}, t)));
+const opt = (t, c) => h('label.opt', null, h('span', null, t), c);
+const tog = (on, set) => h('input.tog', {type: 'checkbox', role: 'switch', checked: on, onchange: e => set(e.target.checked)});
+function slider(v, max, label, set) {
+  const s = h('input', {type: 'range', min: 0, max, value: v, 'aria-label': label, oninput: () => { p(); set(+s.value); }}), p = () => s.style.setProperty('--p', s.value / max * 100 + '%');
+  p();
+  return s;
+}
+function options(w) {
+  const set = (k, v) => { w[k] = v; changed(); };
+  switch (w.type) {
+    case 'shortcuts': return [opt('Add most visited sites', tog(w.top, v => set('top', v)))];
+    case 'stats': return [opt('One quiet line', tog(w.line, v => set('line', v)))];
+    case 'clock': return [opt('Hours', seg([['auto', 'Auto'], ['12', '12'], ['24', '24']], w.hours, v => set('hours', v))), opt('Greeting', tog(w.greeting, v => set('greeting', v)))];
+    case 'weather': return [opt('Unit', seg([['c', '°C', 'Celsius'], ['f', '°F', 'Fahrenheit']], w.unit, v => set('unit', v)))];
+  }
+  return [];
+}
+let note = '';
+function renderPanel() {
+  const P = $('panel'), old = P.querySelector('.scroll'), top = old ? old.scrollTop : 0, bg = L.bg;
+  const a = document.activeElement, label = P.contains(a) && a.getAttribute('aria-label');
+  const sw = (on, style, name, fn, ic) => h(on ? 'button.on' : 'button', {style, title: name, 'aria-label': name + ' background', 'aria-pressed': String(on), onclick: fn}, ic && icon(ic), h('span.mark', null, icon('check')));
+  const use = (kind, g) => { bg.kind = kind; if (g) bg.gradient = g; note = ''; changed(); };
+  const pic = bg.image, list = h('div');
+  L.widgets.filter(w => TYPES[w.type]).forEach(w => {
+    const o = options(w);
+    list.append(h('div.item', {'data-type': w.type}, h('div', null,
+      h('button.grab', {'aria-label': `Move ${TYPES[w.type][0]} in the list: drag, or use the arrow keys`, onkeydown: e => arrows(e, w)}, icon('grab')), h('span.n', null, TYPES[w.type][0]),
+      seg([['small', 'S', TYPES[w.type][0] + ': small'], ['medium', 'M', TYPES[w.type][0] + ': medium'], ['wide', 'W', TYPES[w.type][0] + ': wide']], w.size, v => { w.size = v; changed(); }),
+      btn('close', `Remove ${TYPES[w.type][0]} from the page`, () => remove(w))), o.length ? h('div.more', null, o) : null));
+  });
+  sortable(list, '.item', '.grab', items => {
+    const order = items.map(i => i.dataset.type), known = order.map(widget);
+    L.widgets = [...known, ...L.widgets.filter(w => !TYPES[w.type])];
+    changed();
+  });
+  const rest = Object.keys(TYPES).filter(t => !widget(t));
+  P.replaceChildren(
+    h('header', null, h('b', null, 'Customize'), h('button.btn.main', {onclick: () => edit(false)}, 'Done')),
+    h('div.scroll', null,
+      h('h2', null, 'Background'),
+      h('div.sw', null, sw(bg.kind === 'theme', 'background:var(--bg)', 'Plain', () => use('theme')),
+        S.gradients.map(g => sw(bg.kind === 'gradient' && bg.gradient === g, swatch(g), g[0].toUpperCase() + g.slice(1), () => use('gradient', g))),
+        pic && sw(bg.kind === 'image', pic.preview ? `background-image:url("${pic.preview}")` : 'background:' + pic.color, 'Your picture', () => use('image'))),
+      h('div', {style: 'margin-top:10px'}, h('button.btn', {style: 'width:100%', onclick: () => $('file').click()}, icon('image'), pic ? 'Choose another picture' : 'Choose a picture')),
+      note ? h('p.hint', {role: 'status'}, note) : null,
+      bg.kind === 'image' ? [opt('Dim', slider(bg.dim, 80, 'Dim', v => { bg.dim = v; changed(false); })), opt('Blur', slider(bg.blur, 40, 'Blur', v => { bg.blur = v; changed(false); }))] : null,
+      h('h2', null, 'Widgets'),
+      opt('Show widgets', tog(L.show, v => { L.show = v; changed(); })),
+      L.show ? [list, rest.length ? h('div.chips', null, rest.map(t => h('button.btn', {onclick: () => add(t)}, icon('add'), TYPES[t][0]))) : null] : null,
+      h('h2', null, 'Layout'),
+      opt('Position', seg([['center', 'Centred'], ['left', 'Left']], L.align, v => { L.align = v; changed(); })),
+      opt('Width', seg([['narrow', 'Narrow'], ['normal', 'Normal'], ['wide', 'Wide']], L.width, v => { L.width = v; changed(); })),
+      opt('Ferrow name', tog(L.brand, v => { L.brand = v; changed(); })),
+      h('p.hint', null, 'Colours follow the theme and accent in Settings.'),
+      h('div', {style: 'margin-top:18px'}, h('button.btn', {onclick: askReset}, 'Reset to default'))));
+  P.querySelector('.scroll').scrollTop = top;
+  if (label) { const f = [...P.querySelectorAll('[aria-label]')].find(x => x.getAttribute('aria-label') === label); if (f) f.focus(); }
+}
+function add(t) {
+  const w = {type: t, size: TYPES[t][2]};
+  if (t === 'clock') Object.assign(w, {hours: 'auto', greeting: true});
+  if (t === 'weather') w.unit = /^(en-US|en-LR|my)/.test(navigator.language) ? 'f' : 'c';
+  if (t === 'stats') w.line = false;
+  if (t === 'shortcuts') w.top = false;
+  L.widgets.push(w);
+  changed();
+  els[t].scrollIntoView({block: 'nearest', behavior: CALM.matches ? 'auto' : 'smooth'});
+}
+function edit(on) {
+  editing = on;
+  R.classList.toggle('edit', on);
+  if (on) renderPanel(); else { note = ''; flush(); }
+  render();
+  (on ? $('panel').querySelector('.main') : $('tune')).focus({preventScroll: true, focusVisible: false});
+}
+
+// ------------------------------------------------------------------ the user's picture
+/** Scales the picture to at most 2560 px and encodes it again (no EXIF, no place), with the facts the scrim needs. */
+async function importPicture(file) {
+  const url = URL.createObjectURL(file), img = new Image();
+  img.src = url;
+  try {
+    await img.decode();
+    const draw = (max, type = 'image/jpeg') => {
+      const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+      const x = c.getContext('2d');
+      x.fillStyle = '#888'; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height);
+      return [c, x];
+    };
+    const [sc, sx] = draw(64), px = sx.getImageData(0, 0, sc.width, sc.height).data, lum = [], sum = [0, 0, 0];
+    for (let i = 0; i < px.length; i += 4) { lum.push(px[i] * .2126 + px[i + 1] * .7152 + px[i + 2] * .0722); sum[0] += px[i]; sum[1] += px[i + 1]; sum[2] += px[i + 2]; }
+    lum.sort((a, b) => a - b);
+    const facts = {lo: Math.round(lum[Math.floor(lum.length * .1)]), hi: Math.round(lum[Math.floor(lum.length * .9)]), color: '#' + sum.map(v => Math.round(v / lum.length).toString(16).padStart(2, '0')).join(''),
+      preview: draw(24)[0].toDataURL('image/jpeg', .6)};
+    const [c] = draw(2560);
+    const blob = await new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('encode')), 'image/jpeg', .86));
+    const b64 = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(blob); });
+    flush();
+    send('picture', JSON.stringify({...facts, jpeg: b64}));
+  } catch (e) {
+    F.pictureFailed();
+  } finally { URL.revokeObjectURL(url); }
+}
+$('file').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) { note = 'Preparing your picture…'; renderPanel(); importPicture(f); } });
+
+// ------------------------------------------------------------------ from the app
+window.F = {
+  /** New data, and the layout when it changed somewhere else. */
+  home(data, layout) {
+    if (S.private) return;
+    D = data;
+    if (layout) { L = layout; note = ''; S.force = true; paintBackground(); if (editing) renderPanel(); }
+    render();
+    S.force = false;
+  },
+  pictureFailed() { note = 'This picture could not be opened. Try a JPEG, PNG or WebP file.'; if (editing) renderPanel(); },
+};
+
+if (S.private) {
+  document.title = 'Incognito tab';
+  $('brand').hidden = false;
+  $('grid').replaceWith(h('div.inc', null, h('div.card', null, h('b', null, 'You are incognito'), h('p', null, 'Ferrow does not save your history, cookies or site data from these tabs. They are deleted when you close all incognito tabs. Downloads and bookmarks are kept.'))), searchBox());
+} else {
+  const t = $('tune');
+  t.append(icon('tune'), h('span', null, 'Customize')); t.title = 'Customize this page'; t.setAttribute('aria-label', 'Customize this page'); t.addEventListener('click', () => edit(true)); t.hidden = false;
+  $('panel').hidden = false;
+  sortable($('grid'), '.w', '.ctl .grab', items => { const o = items.map(i => widget(i.dataset.type)); L.widgets = [...o, ...L.widgets.filter(w => !TYPES[w.type])]; changed(); });
+  render();
+  paintBackground();
+  ready = true;
+  addEventListener('keydown', e => { if (e.key === 'Escape' && editing) edit(false); });
+  // The clock moves at the full minute.
+  const tick = () => { if (widget('clock') && !document.hidden) render(); setTimeout(tick, 60100 - Date.now() % 60000); };
+  setTimeout(tick, 60100 - Date.now() % 60000);
+  // Theme changes pick the other gradient set.
+  const theme = () => { paintBackground(); if (editing) renderPanel(); };
+  matchMedia('(prefers-color-scheme:dark)').addEventListener('change', theme);
+  new MutationObserver(() => requestAnimationFrame(theme)).observe(document.head, {childList: true, subtree: true, characterData: true});
+  // A page that scrolls keeps only the icon, so the button does not cover a widget.
+  const tall = () => R.classList.toggle('tall', R.scrollHeight > innerHeight + 8);
+  new ResizeObserver(tall).observe(document.querySelector('main')); addEventListener('resize', tall); tall();
+  if (location.hash === '#customize') edit(true);
+  send('ready');
+}
+</script>
+</body></html>

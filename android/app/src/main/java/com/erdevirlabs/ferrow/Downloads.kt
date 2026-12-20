@@ -80,7 +80,7 @@ object Downloads {
     data class Item(
         val id: Long, val name: String, val url: String, val status: Int, val done: Long, val total: Long,
         val time: Long, val finished: Long, val speed: Long, val error: String, val mime: String,
-        val uri: String, val path: String, val insecure: Boolean,
+        val uri: String, val path: String, val insecure: Boolean, val incognito: Boolean,
     ) {
         val host: String get() = Prefs.host(url)
         /** Seconds left, or -1 when unknown. */
@@ -120,7 +120,7 @@ object Downloads {
 
         fun done(): Long = if (status == DONE) total.coerceAtLeast(0) else synchronized(segs) { segs.sumOf { it.pos - it.start } }
 
-        fun item() = Item(id, name, url, status, done(), total, created, finished, speed, error, mime, uri, path, insecure)
+        fun item() = Item(id, name, url, status, done(), total, created, finished, speed, error, mime, uri, path, insecure, incognito)
 
         fun toJson(positions: LongArray? = null): JSONObject = JSONObject().apply {
             put("id", id); put("url", url); put("ua", ua); put("cookie", if (incognito) "" else cookie); put("incognito", incognito); put("referer", referer)

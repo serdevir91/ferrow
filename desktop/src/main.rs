@@ -9,6 +9,7 @@ mod agent;
 mod ask_ai;
 mod blocking;
 mod connect;
+mod home;
 mod layout;
 mod look;
 mod photo;
@@ -75,7 +76,6 @@ const DOWNLOADS: &str = "ferrow://downloads/";
 const RELEASES: &str = "https://github.com/serdevir91/ferrow/releases";
 
 const UI_HTML: &str = include_str!("ui.html");
-const HOME_HTML: &str = include_str!("../../android/app/src/main/assets/home.html");
 const SETTINGS_HTML: &str = include_str!("settings.html");
 const STATS_HTML: &str = include_str!("stats.html");
 const EXTENSIONS_HTML: &str = include_str!("extensions.html");
@@ -150,6 +150,8 @@ enum Ev {
     Settings(String, String),
     /// The tab's first web page has painted: its base colour becomes white.
     Paper(u32),
+    /// New tab page (`home.rs`).
+    Home(home::HomeEv),
 }
 
 #[derive(Deserialize)]
@@ -272,6 +274,8 @@ struct App {
     settings: Option<settings_win::SettingsWin>,
     /// When the main window was created; `None` once it is on screen.
     hidden: Option<Instant>,
+    /// New tab page: layout, to-dos, closed tabs, weather.
+    home: home::Home,
 }
 
 
@@ -287,8 +291,12 @@ fn load_target(url: &str) -> String {
 
 /// Inverse of [`load_target`]: maps what a webview reports back to Ferrow's own URL.
 fn logical_url(url: &str) -> String {
-    if let Some(rest) = url.strip_prefix("http://ferrow.") {
-        return format!("ferrow://{rest}");
+    // Only Ferrow's own pages: `http://ferrow.<any site>/` is a web page on the internet.
+    const PAGES: [&str; 10] = ["home", "settings", "stats", "extensions", "downloads", "panel", "file", "profiles", "passwords", "import"];
+    if let Some(rest) = url.strip_prefix("http://ferrow.").filter(|_| cfg!(any(windows, test))) {
+        if PAGES.contains(&rest.split(['/', '?', '#']).next().unwrap_or("")) {
+            return format!("ferrow://{rest}");
+        }
     }
     url.to_string()
 }
@@ -299,6 +307,9 @@ fn is_internal(url: &str) -> bool {
 
 fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let uri = req.uri().to_string();
+    if logical_url(&uri).starts_with(HOME) {
+        return home::serve(&uri);
+    }
     if uri.starts_with("ferrow://file/") || uri.starts_with("http://ferrow.file/") {
         return match system::serve_file(&uri) {
             Some((ctype, bytes)) => Response::builder().header("Content-Type", ctype).header("Cache-Control", "no-store").body(Cow::Owned(bytes)).unwrap(),
@@ -336,7 +347,7 @@ fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]
     } else if ext::ON && uri.contains("extensions") {
         EXTENSIONS_HTML
     } else {
-        HOME_HTML
+        return Response::builder().status(404).header("Content-Type", "text/plain").body(Cow::Borrowed(&b"No such page."[..])).unwrap();
     };
     Response::builder()
         .header("Content-Type", "text/html; charset=utf-8")
@@ -393,9 +404,11 @@ impl App {
             Some(js) => builder.with_initialization_script_for_main_only(js, true),
             None => builder,
         };
+        // The new tab page is shown once it is painted (`home_hold`).
+        let builder = builder.with_visible(!self.tabs[idx].url.starts_with(HOME));
         let view = shell::first_paint(builder, dark)
             .with_bounds(bounds)
-            .with_custom_protocol("ferrow".into(), serve)
+            .with_custom_protocol("ferrow".into(), if private { home::serve_private } else { serve })
             .with_initialization_script(KEYS_JS)
             .with_initialization_script(agent::HOOK_JS)
             .with_initialization_script_for_main_only(if ext::ON { ext::STORE_JS } else { "" }, true)
@@ -458,14 +471,27 @@ impl App {
         if idx >= self.tabs.len() {
             return;
         }
+        self.home_reveal(None);
+        let home = self.tabs[idx].url.starts_with(HOME);
+        if home && !self.tabs[idx].private {
+            self.home_publish();
+        }
+        let hold = home && self.tabs[idx].view.is_none();
         let old = std::mem::replace(&mut self.active, idx);
         if old != idx {
-            self.park(old);
+            // The tab before a new home tab stays in view until that page is painted.
+            if !hold {
+                self.park(old);
+            }
             #[cfg(windows)]
             if let Some(v) = self.tabs.get(old).filter(|t| !self.leased(t.id)).and_then(|t| t.view.as_ref()) {
                 use wry::WebViewExtWindows;
                 let _ = v.set_memory_usage_level(wry::MemoryUsageLevel::Low);
             }
+        }
+        if hold {
+            let old = self.tabs.get(old).filter(|_| old != idx).map(|t| t.id);
+            self.home_hold(self.tabs[idx].id, old);
         }
         self.tabs[idx].last = Instant::now();
         if self.tabs[idx].view.is_none() {
@@ -478,7 +504,7 @@ impl App {
         let bounds = self.content_rect();
         if let Some(v) = &self.tabs[idx].view {
             let _ = v.set_bounds(bounds);
-            let _ = v.set_visible(true);
+            let _ = v.set_visible(!hold);
             #[cfg(windows)]
             {
                 use wry::WebViewExtWindows;
@@ -509,6 +535,9 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         mac::remember_closed(&self.tabs[idx].url, self.tabs[idx].private);
+        if !self.tabs[idx].private && !self.sync_private_tab(self.tabs[idx].id) {
+            self.home.remember_closed(&self.tabs[idx].url, &self.tabs[idx].title);
+        }
         self.tabs.remove(idx);
         if self.tabs.is_empty() {
             self.active = 0;
@@ -841,6 +870,7 @@ impl App {
             "profiles" => self.on_profiles_msg(&m),
             "sync" => self.on_sync_msg(&m),
             "dl" => self.on_dl_msg(&m),
+            "home" => self.on_home_msg(tab, &m, uri),
             "adblock" => self.toggle_adblock(),
             "makeDefault" => {
                 system::make_default();
@@ -1147,6 +1177,7 @@ fn main() {
         popup,
         settings,
         hidden: Some(Instant::now()),
+        home: home::Home::open(&data),
     };
     app.relayout();
     // Extensions first, so the session's tabs get their scripts from the first page load.
@@ -1322,6 +1353,7 @@ fn main() {
                             app.tabs[i].blocked.store(0, Ordering::Relaxed);
                         }
                         if finished {
+                            app.home_reveal(Some(id));
                             downloads::page_loaded(id, &url);
                         }
                         if finished && !is_internal(&url) && blocking::enabled() {
@@ -1516,6 +1548,7 @@ fn main() {
                 Ev::Photo(email, bytes) => app.on_photo(&email, &bytes),
                 Ev::Slot(ev) => app.on_slot_ev(ev),
                 Ev::AskAi(id, text) => app.on_ask_ai(id, &text),
+                Ev::Home(ev) => app.on_home_ev(ev),
                 Ev::AgentStatus(msg) => {
                     agent::forget_states();
                     app.agent_status = msg;
@@ -1562,6 +1595,7 @@ fn main() {
                         app.prewarm_panel();
                     }
                     app.agent_tick();
+                    app.home_tick();
                     if app.profile_read.elapsed() > Duration::from_secs(5) {
                         // Another profile's settings may have renamed or recoloured this one.
                         app.refresh_profiles();
