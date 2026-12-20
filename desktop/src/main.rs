@@ -1094,10 +1094,15 @@ fn main() {
             }
             #[cfg(target_os = "macos")]
             Event::Opened { urls } => {
-                for u in urls {
-                    if let Some(t) = system::target_url(u.as_str()) {
-                        app.new_tab(&t);
-                    }
+                let targets: Vec<String> = urls.iter().filter_map(|u| system::target_url(u.as_str())).collect();
+                // macOS hands links to any running Ferrow; they belong in the default profile.
+                #[cfg(target_os = "macos")]
+                if !profiles::is_default() {
+                    profiles::open_in_default(targets);
+                    return;
+                }
+                for t in targets {
+                    app.new_tab(&t);
                 }
             }
             // Extension windows (popup, options, background host) are not the browser window.

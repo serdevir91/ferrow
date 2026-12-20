@@ -51,5 +51,8 @@ ditto $APP $STAGE/Ferrow.app
 ln -s /Applications $STAGE/Applications
 if hdiutil create -quiet -volname "Ferrow $V" -srcfolder $STAGE -fs HFS+ -format UDZO -ov $DMG; then :; else echo "WARNING: hdiutil failed, no .dmg"; rm -f $DMG; fi
 rm -rf $STAGE
+# A build folder copy has the same bundle id as the installed app: keep it out of LaunchServices,
+# otherwise links and the Dock may open it instead.
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$ROOT/$APP" 2>/dev/null || true
 lipo -archs $APP/Contents/MacOS/ferrow
 ls -la $OUT

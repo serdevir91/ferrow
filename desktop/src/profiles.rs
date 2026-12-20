@@ -375,6 +375,19 @@ pub fn start(id: &str, background: bool) -> std::io::Result<()> {
     start_with(id, background, &[])
 }
 
+/// Links from other apps that reached another profile's process: the default profile opens them
+/// (started when it does not run).
+#[cfg(target_os = "macos")]
+pub fn open_in_default(targets: Vec<String>) {
+    let base = current_base();
+    std::thread::spawn(move || {
+        if !targets.is_empty() && !crate::agent::forward(&base, &targets) {
+            let t: Vec<&str> = targets.iter().map(String::as_str).collect();
+            let _ = start_with(DEFAULT_ID, false, &t);
+        }
+    });
+}
+
 fn start_with(id: &str, background: bool, extra: &[&str]) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
     let mut args = vec!["--profile".to_string(), id.to_string()];
