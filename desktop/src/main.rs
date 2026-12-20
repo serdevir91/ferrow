@@ -844,7 +844,7 @@ fn smoke_install_extension(app: &App) {
     }
     // Mac: the test page opens once the content rule lists are attached (`MacEv::RulesReady`).
     #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = app.proxy.send_event(Ev::SmokeExt(Err("extensions need Windows".into())));
+    let _ = app.proxy.send_event(Ev::SmokeExt(Err("no extension support on this platform".into())));
 }
 
 #[cfg(target_os = "macos")]

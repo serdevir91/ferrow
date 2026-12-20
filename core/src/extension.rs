@@ -876,6 +876,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn update_check_real_answer() {
+        // Shape of the Web Store answer (2026-12-20): attributes before status, &amp; in URLs.
+        let ok = r#"<gupdate protocol="2.0"><app appid="x" status="ok"><updatecheck _esbAllowlist="true" codebase="https://clients2.googleusercontent.com/crx/blobs/A/X_4_9_135_0.crx?a=1&amp;b=2" fp="1.0b" hash_sha256="0b" protocol="3.1" size="1" status="ok" version="4.9.135"/></app></gupdate>"#;
+        assert_eq!(parse_update_check(ok), Some(("4.9.135".into(), "https://clients2.googleusercontent.com/crx/blobs/A/X_4_9_135_0.crx?a=1&b=2".into())));
+        assert_eq!(parse_update_check(r#"<app status="ok"><updatecheck _esbAllowlist="true" status="noupdate"/></app>"#), None);
+    }
+
+    #[test]
     fn registered_content_scripts() {
         let c = ContentScript::from_registered(&json!({"id": "css-specific", "matches": ["https://*.example.com/*"], "excludeMatches": ["https://a.example.com/*"], "js": ["/js/x.js"], "runAt": "document_start", "allFrames": true, "world": "ISOLATED"}));
         assert_eq!(c.js, vec!["js/x.js"]);

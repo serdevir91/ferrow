@@ -18,6 +18,10 @@ on:
         description: Test the own window frame (0.0.16+)
         type: boolean
         default: true
+      webstore:
+        description: Test Chrome Web Store install (Add to Ferrow, newer than 0.0.20-beta)
+        type: boolean
+        default: true
 permissions:
   contents: write  # needed to see draft releases
 jobs:
@@ -73,6 +77,7 @@ jobs:
           Get-Process ferrow -ErrorAction SilentlyContinue | Stop-Process -Force
           if ($code -ne 0) { throw "agent tools test failed ($code)" }
       - name: Chrome Web Store install (Add to Ferrow, Dark Reader, content script)
+        if: ${{ inputs.webstore }}
         shell: pwsh
         run: |
           $env:FERROW_DATA = "$env:RUNNER_TEMP\ferrow-ext"
@@ -81,7 +86,7 @@ jobs:
           Get-Process ferrow -ErrorAction SilentlyContinue | Stop-Process -Force
           if ($code -ne 0) { throw "Web Store install test failed (exit $($code); 11 no Add to Ferrow button, 12 not installed, 13 content script did not run, 14 no start)" }
       - name: Web Store screenshots
-        if: always()
+        if: ${{ always() && inputs.webstore }}
         uses: actions/upload-artifact@v4
         with:
           name: ext-shots

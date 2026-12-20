@@ -13,7 +13,7 @@ Rust-core browser on the system web engine: Android System WebView (Kotlin, no a
 - Windows check: run workflow `windows-smoke` with the release tag (drafts work). Mac cannot run the exe.
 - Mac check: `scripts/build_mac.sh && scripts/mac_smoke.sh`. Updater test: `FERROW_DATA=<tmp> FERROW_UPDATE_API=<local releases JSON> <copy>/Ferrow.app/Contents/MacOS/ferrow --update-test 0.0.1-beta` (0 updated + started, 5 none, 6 failed; failed start rolls back).
 - AI agent tools: `FERROW_DATA=<tmp> python3 scripts/agent_test.py <ferrow binary>`.
-- Chrome Web Store install (Dark Reader from the real store, content script): `FERROW_DATA=<tmp> python3 scripts/ext_store_test.py <ferrow binary>` (exit 11 no Add to Ferrow button, 12 not installed, 13 content script did not run, 14 no start); a `windows-smoke` step too. Extensions file map: docs/ARCHITECTURE.md "Chrome extensions".
+- Chrome Web Store install (Dark Reader from the real store, content script): `FERROW_DATA=<tmp> python3 scripts/ext_store_test.py <ferrow binary>` (exit 11 no Add to Ferrow button, 12 not installed, 13 content script did not run, 14 no start); a `windows-smoke` step too (input `webstore`, off for releases up to 0.0.20-beta). Extensions file map: docs/ARCHITECTURE.md "Chrome extensions".
 - RAM test on booted emulator: `AD=<agent-device> [RECYCLE=8] scripts/ram_test.sh ferrow <maxLive>` or `... chrome`; uses `scripts/urls30.txt`.
 
 ## Rules

@@ -639,7 +639,7 @@ impl App {
                     if s.tab == 0 {
                         // Rules are on: the smoke test page may open now.
                         s.started = std::time::Instant::now();
-                        let _ = self.proxy.send_event(Ev::SmokeExt(Err("extensions need Windows".into())));
+                        let _ = self.proxy.send_event(Ev::SmokeExt(Err("not part of the Mac smoke test (scripts/ext_store_test.py)".into())));
                     }
                 }
             }
