@@ -327,6 +327,9 @@ impl App {
                     return;
                 }
                 crate::agent::ENABLED.store(self.look.ai_agents, std::sync::atomic::Ordering::Relaxed);
+                if self.look.sidebar.is_some() && std::mem::take(&mut self.views.dl_dock) {
+                    self.look.panel = "downloads".into(); // the docked panel moves next to the strip
+                }
                 if self.look.sidebar.is_none() {
                     self.look.panel.clear();
                 }

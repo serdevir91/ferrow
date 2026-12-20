@@ -278,6 +278,8 @@ pub fn view_state() -> Value {
     let mut s = state();
     let ghosts = CANCELLED.lock().map(|c| c.clone()).unwrap_or_default();
     if let (Some(items), false) = (s["items"].as_array_mut(), ghosts.is_empty()) {
+        // A cancelled download may still be listed while its worker stops: show the ghost only.
+        items.retain(|v| !ghosts.iter().any(|g| g["id"].as_str().and_then(|g| g.strip_prefix('c')) == v["id"].as_str()));
         items.extend(ghosts);
         items.sort_by_key(|v| std::cmp::Reverse(v["created"].as_u64().unwrap_or(0)));
     }
@@ -347,7 +349,8 @@ pub fn ipc(k: &str, data: &str) {
     let Some(m) = mgr() else { return };
     kick();
     // Cancelled downloads of this session: "c<id>".
-    if data.starts_with('c') {
+    let ghost = data.len() > 1 && data.starts_with('c') && data[1..].bytes().all(|b| b.is_ascii_digit());
+    if ghost && matches!(k, "remove" | "cancel" | "retry" | "resume") {
         let mut c = CANCELLED.lock().unwrap_or_else(|e| e.into_inner());
         let Some(pos) = c.iter().position(|v| v["id"] == data) else { return };
         match k {

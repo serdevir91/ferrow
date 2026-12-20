@@ -14,7 +14,7 @@ svg{flex:none}
 /* Header (both modes). */
 .top{display:flex;align-items:center;gap:4px}
 .top .ttl{flex:1;min-width:0}
-.top h1{margin:0;font-weight:600}
+.top h1{margin:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .top small{display:block;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .3s}
 .top small.live{color:var(--accent)}
 .ib{width:28px;height:28px;border:0;border-radius:7px;background:transparent;color:var(--muted);display:grid;place-items:center;padding:0;flex:none;transition:background-color .18s,color .18s,transform .18s,opacity .2s}
@@ -46,6 +46,9 @@ svg{flex:none}
 .mt b{font-weight:600;color:var(--fg)}
 .mt .err{color:var(--bad);font-weight:500}
 .mt .live{color:var(--accent);font-weight:500}
+@media (max-width:330px){body.panel .mt .pt{display:none}}
+@media (max-width:260px){body.panel .mt .of{display:none}}
+@media (max-width:240px){body.panel #full{display:none}}
 .bar{height:4px;border-radius:2px;background:var(--track);overflow:hidden;margin-top:5px;max-height:4px;transition:max-height .3s var(--e),margin .3s var(--e),opacity .3s}
 .bar i{display:block;height:100%;width:0;border-radius:2px;background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 65%,transparent),var(--accent));transition:width .55s var(--e),background .3s}
 .bar.paused i{background:color-mix(in srgb,var(--muted) 70%,transparent)}
@@ -220,9 +223,12 @@ function meta(d) {
     case 'running': {
       if (!d.done && !d.speed) return 'Starting…';
       const pct = d.total > 0 ? `<b>${Math.floor(d.done * 100 / d.total)}%</b>` : '';
-      return [pct, of, d.speed > 0 ? `<span class="live">${size(d.speed)}/s</span>` : '', left(d.eta), d.parts > 1 ? `${d.parts} parts` : ''].filter(Boolean).join(sep);
+      // [text, class]: a classed part (with its separator) can be hidden in a narrow panel.
+      const segs = [[pct, ''], [of, pct ? 'of' : ''], [d.speed > 0 ? `<span class="live">${size(d.speed)}/s</span>` : '', ''], [left(d.eta), ''], [d.parts > 1 ? `${d.parts} parts` : '', 'pt']]
+        .filter(x => x[0]);
+      return segs.map(([t, c], i) => c ? `<span class="${c}">${i ? sep : ''}${t}</span>` : (i ? sep : '') + t).join('');
     }
-    case 'queued': return 'Waiting' + sep + of;
+    case 'queued': return 'Waiting' + (d.done || d.total > 0 ? sep + of : '');
     case 'paused': return 'Paused' + sep + of + (d.resumable || !d.done ? '' : sep + 'restarts from the beginning');
     case 'failed': return `<span class="err">Failed</span>${sep}<span title="${esc(d.error)}">${esc(short(d.error))}</span>`;
     case 'cancelled': return 'Cancelled' + sep + esc(d.host);
@@ -368,7 +374,8 @@ function render(s) {
     $('conn').value = String(s.connections);
     if (document.activeElement !== $('dir') && $('dir').dataset.v !== s.dir) { $('dir').value = s.dir; $('dir').dataset.v = s.dir; }
   }
-  $('note').innerHTML = s.note ? `<span>${esc(s.note)}</span><button class="ib" data-note title="Dismiss">${svg(I.x, 13)}</button>` : '';
+  const note = s.note ? `<span>${esc(s.note)}</span><button class="ib" data-note title="Dismiss">${svg(I.x, 13)}</button>` : '';
+  if ($('note').dataset.v !== note) { $('note').dataset.v = note; $('note').innerHTML = note; }
 }
 
 window.F = { state: render };
@@ -391,8 +398,9 @@ function copy(text) {
   let ok = false;
   try { ok = document.execCommand('copy'); } catch (e) { /* fall back below */ }
   t.remove();
-  if (!ok && navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
-  toast('Link copied');
+  if (ok) return toast('Link copied');
+  if (!navigator.clipboard) return toast('Could not copy the link');
+  navigator.clipboard.writeText(text).then(() => toast('Link copied'), () => toast('Could not copy the link'));
 }
 
 document.addEventListener('click', e => {

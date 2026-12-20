@@ -26,6 +26,14 @@ impl App {
 
     /// Opens the downloads panel, or closes it when it is open (toolbar button, Ctrl/Cmd+J, menu).
     pub fn toggle_downloads(&mut self) {
+        // One key press may arrive twice (menu key equivalent and the page's key forwarder).
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        if let Ok(mut l) = LAST.lock() {
+            if l.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250)) {
+                return;
+            }
+            *l = Some(std::time::Instant::now());
+        }
         if self.downloads_shown() { self.close_downloads() } else { self.open_downloads() }
     }
 
@@ -70,7 +78,17 @@ impl App {
                 downloads::kick();
                 self.push_downloads(&downloads::view_state().to_string());
             }
-            _ => downloads::ipc(&m.k, &m.data),
+            _ => {
+                downloads::ipc(&m.k, &m.data);
+                // Show the result now, not at the push thread's next (up to 1 s) wake.
+                let c = downloads::poll();
+                if let Some(s) = c.state {
+                    self.push_downloads(&s);
+                }
+                if c.badge {
+                    self.render();
+                }
+            }
         }
     }
 
