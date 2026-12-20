@@ -282,7 +282,7 @@ PAGES.forEach(([id, name, , find]) => {
   page.className = 'page';
   page.id = 'p-' + id;
   page.setAttribute('role', 'tabpanel');
-  const own = find ? [document.querySelector(find).closest('section')] : [...document.querySelectorAll(`section[data-page="${id}"]`)];
+  const own = find ? [document.querySelector(find)?.closest('section')].filter(Boolean) : [...document.querySelectorAll(`section[data-page="${id}"]`)];
   own.forEach((sec, i) => {
     sec.style.setProperty('--i', i);
     const h = sec.querySelector('h2');

@@ -297,7 +297,7 @@ impl Popup {
             self.closed_at = Some(Instant::now());
             self.eval("M.close()");
             #[cfg(target_os = "macos")]
-            self.glass.iter().for_each(|g| g.fade(0.0, 0.09));
+            self.glass.iter_mut().for_each(|g| g.set(None, &self.win));
         }
     }
 
@@ -349,7 +349,7 @@ impl App {
     /// Opens a menu. `key` names it (its own button closes it again); picks go to [`App::on_menu`].
     pub fn show_menu(&mut self, key: &str, anchor: Anchor, lines: Vec<Line>, meta: Value) {
         let dark = crate::shell::is_dark(&self.window);
-        let Some(p) = self.popup.as_mut().filter(|p| p.ready) else { return self.popup_lines(&lines) };
+        let Some(p) = self.popup.as_mut().filter(|p| p.ready) else { return self.native_menu(&lines) };
         // Only buttons toggle; a right click always opens.
         if anchor.button && p.toggled(key) {
             return;
@@ -363,6 +363,13 @@ impl App {
         p.closing = None;
         p.eval(&format!("M.open({data})"));
         p.open = Some(Open { anchor, lines, started: Instant::now(), placed: false });
+    }
+
+    /// Fallback. Native menus are modal: a smoke run, where nobody picks, would hang in one.
+    fn native_menu(&mut self, lines: &[Line]) {
+        if self.smoke.is_none() {
+            self.popup_lines(lines);
+        }
     }
 
     /// Messages of the menu page and the event monitors.
@@ -506,7 +513,7 @@ impl App {
                 if let Some(v) = &p.view {
                     let _ = v.load_html(MENU_HTML); // `ready` switches the own menus on again
                 }
-                self.popup_lines(&o.lines);
+                self.native_menu(&o.lines);
             }
         }
     }
