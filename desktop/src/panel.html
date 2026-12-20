@@ -36,6 +36,14 @@ button.primary{font:inherit;font-weight:600;border:0;border-radius:8px;padding:7
 .note .x{position:absolute;top:5px;right:5px;opacity:.6}
 .note:hover .x{opacity:1}
 .hint{color:var(--muted);font-size:12px;line-height:1.45;padding:0 12px 10px}
+.dev{display:flex;align-items:center;gap:6px;color:var(--fg);font-weight:600;padding:10px 8px 4px}
+.dev small{color:var(--muted);font-weight:400}
+details.remote{margin:0 0 6px;border-bottom:1px solid var(--line);padding-bottom:6px}
+details.remote summary{color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;padding:8px 8px 2px;cursor:pointer;list-style:none}
+details.remote summary::-webkit-details-marker{display:none}
+details.remote summary::before{content:'▸ ';}
+details.remote[open] summary::before{content:'▾ ';}
+.remote .row .x{display:none}
 </style></head>
 <body>
 <header><h1 id="title"></h1><span id="tools"></span></header>
@@ -76,6 +84,11 @@ const dayName = t => {
   const diff = Math.round((today - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
   return diff <= 0 ? 'Today' : diff === 1 ? 'Yesterday' : d.toLocaleDateString(undefined, {weekday: 'long', month: 'short', day: 'numeric'});
 };
+let remoteOpen = true;
+const ago = ms => {
+  const m = Math.round((Date.now() - ms) / 60000);
+  return m < 1 ? 'now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(ms).toLocaleDateString(undefined, {month: 'short', day: 'numeric'});
+};
 const timeOf = t => new Date(t * 1000).toLocaleTimeString(undefined, {hour: '2-digit', minute: '2-digit'});
 const row = (e, sub, rm) => `<div class="row" data-url="${esc(e.url)}" title="${esc(e.url)}">${icon(e.url)}<div class="t"><div>${esc(e.title || host(e.url))}</div><small>${esc(sub)}</small></div><button class="x" data-rm="${esc(rm)}" title="Remove">✕</button></div>`;
 
@@ -87,12 +100,24 @@ window.F = {
         : `<div class="empty">${$('q').value ? 'No matching bookmarks.' : 'No bookmarks yet.<br>Click the star in the address bar to add one.'}</div>`;
     } else if (kind === 'history') {
       let day = '', h = '';
+      // Tabs from other devices (Settings > Sync), above the history.
+      const devs = s.remote || [];
+      if (devs.length && !$('q').value) {
+        h += `<details class="remote"${remoteOpen ? ' open' : ''}><summary>Tabs from other devices</summary>`;
+        for (const d of devs) {
+          h += `<div class="dev">${esc(d.name)} <small>${esc(ago(d.written))}</small></div>`;
+          for (const t of d.tabs) h += row(t, host(t.url), '');
+        }
+        h += '</details>';
+      }
       for (const e of s.items) {
         const d = dayName(e.time);
         if (d !== day) { day = d; h += `<div class="day">${esc(d)}</div>`; }
         h += row(e, `${timeOf(e.time)} · ${host(e.url)}`, e.url);
       }
       list.innerHTML = h || `<div class="empty">${$('q').value ? 'Nothing found.' : 'No history yet.'}</div>`;
+      const det = list.querySelector('details.remote');
+      if (det) det.addEventListener('toggle', () => { remoteOpen = det.open; });
     } else if (kind === 'notes') {
       if (document.activeElement && document.activeElement.closest('.note')) return; // do not disturb typing
       list.innerHTML = s.notes.length ? s.notes.map(n => `<div class="note" data-id="${n.id}"><textarea rows="1">${esc(n.text)}</textarea><small>${new Date(n.time * 1000).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'})}</small><button class="x" data-note="${n.id}" title="Delete note">✕</button></div>`).join('')

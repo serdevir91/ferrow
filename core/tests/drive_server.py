@@ -3,7 +3,9 @@
 usage: drive_server.py <port file> <log file>
 Paths: POST /token (authorization_code: code "good-code"; refresh_token: "rt-1"),
 GET/POST /drive/v3/files, GET /drive/v3/files/<id>?alt=media, POST /upload/drive/v3/files?uploadType=multipart,
-PATCH /upload/drive/v3/files/<id>?uploadType=media, POST /_expire (revokes all access tokens -> 401).
+PATCH /upload/drive/v3/files/<id>?uploadType=media, DELETE /drive/v3/files/<id> (a folder takes its files),
+GET /auth (consent stand-in: 302 to redirect_uri with code "good-code", or error=access_denied with deny=1),
+POST /_expire (revokes all access tokens -> 401).
 Lists return at most 2 files per page (exercises nextPageToken). Every request is logged as one
 JSON line: method, path, query, auth, content_type, form (token), meta (multipart metadata), size.
 """
@@ -15,7 +17,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 PORT_FILE, LOG_FILE = sys.argv[1], sys.argv[2]
 LOCK = threading.Lock()
@@ -57,6 +59,8 @@ class H(BaseHTTPRequestHandler):
     def reply(self, status, obj=None, raw=None):
         body = raw if raw is not None else json.dumps(obj if obj is not None else {}).encode()
         self.send_response(status)
+        if status == 302:
+            self.send_header("Location", obj["location"])
         self.send_header("Content-Type", "application/octet-stream" if raw is not None else "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -83,6 +87,12 @@ class H(BaseHTTPRequestHandler):
         if path == "/_expire" and method == "POST":
             TOKENS.clear()
             return 200, {}, None
+        if path == "/auth" and method == "GET":
+            # Consent page stand-in: approves at once (code "good-code"), or refuses with ?deny=1.
+            sep = "&" if "?" in q.get("redirect_uri", "") else "?"
+            st = quote(q.get("state", ""), safe="")
+            loc = q.get("redirect_uri", "") + sep + ("error=access_denied" if q.get("deny") else "code=good-code") + "&state=" + st
+            return 302, {"location": loc}, None
         if path == "/token" and method == "POST":
             form = {k: v[0] for k, v in parse_qs(data.decode()).items()}
             entry["form"] = form
@@ -132,6 +142,15 @@ class H(BaseHTTPRequestHandler):
             FILES[f["id"]] = f
             return 200, {"id": f["id"]}, None
         mm = re.fullmatch(r"/drive/v3/files/([^/]+)", path)
+        if mm and method == "DELETE":
+            fid = mm.group(1)
+            if fid not in FILES:
+                return 404, {"error": "not found"}, None
+            # Like Drive: deleting a folder deletes what is inside.
+            for k in [k for k, f in FILES.items() if fid in f["parents"]]:
+                del FILES[k]
+            del FILES[fid]
+            return 204, None, b""
         if mm and method == "GET" and q.get("alt") == "media":
             f = FILES.get(mm.group(1))
             return (404, {"error": "not found"}, None) if f is None else (200, None, f["content"])
@@ -166,6 +185,9 @@ class H(BaseHTTPRequestHandler):
 
     def do_PATCH(self):
         self.handle_any("PATCH")
+
+    def do_DELETE(self):
+        self.handle_any("DELETE")
 
 
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)

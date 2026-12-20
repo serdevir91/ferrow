@@ -37,6 +37,9 @@ pub struct Note {
     pub text: String,
     #[serde(default)]
     pub time: u64,
+    /// Sync id (random, shared with other devices); empty until the first sync.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sid: String,
 }
 
 pub struct Stores {
@@ -47,6 +50,10 @@ pub struct Stores {
     pub notes: Vec<Note>,
     history_dirty: bool,
     history_saved: Instant,
+    /// Counts every change (sync starts a while after one).
+    pub rev: u64,
+    /// While sync is on: history the user removed, for the next sync (`sync/history_removed.json`).
+    pub removed: Option<crate::sync::Removed>,
 }
 
 fn read<T: for<'de> Deserialize<'de> + Default>(p: &Path) -> T {
@@ -71,6 +78,56 @@ impl Stores {
             notes: read(&dir.join("notes.json")),
             history_dirty: false,
             history_saved: Instant::now(),
+            rev: 0,
+            removed: None,
+        }
+    }
+
+    /// Sync on/off: from now on, removed history is (not) remembered for the next sync.
+    pub fn track_removals(&mut self, on: bool) {
+        self.removed = on.then(|| crate::sync::load_removed(&self.dir));
+    }
+
+    fn save_removed(&self) {
+        if let Some(r) = &self.removed {
+            crate::sync::save_removed(&self.dir, r);
+        }
+    }
+
+    /// A sync took these removals along: forget them (newer ones stay).
+    pub fn removals_synced(&mut self, done: &crate::sync::Removed) {
+        let Some(r) = self.removed.as_mut() else { return };
+        r.urls.retain(|u| !done.urls.contains(u));
+        if r.cleared == done.cleared {
+            r.cleared = 0;
+        }
+        self.save_removed();
+    }
+
+    /// Gives every note a sync id; true when one was added (and saved).
+    pub fn ensure_note_ids(&mut self) -> bool {
+        let mut added = false;
+        for n in self.notes.iter_mut().filter(|n| n.sid.is_empty()) {
+            n.sid = crate::sync::new_note_id();
+            added = true;
+        }
+        if added {
+            self.save_notes();
+        }
+        added
+    }
+
+    /// Writes the stores a sync changed (does not count as a local change).
+    pub fn save_synced(&mut self, bookmarks: bool, history: bool, notes: bool) {
+        if bookmarks {
+            self.save_bookmarks();
+        }
+        if notes {
+            self.save_notes();
+        }
+        if history {
+            self.history_dirty = true;
+            self.flush(true);
         }
     }
 
@@ -89,6 +146,7 @@ impl Stores {
         self.history.insert(0, Entry { url: url.to_string(), title, time: now() });
         self.history.truncate(HISTORY_MAX);
         self.history_dirty = true;
+        self.rev += 1;
     }
 
     /// A page title arrived after its load event.
@@ -97,10 +155,12 @@ impl Stores {
             if e.title != title {
                 e.title = title.to_string();
                 self.history_dirty = true;
+                self.rev += 1;
             }
         }
         if let Some(b) = self.bookmarks.iter_mut().find(|b| b.url == url && b.title.is_empty()) {
             b.title = title.to_string();
+            self.rev += 1;
             self.save_bookmarks();
         }
     }
@@ -130,12 +190,14 @@ impl Stores {
             self.bookmarks.insert(0, Entry { url: url.to_string(), title: title.to_string(), time: now() });
             true
         };
+        self.rev += 1;
         self.save_bookmarks();
         on
     }
 
     pub fn remove_bookmark(&mut self, url: &str) {
         self.bookmarks.retain(|b| b.url != url);
+        self.rev += 1;
         self.save_bookmarks();
     }
 
@@ -145,12 +207,25 @@ impl Stores {
 
     pub fn remove_history(&mut self, url: &str) {
         self.history.retain(|e| e.url != url);
+        if let Some(r) = self.removed.as_mut() {
+            if !r.urls.iter().any(|u| u == url) {
+                r.urls.push(url.to_string());
+            }
+        }
+        self.save_removed();
+        self.rev += 1;
         self.history_dirty = true;
         self.flush(true);
     }
 
     pub fn clear_history(&mut self) {
         self.history.clear();
+        if let Some(r) = self.removed.as_mut() {
+            r.cleared = now();
+            r.urls.clear();
+        }
+        self.save_removed();
+        self.rev += 1;
         self.history_dirty = true;
         self.flush(true);
     }
@@ -161,7 +236,8 @@ impl Stores {
             return;
         }
         let id = self.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
-        self.notes.insert(0, Note { id, text: text.to_string(), time: now() });
+        self.notes.insert(0, Note { id, text: text.to_string(), time: now(), sid: crate::sync::new_note_id() });
+        self.rev += 1;
         self.save_notes();
     }
 
@@ -173,6 +249,7 @@ impl Stores {
             if n.text != text {
                 n.text = text.to_string();
                 n.time = now();
+                self.rev += 1;
                 self.save_notes();
             }
         }
@@ -180,11 +257,13 @@ impl Stores {
 
     pub fn delete_note(&mut self, id: u32) {
         self.notes.retain(|n| n.id != id);
+        self.rev += 1;
         self.save_notes();
     }
 
     /// Writes every store now (after data was copied in from another profile).
     pub fn save_all(&mut self) {
+        self.rev += 1;
         self.save_bookmarks();
         self.save_notes();
         self.history_dirty = true;

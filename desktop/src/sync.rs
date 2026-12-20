@@ -1,0 +1,797 @@
+//! Cross-device sync through the user's Google Drive (desktop side). No `App` here: the window
+//! glue is in `sync_ui.rs`. Format and merge rules come from `ferrow_core::sync`, transport and
+//! OAuth from `ferrow_core::drive` (docs/ARCHITECTURE.md "Sync engine" and "Sync (desktop)").
+//!
+//! Per profile, files in `<data>/sync/`:
+//! - `state.json`: device id, chosen kinds, last sync, account email, other devices.
+//! - `tokens.json` (0600 on macOS): OAuth tokens = the account link.
+//! - `shadow.json`: the record set of the last merge (what this device uploaded, plus other
+//!   devices' tabs). Local records are built as a diff of the stores against it, so unchanged
+//!   items keep their `updated` and their `data` byte for byte (fields of other platforms survive).
+//! - `pending.json`: merge results the window has not applied yet (applied again at start).
+//! - `history_removed.json`: history entries the user removed since the last sync (`sidebar.rs`).
+//! - `tabs.json`: other devices and their open tabs, for the history panel.
+//!
+//! Record shapes (same ids and keys as Android, times in ms):
+//! - `bookmark`: id = the URL ([`url_id`]), data `{url, title, created}`.
+//! - `history`: id = the URL, data `{url, title, last, visits}`, `updated` = last visit.
+//! - `note`: id = random sync id here, `<device>-<local id>` from Android (any id is kept as is),
+//!   data `{text, url, title, time}`, `updated` = last edit.
+//! - `tab`: id = `<device>:<tab>`, data `{url, title}`.
+//! - `setting`: id `desktop.<key>` (desktop look only), data `{value}`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use ferrow_core::drive::{self, DriveClient, DriveError, Loopback, OAuthConfig, Pkce, Tokens};
+use ferrow_core::sync::{self as core, KIND_HISTORY, KIND_PASSWORD, KIND_TAB, Record, Snapshot};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::sidebar::{Entry, Note};
+
+pub const KIND_BOOKMARK: &str = "bookmark";
+pub const KIND_NOTE: &str = "note";
+pub const KIND_SETTING: &str = "setting";
+/// How long the browser sign-in may take.
+pub const SIGNIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// One sync or sign-out at a time per profile, and never while the window writes `shadow.json`.
+static LOCK: Mutex<()> = Mutex::new(());
+
+pub fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// Record id of a bookmark or history entry: the URL itself (same as Android).
+pub fn url_id(url: &str) -> String {
+    url.to_owned()
+}
+
+fn random_hex(n: usize) -> String {
+    let seed = drive::random_state().unwrap_or_else(|_| format!("{}{:?}", now_ms(), std::thread::current().id()));
+    Sha256::digest(seed.as_bytes()).iter().take(n / 2).map(|b| format!("{b:02x}")).collect()
+}
+
+/// New random note sync id.
+pub fn new_note_id() -> String {
+    random_hex(24)
+}
+
+pub fn platform() -> &'static str {
+    if cfg!(windows) { "windows" } else { "macos" }
+}
+
+// ------------------------------------------------------------------ API endpoints
+
+/// OAuth client and Drive base URLs.
+#[derive(Clone, Debug)]
+pub struct Api {
+    pub oauth: OAuthConfig,
+    pub api: Option<(String, String)>,
+}
+
+/// The account API, or `None` when this build has no OAuth client ("Sync is not available").
+/// `FERROW_SYNC_API=<base>` (only together with `FERROW_DATA`, so a stray variable never sends a
+/// real token elsewhere) points everything at a test server: `<base>/auth`, `/token`, `/drive/v3`,
+/// `/upload/drive/v3`, with the client id `ferrow-test`.
+pub fn api() -> Option<Api> {
+    if let (Some(base), Some(_)) = (std::env::var_os("FERROW_SYNC_API"), std::env::var_os("FERROW_DATA")) {
+        let base = base.to_string_lossy().trim_end_matches('/').to_string();
+        let oauth = OAuthConfig { client_id: "ferrow-test".into(), client_secret: None, auth_url: format!("{base}/auth"), token_url: format!("{base}/token") };
+        return Some(Api { oauth, api: Some((format!("{base}/drive/v3"), format!("{base}/upload/drive/v3"))) });
+    }
+    let id = option_env!("FERROW_GOOGLE_CLIENT_ID").filter(|s| !s.is_empty())?;
+    let secret = option_env!("FERROW_GOOGLE_CLIENT_SECRET").filter(|s| !s.is_empty());
+    Some(Api { oauth: OAuthConfig::google(id, secret), api: None })
+}
+
+fn client(api: &Api, tokens: Tokens) -> DriveClient {
+    let c = DriveClient::new(api.oauth.clone(), tokens);
+    match &api.api {
+        Some((a, u)) => c.with_bases(a, u),
+        None => c,
+    }
+}
+
+// ------------------------------------------------------------------ files
+
+fn dir(data: &Path) -> PathBuf {
+    data.join("sync")
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
+    std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// tmp + rename; `private` = owner-only (macOS/Linux).
+fn write_file(p: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = p.with_extension("tmp");
+    {
+        use std::io::Write;
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        let _ = private;
+        let mut f = o.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, p)
+}
+
+fn write_json<T: Serialize>(p: &Path, v: &T, private: bool) -> std::io::Result<()> {
+    write_file(p, &serde_json::to_vec(v).map_err(std::io::Error::other)?, private)
+}
+
+fn read_records(p: &Path) -> Vec<Record> {
+    read_json::<Value>(p).and_then(|v| core::records_from_json(&v).ok()).unwrap_or_default()
+}
+
+fn write_records(p: &Path, r: &[Record]) -> std::io::Result<()> {
+    write_file(p, core::records_to_json(r).to_string().as_bytes(), false)
+}
+
+/// Which kinds sync (Settings > Sync toggles).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kinds {
+    pub bookmarks: bool,
+    pub history: bool,
+    pub notes: bool,
+    pub tabs: bool,
+    pub settings: bool,
+}
+
+impl Default for Kinds {
+    fn default() -> Self {
+        Kinds { bookmarks: true, history: true, notes: true, tabs: true, settings: false }
+    }
+}
+
+impl Kinds {
+    /// Whether records of `kind` sync. Kinds this build does not know are relayed as they are.
+    pub fn on(&self, kind: &str) -> bool {
+        match kind {
+            KIND_BOOKMARK => self.bookmarks,
+            KIND_HISTORY => self.history,
+            KIND_NOTE => self.notes,
+            KIND_TAB => self.tabs,
+            KIND_SETTING => self.settings,
+            KIND_PASSWORD => false, // engine passwords cannot be read on desktop; never relayed
+            _ => true,
+        }
+    }
+
+    pub fn set(&mut self, k: &str, on: bool) -> bool {
+        match k {
+            "bookmarks" => self.bookmarks = on,
+            "history" => self.history = on,
+            "notes" => self.notes = on,
+            "tabs" => self.tabs = on,
+            "settings" => self.settings = on,
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// Another device seen in the sync folder.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Device {
+    pub device: String,
+    pub name: String,
+    pub platform: String,
+    pub written: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    /// This profile's device id (random hex, no ':').
+    pub device: String,
+    pub kinds: Kinds,
+    /// Last successful sync (ms).
+    pub last_sync: i64,
+    /// Last error text (empty after a good sync).
+    pub error: String,
+    /// The Google account (from the ID token).
+    pub email: String,
+    /// The link was revoked or expired: sign in again.
+    pub relink: bool,
+}
+
+impl State {
+    pub fn load(data: &Path) -> State {
+        let mut s: State = read_json(&dir(data).join("state.json")).unwrap_or_default();
+        if s.device.is_empty() || s.device.contains(':') {
+            s.device = random_hex(16);
+            s.save(data);
+        }
+        s
+    }
+
+    pub fn save(&self, data: &Path) {
+        let _ = write_json(&dir(data).join("state.json"), self, false);
+    }
+}
+
+pub fn load_tokens(data: &Path) -> Option<Tokens> {
+    read_json::<Value>(&dir(data).join("tokens.json")).and_then(|v| Tokens::from_json(&v))
+}
+
+pub fn save_tokens(data: &Path, t: &Tokens) -> std::io::Result<()> {
+    write_json(&dir(data).join("tokens.json"), &t.to_json(), true)
+}
+
+/// Other devices and their open tabs (`tabs.json`), for the history panel.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Remote {
+    pub devices: Vec<Device>,
+    /// `[tab id, url, title]` of other devices.
+    pub tabs: Vec<(String, String, String)>,
+}
+
+impl Remote {
+    pub fn load(data: &Path) -> Remote {
+        read_json(&dir(data).join("tabs.json")).unwrap_or_default()
+    }
+
+    /// Panel state: devices with tabs, newest first.
+    pub fn json(&self, me: &str) -> Value {
+        let mut list: Vec<Value> = Vec::new();
+        let mut devs: Vec<&Device> = self.devices.iter().filter(|d| d.device != me).collect();
+        devs.sort_by(|a, b| b.written.cmp(&a.written));
+        for d in devs {
+            let prefix = format!("{}:", d.device);
+            let tabs: Vec<Value> = self.tabs.iter().filter(|t| t.0.starts_with(&prefix)).map(|t| json!({"url": t.1, "title": t.2})).collect();
+            if !tabs.is_empty() {
+                list.push(json!({"name": if d.name.is_empty() { &d.device } else { &d.name }, "platform": d.platform, "written": d.written, "tabs": tabs}));
+            }
+        }
+        Value::Array(list)
+    }
+}
+
+/// History entries removed by the user since the last sync (written by `sidebar.rs`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Removed {
+    pub urls: Vec<String>,
+    /// "Clear all" time (s); 0 = none.
+    pub cleared: u64,
+}
+
+pub fn removed_path(data: &Path) -> PathBuf {
+    dir(data).join("history_removed.json")
+}
+
+pub fn load_removed(data: &Path) -> Removed {
+    read_json(&removed_path(data)).unwrap_or_default()
+}
+
+pub fn save_removed(data: &Path, r: &Removed) {
+    if *r == Removed::default() {
+        let _ = std::fs::remove_file(removed_path(data));
+    } else {
+        let _ = write_json(&removed_path(data), r, false);
+    }
+}
+
+// ------------------------------------------------------------------ local records
+
+/// What the window hands to a sync: copies of the stores and the synced settings.
+#[derive(Clone, Debug, Default)]
+pub struct Local {
+    pub bookmarks: Vec<Entry>,
+    pub history: Vec<Entry>,
+    pub notes: Vec<Note>,
+    /// This window's tabs worth syncing: (tab number, url, title).
+    pub tabs: Vec<(u32, String, String)>,
+    /// `desktop.<key>` → value, and whether it is the default value.
+    pub settings: Vec<(String, Value, bool)>,
+    pub removed: Removed,
+}
+
+fn obj(data: Option<&Value>) -> Map<String, Value> {
+    data.and_then(Value::as_object).cloned().unwrap_or_default()
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+fn i(v: &Value, k: &str) -> i64 {
+    v.get(k).and_then(Value::as_i64).unwrap_or(0)
+}
+
+/// A synced tab: http(s) only (no Ferrow pages, no file:// and no sign-in redirect).
+pub fn tab_syncable(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://")) && !url.starts_with("http://ferrow.") && !url.starts_with("http://127.0.0.1") && !url.starts_with("http://localhost")
+}
+
+/// The records this device brings to the merge: the shadow, with every store difference as a new
+/// record version. `updated` of a new entry = its own time, of a changed or removed one = `now`.
+pub fn local_records(local: &Local, shadow: &[Record], me: &str, kinds: Kinds, now: i64) -> Vec<Record> {
+    let sh: HashMap<(&str, &str), &Record> = shadow.iter().map(|r| ((r.kind.as_str(), r.id.as_str()), r)).collect();
+    let mut out: Vec<Record> = Vec::new();
+    let mut done: HashSet<(String, String)> = HashSet::new();
+    // A new version of `old` (or a first one): later than the old one in any case.
+    let next = |old: Option<&&Record>, first: i64| match old {
+        Some(o) => now.max(o.updated + 1),
+        None => first,
+    };
+
+    if kinds.bookmarks {
+        for b in &local.bookmarks {
+            let id = url_id(&b.url);
+            if b.url.is_empty() || !done.insert((KIND_BOOKMARK.into(), id.clone())) {
+                continue;
+            }
+            let old = sh.get(&(KIND_BOOKMARK, id.as_str()));
+            match old {
+                Some(o) if !o.deleted && s(&o.data, "url") == b.url && s(&o.data, "title") == b.title => out.push((*o).clone()),
+                _ => {
+                    let mut d = obj(old.filter(|o| !o.deleted).map(|o| &o.data));
+                    d.insert("url".into(), b.url.clone().into());
+                    d.insert("title".into(), b.title.clone().into());
+                    d.entry("created").or_insert(json!(b.time as i64 * 1000));
+                    out.push(Record::new(KIND_BOOKMARK, &id, next(old, (b.time as i64 * 1000).max(1)), Value::Object(d)));
+                }
+            }
+        }
+    }
+    if kinds.notes {
+        for n in &local.notes {
+            if n.sid.is_empty() || !done.insert((KIND_NOTE.into(), n.sid.clone())) {
+                continue;
+            }
+            let old = sh.get(&(KIND_NOTE, n.sid.as_str()));
+            match old {
+                Some(o) if !o.deleted && s(&o.data, "text") == n.text => out.push((*o).clone()),
+                _ => {
+                    let mut d = obj(old.filter(|o| !o.deleted).map(|o| &o.data));
+                    d.insert("text".into(), n.text.clone().into());
+                    d.insert("time".into(), json!(n.time as i64 * 1000));
+                    d.entry("url").or_insert(json!(""));
+                    d.entry("title").or_insert(json!(""));
+                    out.push(Record::new(KIND_NOTE, &n.sid, next(old, (n.time as i64 * 1000).max(1)), Value::Object(d)));
+                }
+            }
+        }
+    }
+    if kinds.history {
+        let removed: HashSet<String> = local.removed.urls.iter().map(|u| url_id(u)).collect();
+        let cleared = local.removed.cleared as i64 * 1000;
+        for e in &local.history {
+            let id = url_id(&e.url);
+            if e.url.is_empty() || !done.insert((KIND_HISTORY.into(), id.clone())) {
+                continue;
+            }
+            let old = sh.get(&(KIND_HISTORY, id.as_str()));
+            let last = e.time as i64 * 1000;
+            match old {
+                // Same visit time (seconds) and title: unchanged.
+                Some(o) if !o.deleted && i(&o.data, "last") / 1000 == e.time as i64 && (e.title.is_empty() || s(&o.data, "title") == e.title) => out.push((*o).clone()),
+                _ => {
+                    let live = old.filter(|o| !o.deleted);
+                    let mut d = obj(live.map(|o| &o.data));
+                    let newer_visit = live.is_none_or(|o| i(&o.data, "last") / 1000 < e.time as i64);
+                    let visits = d.get("visits").and_then(Value::as_i64).unwrap_or(0) + i64::from(newer_visit);
+                    d.insert("url".into(), e.url.clone().into());
+                    d.insert("title".into(), e.title.clone().into());
+                    let old_last = d.get("last").and_then(Value::as_i64).unwrap_or(0);
+                    d.insert("last".into(), json!(last.max(old_last)));
+                    d.insert("visits".into(), json!(visits.max(1)));
+                    let updated = match old {
+                        Some(o) => last.max(o.updated + 1),
+                        None => last.max(1),
+                    };
+                    out.push(Record::new(KIND_HISTORY, &id, updated, Value::Object(d)));
+                }
+            }
+        }
+        // Explicit removals and "clear all" (truncation of the local list is never a delete).
+        for r in shadow.iter().filter(|r| r.kind == KIND_HISTORY) {
+            if done.contains(&(KIND_HISTORY.to_string(), r.id.clone())) {
+                continue;
+            }
+            let gone = !r.deleted && (removed.contains(&r.id) || (cleared > 0 && r.updated <= cleared));
+            out.push(if gone { Record::tombstone(KIND_HISTORY, &r.id, now.max(r.updated + 1)) } else { r.clone() });
+            done.insert((KIND_HISTORY.into(), r.id.clone()));
+        }
+    }
+    if kinds.settings {
+        for (key, value, is_default) in &local.settings {
+            let id = key.clone();
+            done.insert((KIND_SETTING.into(), id.clone()));
+            let old = sh.get(&(KIND_SETTING, id.as_str()));
+            match old {
+                Some(o) if !o.deleted && o.data.get("value") == Some(value) => out.push((*o).clone()),
+                // A default value never overrides another device's choice.
+                None if *is_default => out.push(Record::new(KIND_SETTING, &id, 0, json!({"value": value}))),
+                _ => out.push(Record::new(KIND_SETTING, &id, next(old, now), json!({"value": value}))),
+            }
+        }
+    }
+    if kinds.tabs {
+        let prefix = format!("{me}:");
+        for (n, url, title) in &local.tabs {
+            let id = core::tab_id(me, &n.to_string());
+            done.insert((KIND_TAB.into(), id.clone()));
+            match sh.get(&(KIND_TAB, id.as_str())) {
+                Some(o) if !o.deleted && s(&o.data, "url") == url && s(&o.data, "title") == title => out.push((*o).clone()),
+                old => out.push(Record::new(KIND_TAB, &id, next(old, now), json!({"url": url, "title": title}))),
+            }
+        }
+        // Other devices' tabs as last seen (the merge replaces them per device).
+        out.extend(shadow.iter().filter(|r| r.kind == KIND_TAB && !r.id.starts_with(&prefix) && !r.deleted).cloned());
+    }
+    // The rest of the shadow: deletions of bookmarks/notes that are gone locally, carried
+    // tombstones, kinds this build does not know.
+    for r in shadow {
+        if done.contains(&(r.kind.clone(), r.id.clone())) || !kinds.on(&r.kind) || r.kind == KIND_TAB || r.kind == KIND_HISTORY {
+            continue;
+        }
+        match r.kind.as_str() {
+            KIND_BOOKMARK | KIND_NOTE if !r.deleted => out.push(Record::tombstone(&r.kind, &r.id, now.max(r.updated + 1))),
+            KIND_SETTING if !r.deleted => out.push(r.clone()), // a setting this build no longer sends
+            _ => out.push(r.clone()),
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------ sync run
+
+/// A sync request from the window.
+pub struct Job {
+    pub data: PathBuf,
+    pub api: Api,
+    pub tokens: Tokens,
+    pub local: Local,
+    pub kinds: Kinds,
+    pub device: String,
+    /// Device name shown on other devices; `None` = the computer name.
+    pub profile_suffix: Option<String>,
+}
+
+/// Result of [`run`].
+#[derive(Debug, Default)]
+pub struct Outcome {
+    /// Changes for the stores (also saved as `pending.json` until [`applied`]).
+    pub apply: Vec<Record>,
+    pub remote: Remote,
+    pub tokens: Option<Tokens>,
+    pub error: Option<String>,
+    /// The account link is gone (`invalid_grant`): sign in again.
+    pub relink: bool,
+    pub uploaded: usize,
+    pub skipped_files: usize,
+    /// The removals that went into this sync (cleared from `history_removed.json` on success).
+    pub removed: Removed,
+}
+
+/// This computer's name ("Mac mini", "DESKTOP-1234").
+pub fn computer_name() -> String {
+    #[cfg(windows)]
+    if let Ok(n) = std::env::var("COMPUTERNAME") {
+        return n;
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(o) = std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output() {
+        let n = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if !n.is_empty() {
+            return n;
+        }
+    }
+    if cfg!(windows) { "Windows PC".into() } else { "Mac".into() }
+}
+
+fn drive_error(e: &DriveError) -> (String, bool) {
+    match e {
+        DriveError::Auth { error, .. } if error == "invalid_grant" || error == "no_refresh_token" => ("Google no longer accepts this link. Sign in again.".into(), true),
+        DriveError::Network(_) => ("No connection to Google Drive. Ferrow tries again later.".into(), false),
+        DriveError::Http { status: 403, body } if body.contains("rateLimit") || body.contains("userRateLimit") => ("Google Drive is busy. Ferrow tries again later.".into(), false),
+        e => (e.to_string(), false),
+    }
+}
+
+/// Downloads every other device's file, merges, uploads this device's file and saves the new
+/// shadow. Runs on a worker thread.
+pub fn run(job: Job) -> Outcome {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dir(&job.data);
+    let now = now_ms();
+    let mut out = Outcome { removed: job.local.removed.clone(), ..Outcome::default() };
+    let shadow = read_records(&d.join("shadow.json"));
+    let local = local_records(&job.local, &shadow, &job.device, job.kinds, now);
+    let mut c = client(&job.api, job.tokens);
+    let res = (|| -> Result<(Vec<Snapshot>, usize), DriveError> {
+        let folder = c.find_or_create_folder(drive::FOLDER_NAME)?;
+        let files = c.list(&folder)?;
+        let mut snaps = Vec::new();
+        let mut skipped = 0;
+        for f in &files {
+            let Some(dev) = drive::device_of(&f.name) else { continue };
+            if dev == job.device {
+                continue;
+            }
+            let bytes = c.download(&f.id)?;
+            match core::decode(&bytes, None) {
+                Ok(mut s) => {
+                    s.records.retain(|r| job.kinds.on(&r.kind));
+                    snaps.push(s);
+                }
+                Err(e) => {
+                    eprintln!("sync: {} skipped: {e}", f.name);
+                    skipped += 1;
+                }
+            }
+        }
+        let m = core::merge(&local, &snaps, &job.device, now);
+        let name = match &job.profile_suffix {
+            Some(p) => format!("{} ({p})", computer_name()),
+            None => computer_name(),
+        };
+        let snap = Snapshot { device: job.device.clone(), name, platform: platform().into(), written: now, records: m.upload.clone(), locked_passwords: 0 };
+        let bytes = core::encode(&snap, None).map_err(|e| DriveError::BadResponse(e.to_string()))?;
+        c.put_device_file(&folder, &files, &job.device, &bytes)?;
+        out.uploaded = m.upload.len();
+        out.apply = m.apply_local;
+        // Shadow = what was uploaded + other devices' tabs after this merge + kinds switched off.
+        // Tabs of a device whose file is gone (signed out with "delete") are dropped.
+        let present: HashSet<&str> = files.iter().filter_map(|f| drive::device_of(&f.name)).collect();
+        let owner_present = |id: &str| id.split_once(':').is_some_and(|(d, _)| present.contains(d));
+        let mut foreign: HashMap<String, Record> = local
+            .iter()
+            .filter(|r| r.kind == KIND_TAB && !r.id.starts_with(&format!("{}:", job.device)) && owner_present(&r.id))
+            .map(|r| (r.id.clone(), r.clone()))
+            .collect();
+        for r in out.apply.iter().filter(|r| r.kind == KIND_TAB) {
+            if r.deleted {
+                foreign.remove(&r.id);
+            } else {
+                foreign.insert(r.id.clone(), r.clone());
+            }
+        }
+        let mut new_shadow = m.upload;
+        new_shadow.extend(shadow.iter().filter(|r| !job.kinds.on(&r.kind) && r.kind != KIND_PASSWORD).cloned());
+        let mut ftabs: Vec<Record> = foreign.into_values().collect();
+        ftabs.sort_by(|a, b| a.id.cmp(&b.id));
+        out.remote.tabs = ftabs.iter().map(|r| (r.id.clone(), s(&r.data, "url").to_string(), s(&r.data, "title").to_string())).collect();
+        out.remote.devices = snaps.iter().map(|s| Device { device: s.device.clone(), name: s.name.clone(), platform: s.platform.clone(), written: s.written }).collect();
+        new_shadow.extend(ftabs);
+        // Pending first: a crash before the window applied it must not turn into deletions.
+        if !out.apply.is_empty() {
+            write_records(&d.join("pending.json"), &out.apply).map_err(|e| DriveError::Io(e.to_string()))?;
+        }
+        write_records(&d.join("shadow.json"), &new_shadow).map_err(|e| DriveError::Io(e.to_string()))?;
+        let _ = write_json(&d.join("tabs.json"), &out.remote, false);
+        Ok((snaps, skipped))
+    })();
+    match res {
+        Ok((_, skipped)) => out.skipped_files = skipped,
+        Err(e) => {
+            let (msg, relink) = drive_error(&e);
+            out.error = Some(msg);
+            out.relink = relink;
+        }
+    }
+    let t = c.tokens().clone();
+    let _ = save_tokens(&job.data, &t);
+    out.tokens = Some(t);
+    out
+}
+
+/// Merge results not applied yet (after a crash), or empty.
+pub fn pending(data: &Path) -> Vec<Record> {
+    read_records(&dir(data).join("pending.json"))
+}
+
+/// The window applied the merge results.
+pub fn applied(data: &Path) {
+    let _ = std::fs::remove_file(dir(data).join("pending.json"));
+}
+
+// ------------------------------------------------------------------ applying to the stores
+
+/// What changed in the stores.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Changed {
+    pub bookmarks: bool,
+    pub history: bool,
+    pub notes: bool,
+    /// `desktop.<key>` settings to apply: (key without prefix, value).
+    pub settings: Vec<(String, Value)>,
+}
+
+/// Applies merge results to the stores (bookmarks, history, notes). Settings are returned for
+/// the window; tabs live in `tabs.json`.
+pub fn apply(stores: &mut crate::sidebar::Stores, recs: &[Record]) -> Changed {
+    let mut ch = Changed::default();
+    let secs = |ms: i64| (ms.max(0) / 1000) as u64;
+    // History: index once (up to 50 000 records on a first sync).
+    let mut hist: HashMap<String, Entry> = HashMap::new();
+    let mut hist_touched = false;
+    for r in recs {
+        match r.kind.as_str() {
+            KIND_BOOKMARK => {
+                let pos = stores.bookmarks.iter().position(|b| url_id(&b.url) == r.id);
+                if r.deleted {
+                    if let Some(p) = pos {
+                        stores.bookmarks.remove(p);
+                        ch.bookmarks = true;
+                    }
+                    continue;
+                }
+                let url = s(&r.data, "url");
+                if url.is_empty() || url_id(url) != r.id {
+                    continue; // not a bookmark this build understands
+                }
+                let title = s(&r.data, "title").to_string();
+                let created = secs(i(&r.data, "created"));
+                match pos {
+                    Some(p) => stores.bookmarks[p].title = title,
+                    None => stores.bookmarks.insert(0, Entry { url: url.into(), title, time: if created > 0 { created } else { secs(r.updated) } }),
+                }
+                ch.bookmarks = true;
+            }
+            KIND_HISTORY => {
+                if !hist_touched {
+                    hist_touched = true;
+                    hist = stores.history.drain(..).map(|e| (url_id(&e.url), e)).collect();
+                }
+                if r.deleted {
+                    ch.history |= hist.remove(&r.id).is_some();
+                    continue;
+                }
+                let url = s(&r.data, "url");
+                if url.is_empty() || url_id(url) != r.id {
+                    continue;
+                }
+                let last = match i(&r.data, "last") {
+                    0 => secs(r.updated),
+                    l => secs(l),
+                };
+                hist.insert(r.id.clone(), Entry { url: url.into(), title: s(&r.data, "title").into(), time: last });
+                ch.history = true;
+            }
+            KIND_NOTE => {
+                let pos = stores.notes.iter().position(|n| n.sid == r.id);
+                if r.deleted {
+                    if let Some(p) = pos {
+                        stores.notes.remove(p);
+                        ch.notes = true;
+                    }
+                    continue;
+                }
+                let text = s(&r.data, "text");
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let time = match i(&r.data, "time") {
+                    0 => secs(r.updated),
+                    t => secs(t),
+                };
+                match pos {
+                    Some(p) => {
+                        stores.notes[p].text = text.into();
+                        stores.notes[p].time = time;
+                    }
+                    None => {
+                        let id = stores.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+                        stores.notes.push(Note { id, text: text.into(), time, sid: r.id.clone() });
+                    }
+                }
+                ch.notes = true;
+            }
+            KIND_SETTING if !r.deleted => {
+                if let (Some(k), Some(v)) = (r.id.strip_prefix("desktop."), r.data.get("value")) {
+                    ch.settings.push((k.to_string(), v.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    if hist_touched {
+        let mut v: Vec<Entry> = hist.into_values().collect();
+        v.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.url.cmp(&b.url)));
+        v.truncate(crate::sidebar::HISTORY_MAX);
+        stores.history = v;
+    }
+    if ch.notes {
+        stores.notes.sort_by(|a, b| b.time.cmp(&a.time));
+    }
+    ch
+}
+
+// ------------------------------------------------------------------ sign-in and sign-out
+
+/// A started browser sign-in: open `url`, then [`finish`] on a worker thread.
+pub struct SignIn {
+    pub url: String,
+    lb: Loopback,
+    pkce: Pkce,
+    state: String,
+}
+
+pub fn begin(api: &Api) -> Result<SignIn, String> {
+    let lb = Loopback::bind().map_err(|e| e.to_string())?;
+    let pkce = Pkce::new().map_err(|e| e.to_string())?;
+    let state = drive::random_state().map_err(|e| e.to_string())?;
+    let url = drive::auth_url(&api.oauth, &lb.redirect_uri(), &pkce, &state);
+    Ok(SignIn { url, lb, pkce, state })
+}
+
+/// Waits for the redirect and exchanges the code. The caller saves the tokens (only if the
+/// sign-in was not cancelled meanwhile).
+pub fn finish(api: &Api, s: SignIn) -> Result<Tokens, String> {
+    let code = s.lb.wait(&s.state, SIGNIN_TIMEOUT).map_err(|e| match e {
+        DriveError::Auth { error, .. } if error == "access_denied" => "Sign-in was cancelled.".to_string(),
+        DriveError::Timeout => "Sign-in timed out.".to_string(),
+        e => e.to_string(),
+    })?;
+    let t = drive::exchange_code(&api.oauth, &code, &s.pkce.verifier, &s.lb.redirect_uri()).map_err(|e| e.to_string())?;
+    if t.refresh_token.is_none() {
+        return Err("Google sent no refresh token. Remove Ferrow from your Google account's third-party access and sign in again.".into());
+    }
+    Ok(t)
+}
+
+/// Forgets the local sync data of an account (not the device id or the chosen kinds).
+pub fn forget_local(data: &Path, keep_tokens: bool) {
+    let d = dir(data);
+    for f in ["shadow.json", "pending.json", "tabs.json", "history_removed.json", "tokens.json"] {
+        if !(keep_tokens && f == "tokens.json") {
+            let _ = std::fs::remove_file(d.join(f));
+        }
+    }
+}
+
+/// Sign out: optionally deletes the whole "Ferrow Sync" folder (every device's file), then
+/// forgets the local sync data and tokens. No token revoke: Google's revoke can end the grant of
+/// the whole client for the account, which would sign out the user's other desktops too.
+/// Runs on a worker thread.
+pub fn sign_out(api: Option<&Api>, data: &Path, tokens: Option<Tokens>, delete_drive: bool) -> Result<(), String> {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut err = None;
+    if let (Some(api), Some(t)) = (api, tokens) {
+        if delete_drive {
+            let mut c = client(api, t);
+            let r = c.find_folder(drive::FOLDER_NAME).and_then(|f| match f {
+                Some(id) => {
+                    // Files first: with the drive.file scope the folder delete may not reach them all.
+                    for f in c.list(&id)? {
+                        c.delete(&f.id)?;
+                    }
+                    c.delete(&id)
+                }
+                None => Ok(()),
+            });
+            if let Err(e) = r {
+                err = Some(format!("Could not delete the sync data from Google Drive: {}", drive_error(&e).0));
+            }
+        }
+    }
+    if let Some(e) = err {
+        return Err(e);
+    }
+    forget_local(data, false);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

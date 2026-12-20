@@ -11,6 +11,7 @@ export CXXSTDLIB_x86_64_pc_windows_gnu="static=stdc++"
 LIBDIR=$(dirname "$(x86_64-w64-mingw32-g++ -print-file-name=libstdc++.a)")
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=$LIBDIR --remap-path-prefix=$HOME=~ -C link-arg=-s"
 cd "$ROOT"
+source scripts/sync_client.sh
 cargo build --release -p ferrow-desktop --target $T 2>&1 | grep -E "^error|^warning: unused" -A8 || true
 mkdir -p dist/windows
 cp target/$T/release/ferrow.exe dist/windows/ferrow.exe

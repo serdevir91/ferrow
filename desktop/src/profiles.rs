@@ -464,7 +464,7 @@ pub fn merge_notes(dst: &mut Vec<Note>, src: Vec<Note>) -> usize {
         if dst.iter().any(|d| d.text == note.text) {
             continue;
         }
-        dst.push(Note { id: next, ..note });
+        dst.push(Note { id: next, sid: String::new(), ..note }); // own sync id: a copy is a new note
         next += 1;
         n += 1;
     }
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(h.iter().map(|x| x.url.as_str()).collect::<Vec<_>>(), ["https://a/", "https://c/", "https://b/"]);
         assert_eq!(merge_entries(&mut h, vec![e("https://d/", 1)], true, 3), 1);
         assert_eq!(h.len(), 3);
-        let n = |id, t: &str| Note { id, text: t.into(), time: id as u64 };
+        let n = |id, t: &str| Note { id, text: t.into(), time: id as u64, sid: String::new() };
         let mut notes = vec![n(1, "x"), n(2, "y")];
         assert_eq!(merge_notes(&mut notes, vec![n(1, "x"), n(1, "z")]), 1);
         assert_eq!(notes.iter().find(|x| x.text == "z").unwrap().id, 3);

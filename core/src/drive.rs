@@ -549,6 +549,21 @@ impl DriveClient {
         DriveFile::from_json(&json_body(r)?).ok_or_else(|| DriveError::BadResponse("no file id".into()))
     }
 
+    /// Deletes a file or folder for good (not to the trash). 404 counts as done.
+    pub fn delete(&mut self, file_id: &str) -> Result<(), DriveError> {
+        let url = format!("{}/files/{}", self.api, enc(file_id));
+        match self.call(&|a, bearer| a.delete(&url).header("Authorization", bearer).call()) {
+            Ok(_) | Err(DriveError::Http { status: 404, .. }) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Finds the folder `name` without creating it (oldest match, not trashed).
+    pub fn find_folder(&mut self, name: &str) -> Result<Option<String>, DriveError> {
+        let q = format!("mimeType='{FOLDER_MIME}' and name='{}' and trashed=false", quote(name));
+        Ok(self.files_query(&q, Some("createdTime"))?.into_iter().next().map(|f| f.id))
+    }
+
     /// Writes this device's sync file: updates `ferrow-<device>.sync` when it exists in `files`
     /// (from [`DriveClient::list`]), otherwise creates it.
     pub fn put_device_file(&mut self, folder_id: &str, files: &[DriveFile], device: &str, bytes: &[u8]) -> Result<DriveFile, DriveError> {

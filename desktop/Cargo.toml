@@ -10,7 +10,7 @@ name = "ferrow"
 path = "src/main.rs"
 
 [dependencies]
-ferrow-core = { path = "../core" }
+ferrow-core = { path = "../core", features = ["sync-drive"] }
 tao = "0.38"
 wry = "0.58"
 serde = { version = "1", features = ["derive"] }
