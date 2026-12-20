@@ -1,7 +1,7 @@
 name: windows-smoke
 # Installs a release's Windows setup on a clean Windows runner, opens a page with ads
 # and checks that the page loads, the ad blocker blocked requests, a test extension installs and
-# runs, an incognito (InPrivate) tab opens, and the own window frame (tabs on top) works:
+# runs, a Chrome Web Store extension installs through "Add to Ferrow", an incognito (InPrivate) tab opens, and the own window frame (tabs on top) works:
 # buttons, drag, double-click, top-edge resize, close saves the session.
 on:
   workflow_dispatch:
@@ -27,7 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            clients
       - name: Download installer
         env:
           GH_TOKEN: ${{ github.token }}
@@ -70,6 +72,21 @@ jobs:
           $code = $LASTEXITCODE
           Get-Process ferrow -ErrorAction SilentlyContinue | Stop-Process -Force
           if ($code -ne 0) { throw "agent tools test failed ($code)" }
+      - name: Chrome Web Store install (Add to Ferrow, Dark Reader, content script)
+        shell: pwsh
+        run: |
+          $env:FERROW_DATA = "$env:RUNNER_TEMP\ferrow-ext"
+          python scripts/ext_store_test.py "$env:LOCALAPPDATA\Programs\Ferrow\ferrow.exe" --shots ext-shots
+          $code = $LASTEXITCODE
+          Get-Process ferrow -ErrorAction SilentlyContinue | Stop-Process -Force
+          if ($code -ne 0) { throw "Web Store install test failed (exit $($code); 11 no Add to Ferrow button, 12 not installed, 13 content script did not run, 14 no start)" }
+      - name: Web Store screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ext-shots
+          path: ext-shots
+          if-no-files-found: ignore
       - name: Agent screenshot
         if: always()
         uses: actions/upload-artifact@v4

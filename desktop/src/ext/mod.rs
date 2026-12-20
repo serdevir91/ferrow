@@ -108,6 +108,7 @@ pub struct Exts {
     pub missing: HashMap<String, Vec<String>>,
     /// Badge text and title set by extensions (shown in the toolbar menu).
     pub badge: HashMap<String, String>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub title: HashMap<String, String>,
     pub popup_override: HashMap<String, String>,
     /// Background errors (macOS), by id.
@@ -180,6 +181,7 @@ impl Exts {
         self.file.exts.get(id).cloned().unwrap_or(ExtInfo { enabled: true, ..Default::default() })
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn enabled(&self, id: &str) -> bool {
         self.file.exts.get(id).is_none_or(|e| e.enabled)
     }
@@ -345,6 +347,7 @@ impl App {
     }
 
     /// An unpacked extension is on disk (install or update): start using it.
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn ext_installed(&mut self, folder: &str) {
         #[cfg(target_os = "macos")]
         self.ext_mac_reload(folder);
@@ -405,6 +408,7 @@ impl App {
         self.popup(&menu);
     }
 
+    #[cfg_attr(windows, allow(unused_variables))]
     fn ext_is_on(&self, folder: &str, _wid: &str) -> bool {
         #[cfg(windows)]
         return self.ext_list.as_ref().and_then(|l| l.iter().find(|(i, _, _)| i == _wid)).is_some_and(|l| l.2);
@@ -725,6 +729,7 @@ impl App {
     }
 
     /// Path of an extension folder.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn ext_dir(&self, id: &str) -> PathBuf {
         self.ext_root().join(id)
     }
