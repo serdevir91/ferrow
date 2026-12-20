@@ -292,6 +292,12 @@ impl App {
                 return self.reveal();
             }
             self.load_warm(&url, edge, bounds);
+            if self.views.slot.reserved {
+                // Swap: the "out" state (plain background) fills the space until the page is ready.
+                if let Some(v) = &self.views.panel {
+                    let _ = v.set_visible(true);
+                }
+            }
         } else {
             match self.build_web_panel(&url, edge, bounds, generation) {
                 Ok(v) => self.views.web_panel = Some(v),
@@ -340,6 +346,9 @@ impl App {
         let l = self.layout();
         self.place_all(&l);
         if web {
+            if let Some(v) = &self.views.panel {
+                let _ = v.set_visible(false); // same rect: never both
+            }
             if let Some(v) = &self.views.web_panel {
                 let _ = v.set_visible(true);
             }
