@@ -12,6 +12,7 @@ mod look;
 mod profiles;
 mod shell;
 mod sidebar;
+mod dl_panel;
 mod downloads;
 mod ext;
 #[cfg(target_os = "macos")]
@@ -57,7 +58,7 @@ const DOWNLOADS_HTML: &str = include_str!("downloads.html");
 
 /// Forwards browser shortcuts from web pages to the shell (pages may only send these keys).
 const KEYS_JS: &str = r#"document.addEventListener('keydown',e=>{const c=e.ctrlKey||e.metaKey;let k=null;
-if(c&&e.shiftKey&&(e.key==='N'||e.key==='n'))k='n';else if(c&&e.key==='t')k='t';else if(c&&e.key==='w')k='w';else if(c&&e.key==='l')k='l';
+if(c&&e.shiftKey&&(e.key==='N'||e.key==='n'))k='n';else if(c&&e.key==='t')k='t';else if(c&&!e.shiftKey&&e.key==='j')k='j';else if(c&&e.key==='w')k='w';else if(c&&e.key==='l')k='l';
 else if(c&&e.key==='Tab')k=e.shiftKey?'stab':'tab';else if(e.altKey&&e.key==='ArrowLeft')k='back';
 else if(e.altKey&&e.key==='ArrowRight')k='fwd';
 if(k&&window.ipc){e.preventDefault();window.ipc.postMessage(JSON.stringify({t:'key',k}))}},true);"#;
@@ -75,6 +76,8 @@ enum Ev {
     Open(String, u32),
     /// A tab started a download: (tab id, url, file name the webview suggested).
     Download(u32, String, String),
+    /// Downloads changed (`downloads::poll`): new page state JSON, toolbar badge changed.
+    Downloads(Option<String>, bool),
     /// An extension package was downloaded and unpacked (or failed).
     ExtUnpacked(Result<ferrow_core::crx::Unpacked, String>),
     /// WebView2 finished installing an extension.
@@ -249,9 +252,9 @@ fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]
         };
     }
     if uri.contains("downloads") {
-        // The page polls its state; actions go over IPC.
+        // The page reads its state once, then gets pushes (`dl_panel.rs`); actions go over IPC.
         let (ctype, body) = if uri.contains("state.json") {
-            ("application/json", Cow::Owned(downloads::state().to_string().into_bytes()))
+            ("application/json", Cow::Owned(downloads::view_state().to_string().into_bytes()))
         } else {
             ("text/html; charset=utf-8", Cow::Owned(look::inject(DOWNLOADS_HTML).into_bytes()))
         };
@@ -584,6 +587,7 @@ impl App {
             "r" => self.eval_active("location.reload()"),
             "back" => self.eval_active("history.back()"),
             "fwd" => self.eval_active("history.forward()"),
+            "j" => self.toggle_downloads(),
             _ => {}
         }
     }
@@ -657,7 +661,7 @@ impl App {
             "stats" => self.open_page(STATS),
             "extensions" => self.open_page(EXTENSIONS),
             "extMenu" => self.ext_menu(&m.data),
-            "downloads" => self.open_page(DOWNLOADS),
+            "downloads" => self.toggle_downloads(),
             "storeInstall" => {
                 if let Some(id) = self.tabs.get(self.active).map(|t| t.id) {
                     self.ext_store_add(id);
@@ -727,7 +731,7 @@ impl App {
             "openDownloads" => self.open_page(DOWNLOADS),
             "profile" => self.on_profile_msg(&m),
             "sync" => self.on_sync_msg(&m),
-            "dl" => downloads::ipc(&m.k, &m.data),
+            "dl" => self.on_dl_msg(&m),
             "adblock" => self.toggle_adblock(),
             "makeDefault" => {
                 system::make_default();
@@ -1054,6 +1058,18 @@ fn main() {
         }
     });
 
+    // Downloads: push changes to the panel/full view (about 4/s while something runs).
+    let p = proxy.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(downloads::interval());
+            let c = downloads::poll();
+            if (c.state.is_some() || c.badge) && p.send_event(Ev::Downloads(c.state, c.badge)).is_err() {
+                break;
+            }
+        }
+    });
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -1148,6 +1164,14 @@ fn main() {
                     if let Some(i) = app.index_of(id) {
                         let t = &app.tabs[i];
                         downloads::download(t.view.as_ref(), &url, &downloads::referer(id), &hint, t.private);
+                        app.render();
+                    }
+                }
+                Ev::Downloads(state, badge) => {
+                    if let Some(s) = state {
+                        app.push_downloads(&s);
+                    }
+                    if badge {
                         app.render();
                     }
                 }

@@ -7,12 +7,19 @@
 //! the engine never writes those cookies to disk. `blob:` and `data:` downloads stay with the
 //! webview (the engine cannot fetch them); they are saved into the same download folder.
 //!
-//! State files: `<data>/downloads/<id>.json`; settings: `<data>/downloads.json`. The page
-//! `ferrow://downloads` polls `ferrow://downloads/state.json` and sends actions over IPC.
+//! State files: `<data>/downloads/<id>.json`; settings: `<data>/downloads.json`.
+//!
+//! One page shows the list: `ferrow://downloads/` (full view, with settings) and
+//! `ferrow://downloads/?panel` (side panel, `dl_panel.rs`). It reads `state.json` once at load;
+//! after that [`poll`] (a thread in `main.rs`, every 250 ms while something runs, else 1 s)
+//! pushes [`view_state`] only when it changed, so an idle list costs nothing in the page.
+//! Speeds are averaged over the last [`SPEED_WINDOW`]. Cancelled downloads (the engine forgets
+//! them) stay in a list in memory for this session only, so incognito ones never reach the disk.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferrow_core::download::{Config, Manager, Request, Status, unique_path};
 use serde_json::{Value, json};
@@ -23,6 +30,44 @@ static UA: Mutex<String> = Mutex::new(String::new());
 static NOTE: Mutex<String> = Mutex::new(String::new());
 /// Last page each tab finished loading (the Referer of its downloads).
 static PAGES: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
+/// Speed samples per running download.
+static SPEEDS: Mutex<Option<HashMap<u64, Speedo>>> = Mutex::new(None);
+/// Cancelled downloads of this session (item JSON, id "c<engine id>", status "cancelled").
+static CANCELLED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+/// Last state pushed to the pages and the active count the toolbar shows.
+static PUSHED: Mutex<(String, usize)> = Mutex::new((String::new(), 0));
+/// Poll fast until then (after an action or a new download, so the change shows at once).
+static FAST_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Speed and time left are averaged over this window (no jumpy numbers).
+pub const SPEED_WINDOW: Duration = Duration::from_millis(2500);
+/// Push interval while something runs (about 4 updates a second).
+pub const FAST: Duration = Duration::from_millis(250);
+const IDLE: Duration = Duration::from_millis(1000);
+
+/// Byte counts of one download over the last [`SPEED_WINDOW`].
+#[derive(Default)]
+struct Speedo {
+    samples: VecDeque<(Instant, u64)>,
+    /// Last averaged speed, bytes per second.
+    last: Option<u64>,
+}
+
+impl Speedo {
+    /// Adds a sample; returns bytes per second over the window (None until 0.5 s of samples).
+    fn add(&mut self, at: Instant, done: u64) -> Option<u64> {
+        if self.samples.back().is_some_and(|&(_, d)| done < d) {
+            self.samples.clear(); // restarted from zero (server without Range)
+        }
+        self.samples.push_back((at, done));
+        while self.samples.len() > 2 && self.samples.get(1).is_some_and(|&(t, _)| at.duration_since(t) >= SPEED_WINDOW) {
+            self.samples.pop_front();
+        }
+        let (t0, d0) = *self.samples.front()?;
+        let dt = at.duration_since(t0).as_secs_f64();
+        (dt >= 0.5).then(|| ((done - d0) as f64 / dt).round() as u64)
+    }
+}
 
 /// The system Downloads folder.
 pub fn default_dir() -> PathBuf {
@@ -113,6 +158,7 @@ pub fn download(view: Option<&wry::WebView>, url: &str, referer: &str, hint: &st
         if let Err(e) = m.add(r) {
             note(e);
         }
+        kick();
     };
     match view {
         Some(v) => cookies(v, url, add),
@@ -195,19 +241,101 @@ pub fn badge() -> Value {
     json!({"active": active.len(), "progress": progress})
 }
 
-/// Everything the downloads page shows.
+/// Engine items with the averaged speed and time left.
+fn items(m: &Manager) -> Vec<Value> {
+    let list = m.list();
+    let speeds = SPEEDS.lock().ok().and_then(|g| g.as_ref().map(|h| h.iter().filter_map(|(id, s)| Some((*id, s.last?))).collect::<HashMap<_, _>>())).unwrap_or_default();
+    list.iter()
+        .map(|i| {
+            let mut v = i.to_json();
+            if let (Status::Running, Some(&sp)) = (i.status, speeds.get(&i.id)) {
+                v["speed"] = sp.into();
+                v["eta"] = if sp > 0 && i.total > 0 { ((i.total as u64).saturating_sub(i.done) / sp) as i64 } else { -1 }.into();
+            }
+            v["parts"] = i.connections.into();
+            v
+        })
+        .collect()
+}
+
+/// Everything the downloads page shows (agents read the engine items only).
 pub fn state() -> Value {
     let Some(m) = mgr() else { return json!({"items": [], "ready": false}) };
     let cfg = m.config();
     let note = NOTE.lock().map(|n| n.clone()).unwrap_or_default();
     json!({
         "ready": true,
-        "items": m.list().iter().map(|i| i.to_json()).collect::<Vec<_>>(),
+        "items": items(m),
         "connections": cfg.connections,
         "dir": cfg.dir.to_string_lossy(),
         "defaultDir": default_dir().to_string_lossy(),
         "note": note,
     })
+}
+
+/// [`state`] plus the cancelled downloads of this session, newest first: what the pages show.
+pub fn view_state() -> Value {
+    let mut s = state();
+    let ghosts = CANCELLED.lock().map(|c| c.clone()).unwrap_or_default();
+    if let (Some(items), false) = (s["items"].as_array_mut(), ghosts.is_empty()) {
+        // A cancelled download may still be listed while its worker stops: show the ghost only.
+        items.retain(|v| !ghosts.iter().any(|g| g["id"].as_str().and_then(|g| g.strip_prefix('c')) == v["id"].as_str()));
+        items.extend(ghosts);
+        items.sort_by_key(|v| std::cmp::Reverse(v["created"].as_u64().unwrap_or(0)));
+    }
+    s
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Poll fast for the next 2 s (an action or a new download is on its way).
+pub fn kick() {
+    if let Ok(mut f) = FAST_UNTIL.lock() {
+        *f = Some(Instant::now() + Duration::from_secs(2));
+    }
+}
+
+/// How long the push thread sleeps before the next [`poll`].
+pub fn interval() -> Duration {
+    let fast = FAST_UNTIL.lock().ok().and_then(|f| *f).is_some_and(|t| Instant::now() < t);
+    let active = mgr().is_some_and(|m| m.active_count() > 0);
+    if fast || active { FAST } else { IDLE }
+}
+
+/// What changed since the last push.
+pub struct Changed {
+    /// New page state (JSON), `None` = same as last time.
+    pub state: Option<String>,
+    /// The number of active downloads changed (toolbar badge and ring).
+    pub badge: bool,
+}
+
+/// Samples speeds and returns the page state when it differs from the last push. Runs on the
+/// push thread (engine and statics are thread-safe).
+pub fn poll() -> Changed {
+    let Some(m) = mgr() else { return Changed { state: None, badge: false } };
+    let now = Instant::now();
+    let list = m.list();
+    if let Ok(mut g) = SPEEDS.lock() {
+        let h = g.get_or_insert_with(HashMap::new);
+        h.retain(|id, _| list.iter().any(|i| i.id == *id && i.status == Status::Running));
+        for i in list.iter().filter(|i| i.status == Status::Running) {
+            let sp = h.entry(i.id).or_default();
+            sp.last = sp.add(now, i.done).or(sp.last);
+        }
+    }
+    let active = list.iter().filter(|i| matches!(i.status, Status::Queued | Status::Running)).count();
+    let text = view_state().to_string();
+    let Ok(mut p) = PUSHED.lock() else { return Changed { state: None, badge: false } };
+    let badge = p.1 != active;
+    p.1 = active;
+    if p.0 == text {
+        return Changed { state: None, badge };
+    }
+    p.0 = text.clone();
+    Changed { state: Some(text), badge }
 }
 
 fn note(s: impl Into<String>) {
@@ -219,15 +347,59 @@ fn note(s: impl Into<String>) {
 /// An action from the downloads page: `k` = action, `data` = download id or setting value.
 pub fn ipc(k: &str, data: &str) {
     let Some(m) = mgr() else { return };
+    kick();
+    // Cancelled downloads of this session: "c<id>".
+    let ghost = data.len() > 1 && data.starts_with('c') && data[1..].bytes().all(|b| b.is_ascii_digit());
+    if ghost && matches!(k, "remove" | "cancel" | "retry" | "resume") {
+        let mut c = CANCELLED.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(pos) = c.iter().position(|v| v["id"] == data) else { return };
+        match k {
+            "remove" | "cancel" => {
+                c.remove(pos);
+            }
+            "retry" | "resume" => {
+                // A new request: the cookies of the first one are gone (never stored).
+                let v = c.remove(pos);
+                drop(c);
+                let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                download(None, &s("url"), &s("referer"), &s("name"), v["incognito"].as_bool().unwrap_or(false));
+            }
+            _ => {}
+        }
+        return;
+    }
     let id = data.parse::<u64>().unwrap_or(0);
     match k {
         "pause" => m.pause(id),
         "resume" | "retry" => m.resume(id),
-        "cancel" => m.cancel(id),
+        "cancel" => {
+            if let Some(it) = m.item(id).filter(|i| i.status != Status::Done) {
+                let mut v = it.to_json();
+                v["id"] = format!("c{id}").into();
+                v["status"] = "cancelled".into();
+                v["speed"] = 0.into();
+                v["eta"] = (-1).into();
+                v["finished"] = now_ms().into();
+                v["exists"] = false.into();
+                if let Ok(mut c) = CANCELLED.lock() {
+                    c.retain(|x| x["id"] != v["id"]);
+                    c.push(v);
+                    if c.len() > 200 {
+                        c.remove(0);
+                    }
+                }
+            }
+            m.cancel(id)
+        }
         "remove" => m.remove(id, false),
         "delete" => m.remove(id, true),
         "hash" => m.hash(id),
-        "clear" => m.clear_finished(),
+        "clear" => {
+            m.clear_finished();
+            if let Ok(mut c) = CANCELLED.lock() {
+                c.clear();
+            }
+        }
         "open" | "reveal" => {
             if let Some(it) = m.item(id).filter(|i| i.status == Status::Done && i.exists) {
                 open_path(&it.path, k == "reveal");
@@ -292,5 +464,32 @@ fn open_path(p: &Path, reveal: bool) {
     {
         let target = if reveal { p.parent().unwrap_or(p) } else { p };
         let _ = Command::new("xdg-open").arg(target).spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_is_averaged_over_the_window() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut s = Speedo::default();
+        assert_eq!(s.add(ms(0), 0), None);
+        assert_eq!(s.add(ms(250), 250_000), None); // less than 0.5 s of samples
+        assert_eq!(s.add(ms(500), 500_000), Some(1_000_000));
+        // A burst moves the average only a little.
+        let mut v = 500_000;
+        for n in 3..=10 {
+            v += 250_000;
+            s.add(ms(n * 250), v);
+        }
+        assert_eq!(s.add(ms(2750), v + 1_000_000), Some((v + 1_000_000 - 250_000) * 1000 / 2500));
+        // Old samples drop out: the window stays about 2.5 s long.
+        assert!(s.samples.len() <= 12);
+        assert!(ms(2750).duration_since(s.samples[0].0) <= SPEED_WINDOW);
+        // Restart from zero (no Range): starts over.
+        assert_eq!(s.add(ms(3000), 10), None);
     }
 }

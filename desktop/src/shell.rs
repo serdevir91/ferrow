@@ -30,7 +30,9 @@ pub struct Views {
     pub tabs: Option<WebView>,
     pub strip: Option<WebView>,
     pub panel: Option<WebView>,
-    panel_url: String,
+    pub panel_url: String,
+    /// Downloads panel docked without the sidebar strip (sidebar off; not saved).
+    pub dl_dock: bool,
     panel_edge: Option<Edge>,
     /// Search text of the bookmarks/history panel.
     query: String,
@@ -163,7 +165,8 @@ impl App {
             scale: self.window.scale_factor(),
             tabs: l.tabs,
             sidebar: l.sidebar,
-            panel: (l.sidebar.is_some() && self.panel_url().is_some()).then_some(l.panel_width),
+            panel: (self.panel_edge().is_some() && self.panel_url().is_some()).then_some(l.panel_width),
+            dock: self.panel_edge().filter(|_| l.sidebar.is_none()),
             tab_width: l.tab_width,
         })
     }
@@ -171,11 +174,14 @@ impl App {
     /// URL of the open panel, `None` when no panel is open.
     fn panel_url(&self) -> Option<String> {
         let k = self.look.panel.as_str();
+        if k.is_empty() && self.panel_edge().is_some() && self.look.sidebar.is_none() {
+            return Some(crate::dl_panel::PANEL_URL.into());
+        }
         if INTERNAL_PANELS.contains(&k) {
             return Some(format!("ferrow://panel/{k}"));
         }
         if k == "downloads" {
-            return Some("ferrow://downloads/".into());
+            return Some(crate::dl_panel::PANEL_URL.into());
         }
         let id: u32 = k.strip_prefix("web:")?.parse().ok()?;
         self.look.web_panels.iter().find(|p| p.id == id).map(|p| p.url.clone())
@@ -237,7 +243,7 @@ impl App {
                 None => *view = None,
             }
         }
-        match (l.panel, self.panel_url(), self.look.sidebar) {
+        match (l.panel, self.panel_url(), self.panel_edge()) {
             (Some(r), Some(url), Some(edge)) => {
                 if self.views.panel_edge != Some(edge) {
                     self.views.panel = None; // the grip side is baked into the init script
@@ -429,6 +435,9 @@ impl App {
                     return;
                 }
                 crate::agent::ENABLED.store(self.look.ai_agents, std::sync::atomic::Ordering::Relaxed);
+                if self.look.sidebar.is_some() && std::mem::take(&mut self.views.dl_dock) {
+                    self.look.panel = "downloads".into(); // the docked panel moves next to the strip
+                }
                 if self.look.sidebar.is_none() {
                     self.look.panel.clear();
                 }
