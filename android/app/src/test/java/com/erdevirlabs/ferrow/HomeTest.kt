@@ -46,6 +46,14 @@ class HomeTest {
         }
     }
 
+    @Test fun gradientsAreTheDesktopOnes() {
+        val html = File(System.getProperty("ferrow.root"), "desktop/src/home.html").readText().substringAfter("const G = {").substringBefore("};")
+        fun row(s: String) = Regex("#[0-9a-f]{6}").findAll(s).joinToString(" ") { it.value }
+        val rows = Regex("(\\w+): \\[\\[([^]]+)], \\[([^]]+)]]").findAll(html).associate { it.groupValues[1] to listOf(row(it.groupValues[2]), row(it.groupValues[3])) }
+        assertEquals(rows, HomeArt.TABLE.mapValues { it.value.toList() })
+        assertEquals(HomeModel.GRADIENTS, rows.keys.toList() + "accent")
+    }
+
     @Test fun typedAddresses() {
         assertEquals("https://example.com/a", HomeModel.typedUrl(" example.com/a "))
         assertEquals("http://localhost:3000/", HomeModel.typedUrl("http://localhost:3000/"))

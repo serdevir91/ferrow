@@ -81,7 +81,7 @@ import kotlin.math.abs
  *   recycle   recycle the renderer after this many page loads (default 8, 0 = never)
  * Results go to logcat tag "Ferrow".
  */
-open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
+open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.Host {
     override val tabs = ArrayList<Tab>()
     override var active = -1
     override val homeUrl = HOME
@@ -104,6 +104,11 @@ open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
 
     // Browser chrome; rebuilt when the layout settings change. [container] holds the WebViews and survives rebuilds.
     private lateinit var container: FrameLayout
+    /** [container] with the native new tab page ([home]) over it. */
+    private lateinit var pageArea: FrameLayout
+    private var home: HomeView? = null
+    /** The tab [home] was last shown for. */
+    private var homeTab: Tab? = null
     private lateinit var address: EditText
     private lateinit var secIcon: ImageView
     private lateinit var shield: TextView
@@ -243,6 +248,8 @@ open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
     private fun buildChrome() {
         layoutKey = Prefs.layoutKey(p)
         (container.parent as? ViewGroup)?.removeView(container)
+        home?.flush(); home = null
+        pageArea = FrameLayout(this).apply { addView(container, FrameLayout.LayoutParams(-1, -1)) }
         tabCounters.clear(); reloadButtons.clear(); starButtons.clear()
         suggest?.dismiss()
 
@@ -276,13 +283,13 @@ open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
             bottomGroup.addView(toolbarRow, dock()); bottomGroup.addView(findBar)
             bottomBar?.let { bottomGroup.addView(it) }
         }
-        container.foreground = Glass.edges(ui, if (topGroup.childCount > 0) Glass.barEdge(pal) else pal.bar,
+        pageArea.foreground = Glass.edges(ui, if (topGroup.childCount > 0) Glass.barEdge(pal) else pal.bar,
             if (bottomGroup.childCount > 0) Glass.barEdge(pal) else pal.bar)
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pal.bar)
             if (topGroup.childCount > 0) addView(topGroup)
-            addView(container, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(pageArea, LinearLayout.LayoutParams(-1, 0, 1f))
             if (bottomGroup.childCount > 0) addView(bottomGroup)
         }
         switcher.backdrop = column
@@ -787,6 +794,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
     } catch (e: Exception) { null }
 
     private fun showAddress(tab: Tab) {
+        syncHome()
         if (!address.hasFocus()) address.setText(displayText(tab.url))
         secIcon.setImageResource(when {
             address.hasFocus() -> R.drawable.ic_search
@@ -1392,6 +1400,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
             switcher.isShown -> switcher.hide()
             findBar.visibility == View.VISIBLE -> closeFind()
             address.hasFocus() -> hideKeyboard()
+            home?.let { it.isShown && it.editing } == true -> home?.edit(false)
             v != null && v.canGoBack() -> v.goBack()
             tab != null && !tab.locked && tab.opener != 0L && tabs.any { it.id == tab.opener } -> {
                 val opener = tabs.first { it.id == tab.opener }
@@ -1577,6 +1586,48 @@ open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
         (container.childCount - 1 downTo 0).map { container.getChildAt(it) }.filter { it !== cur }.forEach { it.alpha = 1f; container.removeView(it) }
     }
 
+    /** The native new tab page ([HomeView]) lies over the page area while the tab is at [HOME]; never in incognito. */
+    private fun syncHome() {
+        if (incognito) return
+        val t = tabs.getOrNull(active)
+        val h = home
+        if (t != null && t.url.startsWith(HOME)) {
+            main.removeCallbacks(homeLate)
+            homeTab = t
+            container.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            if (h == null) home = HomeView(ui, this).also { pageArea.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+            else if (h.visibility != View.VISIBLE) {
+                h.visibility = View.VISIBLE
+                h.alpha = if (Motion.on) 0f else 1f
+                h.animate().alpha(1f).setDuration(160).setInterpolator(Motion.standard).start()
+            }
+        } else if (h != null && h.visibility == View.VISIBLE) {
+            // Leaving for a page in the same tab: stay until that page has something to show.
+            if (t != null && t === homeTab && t.loading) { main.removeCallbacks(homeLate); main.postDelayed(homeLate, 4000) } else hideHome()
+        }
+    }
+
+    private val homeLate = Runnable { hideHome() }
+
+    private fun hideHome() {
+        main.removeCallbacks(homeLate)
+        val h = home ?: return
+        if (h.visibility != View.VISIBLE) return
+        if (h.editing) h.edit(false)
+        h.animate().cancel()
+        h.visibility = View.GONE
+        container.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+    }
+
+    // HomeHost
+    override val closedTabs: List<ClosedTab> get() = closed
+    override fun homeSearch() = editAddress()
+    override fun homeReopen(t: ClosedTab) { closed.indexOf(t).takeIf { it >= 0 }?.let { reopenClosed(it) } }
+    override fun homePickPicture() {
+        val i = if (Build.VERSION.SDK_INT >= 33) Intent(android.provider.MediaStore.ACTION_PICK_IMAGES) else Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+        @Suppress("DEPRECATION") try { startActivityForResult(i, REQ_HOME_PICTURE) } catch (e: android.content.ActivityNotFoundException) { snackText("No app to pick a picture with") }
+    }
+
     private fun showSwitcher() {
         pwUi.hide()
         hideKeyboard()
@@ -1597,7 +1648,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
 
     /** Small screenshot of the tab's page for the tab manager; written to disk, kept in memory only if [keep]. */
     private fun captureThumb(t: Tab, keep: Boolean = false) {
-        val v = t.view ?: return
+        val v: View = home?.takeIf { it.isShown && homeTab === t && t.url.startsWith(HOME) } ?: t.view ?: return
         if (v.width == 0 || v.height == 0 || v.parent == null) return
         try {
             val s = 0.5f // big cards in the tab manager
@@ -1953,6 +2004,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
             override fun onPageCommitVisible(view: WebView, url: String) {
                 injectCosmetics(view, url); injectExtensions(view, url)
                 if (url.startsWith("http")) view.evaluateJavascript(TAP_JS, null)
+                if (tabs.getOrNull(active) === tab && !url.startsWith(HOME)) hideHome()
             }
 
             override fun onPageFinished(view: WebView, url: String) {
@@ -2343,6 +2395,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
                 fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
                 fileCallback = null
             }
+            REQ_HOME_PICTURE -> data?.data?.takeIf { resultCode == RESULT_OK }?.let { uri -> main.post { home?.pictureChosen(uri) } }
             REQ_LIBRARY, REQ_SETTINGS -> {
                 val url = data?.getStringExtra("url") ?: return
                 if (resultCode != RESULT_OK) return
@@ -2462,6 +2515,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
         private const val REQ_FILE = 7
         private const val REQ_LIBRARY = 8
         private const val REQ_SETTINGS = 9
+        private const val REQ_HOME_PICTURE = 10
         private const val BACKGROUND_RECYCLE_MS = 5 * 60 * 1000L
         val VIDEO_EXT = Regex("\\.(mp4|m4v|webm|mov|m3u8)$")
         private val HLS_TYPES = setOf("application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl")
