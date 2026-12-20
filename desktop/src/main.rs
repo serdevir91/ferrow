@@ -411,7 +411,7 @@ impl App {
                 let _ = v.set_memory_usage_level(wry::MemoryUsageLevel::Normal);
             }
             if !is_internal(&self.tabs[idx].url) {
-                let _ = v.focus();
+                agent::by_owner(|| drop(v.focus()));
             }
         }
         self.enforce_live_limit();
@@ -619,7 +619,7 @@ impl App {
         match &self.tabs[a].view {
             Some(v) => {
                 let _ = v.load_url(&load_target(url));
-                let _ = v.focus();
+                agent::by_owner(|| drop(v.focus()));
             }
             None => self.switch_to(a),
         }

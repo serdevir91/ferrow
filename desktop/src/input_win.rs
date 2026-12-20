@@ -46,6 +46,11 @@ pub fn release(v: &WebView) {
 
 pub fn release_all<'a>(_: impl Iterator<Item = &'a WebView>) {}
 
+/// Runs `f` as something the owner did (macOS: it may move the keyboard focus).
+pub fn by_owner<T>(f: impl FnOnce() -> T) -> T {
+    f()
+}
+
 pub fn mouse(v: &WebView, kind: Mouse, x: f64, y: f64, clicks: u32) -> Result<(), String> {
     let (t, button, buttons) = match kind {
         Mouse::Move => ("mouseMoved", "none", 0),

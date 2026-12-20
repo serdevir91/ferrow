@@ -4,12 +4,15 @@
 //! Nothing goes through the window server: the owner's mouse pointer does not move, no window is
 //! activated or raised, the window's keyboard focus (first responder) stays where the owner left it
 //! and no Accessibility permission is needed. A tab in the background works because its webview is
-//! un-hidden but parked left of the window (`App::agent_lease`), and because four answers given to
+//! un-hidden but parked left of the window (`App::lease`), and because these answers given to
 //! WebKit (not to AppKit or the owner) differ while an agent works ([`wake`] until [`release`]):
 //! - `isKeyWindow` of the window is yes, otherwise WebKit drops mouse moves in inactive windows.
 //! - Occlusion detection of the webview is off, so a covered window keeps rendering.
 //! - While one mouse move is delivered, the window's hit test finds the webview and its
 //!   `visibleRect` is the whole view; WebKit ignores moves outside of them (hover).
+//! - The webview does not become first responder by itself: a page that focuses a field would
+//!   otherwise take the keyboard from the address bar or from the tab the owner types in. A real
+//!   click or a tab switch by the owner still does it ([`by_owner`]).
 //! - Key events the page does not use are handed back by WebKit to `NSApp sendEvent:`, which would
 //!   beep or reach another view: events made here are dropped there.
 
@@ -41,6 +44,37 @@ thread_local! {
     static SEND_EVENT: Cell<Option<Imp>> = const { Cell::new(None) };
     /// Keeps macOS from slowing Ferrow down in the background (App Nap) while an agent works.
     static AWAKE: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>> = const { RefCell::new(None) };
+}
+
+thread_local! {
+    /// Webviews agents use now.
+    static USED: RefCell<Vec<*const AnyObject>> = const { RefCell::new(Vec::new()) };
+    /// The owner's own action runs ([`by_owner`]).
+    static OWNER: Cell<bool> = const { Cell::new(false) };
+}
+
+type FirstFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> Bool;
+
+unsafe extern "C-unwind" fn make_first(this: *mut AnyObject, _: Sel, r: *mut AnyObject) -> Bool {
+    // SAFETY: NSApplication/NSWindow messages on live objects.
+    unsafe {
+        if !OWNER.get() && USED.with(|u| u.borrow().contains(&(r as *const AnyObject))) {
+            let app: *mut AnyObject = msg_send![objc2_app_kit::NSApplication::class(), sharedApplication];
+            let ev: *mut NSEvent = msg_send![&*app, currentEvent];
+            if ev.as_ref().is_none_or(|e| !matches!(e.r#type(), NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown)) {
+                return Bool::NO;
+            }
+        }
+        msg_send![super(&*this, NSWindow::class()), makeFirstResponder: r]
+    }
+}
+
+/// Runs `f` as something the owner did: it may move the keyboard focus.
+pub fn by_owner<T>(f: impl FnOnce() -> T) -> T {
+    OWNER.set(true);
+    let r = f();
+    OWNER.set(false);
+    r
 }
 
 type SendFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut NSEvent);
@@ -87,8 +121,9 @@ unsafe extern "C-unwind" fn is_key_window(this: *mut AnyObject, _: Sel) -> Bool 
     unsafe { msg_send![super(&*this, NSWindow::class()), isKeyWindow] }
 }
 
-/// Puts the four hooks in place (once): `NSApp sendEvent:`, `hitTest:` of the content view's class,
-/// and overrides of `visibleRect` (wry's webview class) and `isKeyWindow` (tao's window class).
+/// Puts the hooks in place (once): `NSApp sendEvent:`, `hitTest:` of the content view's class,
+/// and overrides of `visibleRect` (wry's webview class), `isKeyWindow` and `makeFirstResponder:`
+/// (tao's window class).
 fn install(window: &NSWindow) {
     if SEND_EVENT.get().is_some() {
         return;
@@ -118,6 +153,7 @@ fn install(window: &NSWindow) {
         }
         class_addMethod(wry::WryWebView::class() as *const _ as *mut _, sel!(visibleRect), std::mem::transmute::<RectFn, Imp>(visible_rect), c"{CGRect={CGPoint=dd}{CGSize=dd}}@:".as_ptr());
         let w: &AnyObject = window;
+        class_addMethod(w.class() as *const _ as *mut _, sel!(makeFirstResponder:), std::mem::transmute::<FirstFn, Imp>(make_first), c"B@:@".as_ptr());
         class_addMethod(w.class() as *const _ as *mut _, sel!(isKeyWindow), std::mem::transmute::<BoolFn, Imp>(is_key_window), c"B@:".as_ptr());
     }
 }
@@ -149,6 +185,12 @@ pub fn wake(v: &WebView) {
         });
     });
     ACTIVE.set(Retained::as_ptr(&window) as *const AnyObject);
+    USED.with(|u| {
+        let (mut u, p) = (u.borrow_mut(), &*wk as *const _ as *const AnyObject);
+        if !u.contains(&p) {
+            u.push(p);
+        }
+    });
     occlusion(v, false);
     // SAFETY: NSView callback; WebKit reads the window's state again here.
     unsafe {
@@ -158,12 +200,15 @@ pub fn wake(v: &WebView) {
 
 /// No agent uses this webview any more.
 pub fn release(v: &WebView) {
+    let wk = v.webview();
+    USED.with(|u| u.borrow_mut().retain(|p| !std::ptr::eq(*p, &*wk as *const _ as *const AnyObject)));
     occlusion(v, true);
 }
 
 /// No agent works in the window any more; `views` re-read the window's real state.
 pub fn release_all<'a>(views: impl Iterator<Item = &'a WebView>) {
     ACTIVE.set(std::ptr::null());
+    USED.with(|u| u.borrow_mut().clear());
     if let Some(t) = AWAKE.with(|a| a.borrow_mut().take()) {
         // SAFETY: the token `beginActivityWithOptions:reason:` returned.
         unsafe { NSProcessInfo::processInfo().endActivity(&t) };

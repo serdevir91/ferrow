@@ -32,6 +32,7 @@ use tao::event_loop::EventLoopProxy;
 use crate::input_mac as input;
 #[cfg(windows)]
 use crate::input_win as input;
+pub use input::by_owner;
 use crate::layout::Px;
 use crate::shell::to_rect;
 use crate::{is_internal, load_target, App, Ev, VERSION};
