@@ -11,6 +11,7 @@ ROOT=${0:a:h:h}
 V=${1:?usage: release.sh <version, e.g. 0.0.1-beta>}
 NUMV=$(echo $V | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1.0/')
 cd "$ROOT"
+source scripts/sync_client.sh
 OUT=dist/release; rm -rf $OUT; mkdir -p $OUT
 
 scripts/fetch_lists.sh >/dev/null

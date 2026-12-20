@@ -1,0 +1,312 @@
+//! Desktop sync: record building, applying, and two profiles syncing through the fake Google
+//! token endpoint + Drive (`core/tests/drive_server.py`, needs `python3`).
+
+use super::*;
+use crate::sidebar::Stores;
+use std::process::{Child, Command, Stdio};
+use std::time::Instant;
+
+const SERVER: &str = include_str!("../../../core/tests/drive_server.py");
+
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("ferrow-dsync-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn entry(url: &str, title: &str, time: u64) -> Entry {
+    Entry { url: url.into(), title: title.into(), time }
+}
+
+#[test]
+fn ids_and_tab_filter() {
+    assert_eq!(url_id("https://a.test/"), url_id("https://a.test/"));
+    assert_eq!(url_id("https://a.test/"), "https://a.test/"); // same id as Android
+    assert_ne!(url_id("https://a.test/"), url_id("https://a.test"));
+    assert!(tab_syncable("https://x.test/a"));
+    for u in ["ferrow://settings/", "http://ferrow.settings/", "file:///etc/hosts", "http://127.0.0.1:5555/?code=x", "about:blank", ""] {
+        assert!(!tab_syncable(u), "{u}");
+    }
+    let n = new_note_id();
+    assert_eq!(n.len(), 24);
+    assert!(!n.contains(':'));
+}
+
+#[test]
+fn unchanged_items_keep_their_record_byte_exact() {
+    let me = "dev1";
+    let local = Local {
+        bookmarks: vec![entry("https://b.test/", "B", 100)],
+        history: vec![entry("https://h.test/", "H", 200)],
+        notes: vec![Note { id: 1, text: "hello".into(), time: 300, sid: "n1".into() }],
+        tabs: vec![(7, "https://t.test/".into(), "T".into())],
+        ..Local::default()
+    };
+    let first = local_records(&local, &[], me, Kinds::default(), 1_000_000);
+    let bm = first.iter().find(|r| r.kind == KIND_BOOKMARK).unwrap();
+    assert_eq!(bm.updated, 100_000, "first version = the item's own time");
+    assert_eq!(bm.data["created"], 100_000);
+    let h = first.iter().find(|r| r.kind == KIND_HISTORY).unwrap();
+    assert_eq!((h.updated, h.data["last"].as_i64(), h.data["visits"].as_i64()), (200_000, Some(200_000), Some(1)));
+    assert!(first.iter().any(|r| r.kind == KIND_TAB && r.id == "dev1:7"));
+
+    // Another platform added fields: an unchanged item keeps them and its `updated`.
+    let mut shadow = first.clone();
+    for r in shadow.iter_mut() {
+        r.data["android"] = json!({"x": 1});
+    }
+    let again = local_records(&local, &shadow, me, Kinds::default(), 2_000_000);
+    let mut a = again.clone();
+    a.sort_by(|x, y| (&x.kind, &x.id).cmp(&(&y.kind, &y.id)));
+    let mut b = shadow.clone();
+    b.sort_by(|x, y| (&x.kind, &x.id).cmp(&(&y.kind, &y.id)));
+    assert_eq!(a, b);
+
+    // A changed title: new version after the old one, other fields kept.
+    let mut l2 = local.clone();
+    l2.bookmarks[0].title = "B2".into();
+    let r = local_records(&l2, &shadow, me, Kinds::default(), 3_000_000);
+    let bm = r.iter().find(|r| r.kind == KIND_BOOKMARK).unwrap();
+    assert_eq!((bm.updated, bm.data["title"].as_str(), bm.data["android"]["x"].as_i64()), (3_000_000, Some("B2"), Some(1)));
+
+    // Gone bookmark/note = tombstone; history missing from the (capped) local list is kept.
+    let empty = Local::default();
+    let r = local_records(&empty, &shadow, me, Kinds::default(), 4_000_000);
+    assert!(r.iter().any(|r| r.kind == KIND_BOOKMARK && r.deleted && r.updated == 4_000_000));
+    assert!(r.iter().any(|r| r.kind == KIND_NOTE && r.deleted));
+    assert!(r.iter().any(|r| r.kind == KIND_HISTORY && !r.deleted), "truncation is not a delete");
+    assert!(!r.iter().any(|r| r.kind == KIND_TAB && r.id.starts_with("dev1:")), "my closed tab is simply gone");
+
+    // Explicit history removal and "clear all".
+    let rm = Local { removed: Removed { urls: vec!["https://h.test/".into()], cleared: 0 }, ..Local::default() };
+    assert!(local_records(&rm, &shadow, me, Kinds::default(), 5_000_000).iter().any(|r| r.kind == KIND_HISTORY && r.deleted));
+    let clear = Local { removed: Removed { urls: vec![], cleared: 300 }, ..Local::default() };
+    assert!(local_records(&clear, &shadow, me, Kinds::default(), 5_000_000).iter().any(|r| r.kind == KIND_HISTORY && r.deleted));
+
+    // Kinds switched off: nothing of them.
+    let off = Kinds { bookmarks: false, history: false, notes: false, tabs: false, settings: false };
+    assert!(local_records(&local, &shadow, me, off, 5_000_000).is_empty());
+}
+
+#[test]
+fn settings_defaults_never_win() {
+    let l = Local { settings: vec![("desktop.theme".into(), json!("system"), true), ("desktop.accent".into(), json!("#FF4D5E"), false)], ..Local::default() };
+    let k = Kinds { settings: true, ..Kinds::default() };
+    let r = local_records(&l, &[], "d", k, 9_000);
+    assert_eq!(r.iter().find(|r| r.id == "desktop.theme").unwrap().updated, 0);
+    assert_eq!(r.iter().find(|r| r.id == "desktop.accent").unwrap().updated, 9_000);
+}
+
+#[test]
+fn apply_upserts_and_deletes() {
+    let d = tmp("apply");
+    let mut s = Stores::load(&d);
+    s.toggle_bookmark("https://old.test/", "Old");
+    s.visit("https://h1.test/", "H1");
+    let recs = vec![
+        Record::new(KIND_BOOKMARK, &url_id("https://new.test/"), 5_000, json!({"url": "https://new.test/", "title": "New", "created": 4_000})),
+        Record::tombstone(KIND_BOOKMARK, &url_id("https://old.test/"), 9_000),
+        Record::new(KIND_BOOKMARK, "https://not-the-url.test/", 5_000, json!({"url": "https://evil.test/"})),
+        Record::new(KIND_HISTORY, &url_id("https://h2.test/"), 7_000, json!({"url": "https://h2.test/", "title": "H2", "last": 7_000, "visits": 3})),
+        Record::tombstone(KIND_HISTORY, &url_id("https://h1.test/"), i64::MAX / 2),
+        Record::new(KIND_NOTE, "abc", 8_000, json!({"text": "remote note", "url": "", "title": ""})),
+        // Android shape: id `<device>-<local id>`, `time` in ms.
+        Record::new(KIND_NOTE, "0123456789abcdef-12", 9_000, json!({"text": "android note", "url": "https://n.test/", "title": "N", "time": 6_000})),
+        Record::new(KIND_SETTING, "desktop.theme", 8_000, json!({"value": "dark"})),
+        Record::new(KIND_SETTING, "android.x", 8_000, json!({"value": 1})),
+        Record::new("future", "f", 1, json!({})),
+    ];
+    let ch = apply(&mut s, &recs);
+    assert!(ch.bookmarks && ch.history && ch.notes);
+    assert_eq!(s.bookmarks.iter().map(|b| b.url.as_str()).collect::<Vec<_>>(), ["https://new.test/"]);
+    assert_eq!(s.bookmarks[0].time, 4);
+    assert_eq!(s.history.iter().map(|e| (e.url.as_str(), e.time)).collect::<Vec<_>>(), [("https://h2.test/", 7)]);
+    let n: Vec<_> = s.notes.iter().map(|n| (n.sid.as_str(), n.text.as_str(), n.time)).collect();
+    assert_eq!(n, [("abc", "remote note", 8), ("0123456789abcdef-12", "android note", 6)]);
+    assert_eq!(ch.settings, vec![("theme".to_string(), json!("dark"))]);
+    // Applying the same again changes nothing in the lists.
+    let before = (s.bookmarks.clone(), s.history.clone());
+    apply(&mut s, &recs);
+    assert_eq!((s.bookmarks.clone(), s.history.clone()), before);
+}
+
+// ------------------------------------------------------------------ two profiles, fake Google
+
+struct Server {
+    child: Child,
+    base: String,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn server() -> Server {
+    let dir = tmp("server");
+    let script = dir.join("drive_server.py");
+    std::fs::write(&script, SERVER).unwrap();
+    let port_file = dir.join("port");
+    let child = Command::new("python3").arg(&script).arg(&port_file).arg(dir.join("log")).stdout(Stdio::null()).spawn().expect("python3");
+    let t = Instant::now();
+    loop {
+        if let Some(p) = std::fs::read_to_string(&port_file).ok().and_then(|s| s.trim().parse::<u16>().ok()) {
+            return Server { child, base: format!("http://127.0.0.1:{p}") };
+        }
+        assert!(t.elapsed() < Duration::from_secs(15), "server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn test_api(base: &str) -> Api {
+    let oauth = OAuthConfig { client_id: "ferrow-test".into(), client_secret: None, auth_url: format!("{base}/auth"), token_url: format!("{base}/token") };
+    Api { oauth, api: Some((format!("{base}/drive/v3"), format!("{base}/upload/drive/v3"))) }
+}
+
+struct Profile {
+    data: PathBuf,
+    stores: Stores,
+    state: State,
+    tokens: Tokens,
+    tabs: Vec<(u32, String, String)>,
+    settings: Vec<(String, Value, bool)>,
+}
+
+impl Profile {
+    /// Sign-in like the window: begin, the "browser" follows the consent redirect, finish.
+    fn new(name: &str, api: &Api) -> Profile {
+        let data = tmp(name);
+        let s = begin(api).unwrap();
+        let url = s.url.clone();
+        let browser = std::thread::spawn(move || ureq::get(&url).call().map(|r| r.status().as_u16()));
+        let tokens = finish(api, s).unwrap();
+        assert!(load_tokens(&data).is_none(), "finish must not save: the window saves after its cancel check");
+        save_tokens(&data, &tokens).unwrap();
+        assert_eq!(browser.join().unwrap().unwrap(), 200);
+        assert_eq!(tokens.email.as_deref(), Some("user@example.com"));
+        assert_eq!(load_tokens(&data).unwrap(), tokens);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let m = std::fs::metadata(data.join("sync/tokens.json")).unwrap().permissions().mode();
+            assert_eq!(m & 0o777, 0o600);
+        }
+        let mut stores = Stores::load(&data);
+        stores.track_removals(true);
+        Profile { state: State::load(&data), data, stores, tokens, tabs: Vec::new(), settings: Vec::new() }
+    }
+
+    fn sync(&mut self, api: &Api) -> Outcome {
+        self.stores.ensure_note_ids();
+        let k = self.state.kinds;
+        let local = Local {
+            bookmarks: self.stores.bookmarks.clone(),
+            history: self.stores.history.clone(),
+            notes: self.stores.notes.clone(),
+            tabs: self.tabs.clone(),
+            settings: if k.settings { self.settings.clone() } else { Vec::new() },
+            removed: self.stores.removed.clone().unwrap_or_default(),
+        };
+        let out = run(Job { data: self.data.clone(), api: api.clone(), tokens: self.tokens.clone(), local, kinds: k, device: self.state.device.clone(), profile_suffix: Some("Test".into()) });
+        assert_eq!(out.error, None);
+        apply(&mut self.stores, &out.apply);
+        applied(&self.data);
+        self.stores.removals_synced(&out.removed);
+        self.tokens = out.tokens.clone().unwrap();
+        out
+    }
+
+    fn bookmarks(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.stores.bookmarks.iter().map(|b| b.url.clone()).collect();
+        v.sort();
+        v
+    }
+}
+
+#[test]
+fn two_profiles_sync_through_fake_drive() {
+    let srv = server();
+    let api = test_api(&srv.base);
+    let mut a = Profile::new("a", &api);
+    let mut b = Profile::new("b", &api);
+    assert_ne!(a.state.device, b.state.device);
+
+    // A: bookmark, history, note, an open tab.
+    a.stores.toggle_bookmark("https://bm.test/", "Bookmark");
+    a.stores.visit("https://visited.test/", "Visited");
+    a.stores.add_note("note from A");
+    a.tabs = vec![(3, "https://tab.test/".into(), "Tab A".into())];
+    assert!(a.sync(&api).apply.is_empty());
+
+    // B gets everything; A's tab shows under A's device.
+    let out = b.sync(&api);
+    assert!(!out.apply.is_empty());
+    assert_eq!(b.bookmarks(), ["https://bm.test/"]);
+    assert!(b.stores.history.iter().any(|e| e.url == "https://visited.test/"));
+    assert_eq!(b.stores.notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["note from A"]);
+    let remote = Remote::load(&b.data).json(&b.state.device);
+    assert_eq!(remote[0]["tabs"][0]["url"], "https://tab.test/");
+    assert!(remote[0]["name"].as_str().unwrap().ends_with("(Test)"));
+    // Idempotent: a second sync brings nothing.
+    assert!(b.sync(&api).apply.is_empty());
+    assert!(a.sync(&api).apply.is_empty());
+
+    // Delete in B reaches A; a note edit in B too.
+    b.stores.remove_bookmark("https://bm.test/");
+    let nid = b.stores.notes[0].id;
+    b.stores.edit_note(nid, "edited in B");
+    b.sync(&api);
+    a.sync(&api);
+    assert!(a.bookmarks().is_empty());
+    assert_eq!(a.stores.notes[0].text, "edited in B");
+
+    // History: removal in A reaches B; B's list losing an entry by itself (cap) deletes nothing.
+    a.stores.visit("https://second.test/", "Second");
+    a.sync(&api);
+    b.sync(&api);
+    assert!(b.stores.history.iter().any(|e| e.url == "https://second.test/"));
+    b.stores.history.retain(|e| e.url != "https://second.test/"); // like HISTORY_MAX truncation
+    b.sync(&api);
+    a.sync(&api);
+    assert!(a.stores.history.iter().any(|e| e.url == "https://second.test/"), "truncation must not delete");
+    a.stores.remove_history("https://visited.test/");
+    a.sync(&api);
+    assert_eq!(a.stores.removed.as_ref().unwrap().urls.len(), 0, "removal handed to the sync");
+    b.sync(&api);
+    assert!(!b.stores.history.iter().any(|e| e.url == "https://visited.test/"));
+
+    // Tabs: A closes its tab, B's list empties.
+    a.tabs.clear();
+    a.sync(&api);
+    b.sync(&api);
+    assert_eq!(Remote::load(&b.data).json(&b.state.device), json!([]));
+
+    // Settings only when both opt in; a default never overrides.
+    a.state.kinds.settings = true;
+    b.state.kinds.settings = true;
+    a.settings = vec![("desktop.theme".into(), json!("dark"), false)];
+    b.settings = vec![("desktop.theme".into(), json!("system"), true)];
+    a.sync(&api);
+    let out = b.sync(&api);
+    assert!(out.apply.iter().any(|r| r.id == "desktop.theme" && r.data["value"] == "dark"));
+
+    a.tabs = vec![(4, "https://open.test/".into(), "Open".into())];
+    a.sync(&api);
+    b.sync(&api);
+    assert_eq!(Remote::load(&b.data).tabs.len(), 1);
+
+    // Sign out with "delete from Drive": the folder is gone, local sync files too.
+    sign_out(Some(&api), &a.data, Some(a.tokens.clone()), true).unwrap();
+    assert!(load_tokens(&a.data).is_none());
+    assert!(!a.data.join("sync/shadow.json").exists());
+    let mut c = client(&api, b.tokens.clone());
+    assert_eq!(c.find_folder(drive::FOLDER_NAME).unwrap(), None);
+    // B keeps its data and writes a new folder at its next sync.
+    let out = b.sync(&api);
+    assert!(c.find_folder(drive::FOLDER_NAME).unwrap().is_some());
+    assert!(Remote::load(&b.data).tabs.is_empty(), "tabs of a device without a file are dropped");
+    assert!(out.uploaded > 0, "B uploads its full view again");
+}

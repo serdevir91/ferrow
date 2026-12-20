@@ -7,6 +7,7 @@ set -euo pipefail
 ROOT=${0:a:h:h}
 export PATH=/opt/homebrew/opt/rustup/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH
 cd "$ROOT"
+source scripts/sync_client.sh
 V=${1:-$(sed -nE 's/^const VERSION: &str = "(.*)";/\1/p' desktop/src/main.rs)}
 NUMV=$(echo $V | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
 export MACOSX_DEPLOYMENT_TARGET=11.0

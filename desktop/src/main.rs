@@ -16,6 +16,8 @@ mod downloads;
 #[cfg(target_os = "macos")]
 mod mac;
 mod stats;
+mod sync;
+mod sync_ui;
 mod system;
 mod update;
 #[cfg(windows)]
@@ -100,6 +102,8 @@ enum Ev {
     AskDefault,
     /// Result line of an "Add to Claude" button.
     AgentStatus(String),
+    /// Google Drive sync (`sync_ui.rs`).
+    Sync(sync_ui::SyncEv),
 }
 
 #[derive(Deserialize)]
@@ -204,6 +208,8 @@ struct App {
     profile_read: Instant,
     /// Result line of the last profile action in Settings.
     profile_status: String,
+    /// Google Drive sync of this profile.
+    sync: sync_ui::SyncUi,
 }
 
 
@@ -481,7 +487,7 @@ impl App {
         let settings = serde_json::json!({
             "version": VERSION, "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
             "look": self.look.json(), "isDefault": system::is_default(), "mcp": agent::config_json(),
-            "agentStatus": self.agent_status, "profiles": self.profiles_state(),
+            "agentStatus": self.agent_status, "profiles": self.profiles_state(), "sync": self.sync_state(),
         });
         let stats = serde_json::json!({
             "stats": stats::snapshot(), "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
@@ -760,6 +766,7 @@ impl App {
             "look" | "webPanelAdd" | "webPanelRemove" => self.on_look_msg(&m),
             "openDownloads" => self.open_page(DOWNLOADS),
             "profile" => self.on_profile_msg(&m),
+            "sync" => self.on_sync_msg(&m),
             "dl" => downloads::ipc(&m.k, &m.data),
             "extInstall" => self.install_extension(&m.url, None),
             "extFile" => {
@@ -1068,6 +1075,7 @@ fn main() {
         profile_others: profiles::Registry::load(&profiles::current_base()).has_others(),
         profile_read: Instant::now(),
         profile_status: String::new(),
+        sync: sync_ui::SyncUi::load(&data),
     };
     app.relayout();
 
@@ -1101,6 +1109,7 @@ fn main() {
                 app.new_tab(&u);
             }
         }
+        app.sync_init();
         agent::ENABLED.store(app.look.ai_agents, Ordering::Relaxed);
         agent::start(&data, proxy.clone());
         std::thread::spawn(system::refresh_registration);
@@ -1343,6 +1352,7 @@ fn main() {
                     }
                 }
                 Ev::Agent(cmd, tx) => app.on_agent(cmd, tx),
+                Ev::Sync(ev) => app.on_sync_ev(ev),
                 Ev::AgentStatus(msg) => {
                     app.agent_status = msg;
                     app.render_settings();
@@ -1374,6 +1384,7 @@ fn main() {
                     }
                 }
                 Ev::Tick => {
+                    app.sync_tick();
                     if app.profile_read.elapsed() > Duration::from_secs(5) {
                         // Another profile's settings may have renamed or recoloured this one.
                         app.refresh_profiles();

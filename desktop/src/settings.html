@@ -59,6 +59,15 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
 .hint{font-size:13px;color:var(--muted);margin:8px 0 0}
 #pstatus{margin-top:10px;color:var(--muted);font-size:13px;min-height:1.3em}
 #pnote{color:#d97706;margin:0 0 10px}
+#syncacct{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 6px}
+#syncacct b{font-weight:600}
+#syncline{color:var(--muted);font-size:13px;min-height:1.3em;margin:8px 0 0}
+#syncline.err{color:#d93a49}
+#syncsignin{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.gbtn{display:inline-flex;align-items:center;gap:10px}
+.gbtn svg{width:18px;height:18px;flex:none;background:#fff;border-radius:50%;padding:2px}
+#syncout{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+#syncout label{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;color:var(--muted)}
 </style></head>
 <body><main>
 <h1>ferr<span>o</span>w</h1>
@@ -89,6 +98,30 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
   <div class="row"><select id="psrc"></select><button class="ghost" id="pcopy">Copy into this profile</button></div>
   <p class="hint">Saved passwords cannot be copied: they are kept inside the system web engine (WebView2 on Windows, WebKit on macOS) of each profile.</p>
   <div id="pstatus"></div>
+</section>
+<section id="sync">
+  <h2>Sync</h2>
+  <p>Bookmarks, history, notes and open tabs of this profile on all your devices with Ferrow, through your Google account. The data goes to a "Ferrow Sync" folder in your own Google Drive; Ferrow can only see the files it made there.</p>
+  <p id="syncna" style="display:none">Sync is not available in this build.</p>
+  <div id="syncoff">
+    <div id="syncsignin"><button class="gbtn" id="syncin"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.2C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 6.9l7.4 5.8c4.3-4 6.9-9.9 6.9-17.2z"/><path fill="#FBBC05" d="M10.5 28.7c-.5-1.4-.8-3-.8-4.7s.3-3.2.8-4.7l-7.9-6.2C.9 16.5 0 20.1 0 24s.9 7.5 2.6 10.9l7.9-6.2z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.4-5.8c-2.1 1.4-4.8 2.3-8.5 2.3-6.3 0-11.6-4.2-13.5-10l-7.9 6.2C6.6 42.6 14.6 48 24 48z"/></svg>Sign in with Google</button>
+      <span id="syncwait" style="display:none"><button class="ghost small" id="syncext">Open in another browser</button> <button class="ghost small" id="synccancel">Cancel</button></span></div>
+  </div>
+  <div id="syncon" style="display:none">
+    <div id="syncacct"><span>Signed in as <b id="syncemail"></b></span><button class="small" id="syncnow">Sync now</button></div>
+    <div class="kinds" id="synckinds">
+      <label><input type="checkbox" value="bookmarks">Bookmarks</label>
+      <label><input type="checkbox" value="history">History</label>
+      <label><input type="checkbox" value="notes">Notes</label>
+      <label><input type="checkbox" value="tabs">Open tabs</label>
+      <label><input type="checkbox" value="settings">Settings and look</label>
+    </div>
+    <p class="hint" style="margin:0">Tabs from your other devices are in the History panel. Incognito tabs and Ferrow's own pages never sync.</p>
+    <div id="syncout"><button class="ghost small" id="syncoutbtn">Sign out</button><label><input type="checkbox" id="syncdel">Also delete Ferrow Sync data from Google Drive</label></div>
+    <p class="hint" id="syncdelhint" style="margin:0;display:none">Devices that are still signed in upload their data again at their next sync: sign them out first.</p>
+  </div>
+  <div id="syncline"></div>
+  <p class="hint">Passwords sync on Android only: on Windows and macOS they are kept inside the system web engine, which Ferrow cannot read.</p>
 </section>
 <section>
   <h2>Web panels</h2>
@@ -252,6 +285,51 @@ document.getElementById('pcopy').onclick = () => {
   if (!kinds) { document.getElementById('pstatus').textContent = 'Pick what to copy.'; return; }
   pmsg('copy', src, kinds);
 };
+// Sync: sign in, kinds, sync now, sign out (two clicks when Drive data is deleted too).
+const smsg = (k, extra) => send('sync', Object.assign({k}, extra || {}));
+document.getElementById('syncin').onclick = () => smsg('signin');
+document.getElementById('syncext').onclick = () => smsg('external');
+document.getElementById('synccancel').onclick = () => smsg('cancel');
+document.getElementById('syncnow').onclick = () => smsg('now');
+document.getElementById('synckinds').addEventListener('change', e => { if (e.target.matches('input')) smsg('kind', {ext: e.target.value, on: e.target.checked}); });
+document.getElementById('syncdel').onchange = e => { document.getElementById('syncdelhint').style.display = e.target.checked ? '' : 'none'; };
+const outBtn = document.getElementById('syncoutbtn');
+outBtn.onclick = () => {
+  const del = document.getElementById('syncdel').checked;
+  if (del && !outBtn.classList.contains('danger')) {
+    outBtn.classList.add('danger');
+    outBtn.textContent = 'Click again: sign out and delete';
+    setTimeout(() => { outBtn.classList.remove('danger'); outBtn.textContent = 'Sign out'; }, 4000);
+    return;
+  }
+  outBtn.classList.remove('danger');
+  outBtn.textContent = 'Sign out';
+  smsg('signout', {on: del});
+};
+const ago = ms => {
+  const m = Math.round((Date.now() - ms) / 60000);
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(ms).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+};
+function renderSync(y) {
+  const $ = id => document.getElementById(id);
+  $('syncna').style.display = y.available ? 'none' : '';
+  $('syncoff').style.display = y.available && !y.signedIn ? '' : 'none';
+  $('syncon').style.display = y.available && y.signedIn ? '' : 'none';
+  $('syncin').disabled = y.signing;
+  $('syncwait').style.display = y.signing ? '' : 'none';
+  $('syncemail').textContent = y.email || 'your Google account';
+  $('syncnow').disabled = y.busy;
+  $('syncnow').textContent = y.relink ? 'Try again' : 'Sync now';
+  $('syncoutbtn').disabled = y.busy;
+  $('synckinds').querySelectorAll('input').forEach(i => { i.checked = !!y.kinds[i.value]; });
+  const line = $('syncline');
+  let t = y.status || '';
+  if (y.signedIn && !y.busy) t = (y.lastSync ? `Last sync ${ago(y.lastSync)}.` : 'Not synced yet.') + (t ? ' ' + t : '');
+  if (y.error) t = y.error + (y.lastSync ? ` Last good sync ${ago(y.lastSync)}.` : '');
+  if (y.relink) { $('syncoff').style.display = ''; $('syncin').textContent = 'Sign in with Google again'; }
+  line.textContent = t;
+  line.classList.toggle('err', !!y.error);
+}
 function goto(h) {
   const sec = document.getElementById(h.startsWith('profiles') ? 'profiles' : h);
   if (!sec) return;
@@ -264,6 +342,7 @@ window.F = {
     if (s.look) presets = s.look.presets;
     if (s.look) renderLook(s.look);
     if (s.profiles) renderProfiles(s.profiles);
+    if (s.sync) renderSync(s.sync);
     if (firstState && location.hash) { firstState = false; setTimeout(() => goto(location.hash.slice(1)), 0); }
     if (s.look) { aiOn = s.look.aiAgents !== false; document.getElementById('aitoggle').textContent = aiOn ? 'Turn off' : 'Turn on'; }
     if ('isDefault' in s) {

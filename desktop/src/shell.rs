@@ -388,6 +388,9 @@ impl App {
             return;
         }
         let mut s = self.stores.panel_state(kind, &self.views.query);
+        if kind == "history" {
+            s["remote"] = self.sync_remote_json();
+        }
         s["webPanels"] = serde_json::to_value(&self.look.web_panels).unwrap_or_default();
         let _ = v.evaluate_script(&format!("window.F&&F.state({s})"));
     }
@@ -395,7 +398,7 @@ impl App {
     /// Records a finished page load in the history (never for incognito or internal pages).
     pub fn record_visit(&mut self, idx: usize) {
         let Some(t) = self.tabs.get(idx) else { return };
-        if t.private || crate::is_internal(&t.url) {
+        if t.private || crate::is_internal(&t.url) || self.sync_private_tab(t.id) {
             return;
         }
         let (url, title) = (t.url.clone(), t.title.clone());
@@ -407,7 +410,7 @@ impl App {
 
     /// A tab's title changed: keep history and bookmarks titles current.
     pub fn record_title(&mut self, idx: usize) {
-        if let Some(t) = self.tabs.get(idx).filter(|t| !t.private && !crate::is_internal(&t.url)) {
+        if let Some(t) = self.tabs.get(idx).filter(|t| !t.private && !crate::is_internal(&t.url) && !self.sync_private_tab(t.id)) {
             let (url, title) = (t.url.clone(), t.title.clone());
             self.stores.title(&url, &title);
         }
