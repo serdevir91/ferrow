@@ -204,7 +204,8 @@ private class HomeBackdrop(private val ui: Ui) : View(ui.ctx) {
 
 /**
  * Children in rows: either a grid of [cols] equal columns (children span some of them and share their
- * row's height) or, with [tile] px, tiles of one size. [order] is the order on screen, so a child can move
+ * row's height) or, with [tile] px, tiles of one size (at least
+ * that wide). [order] is the order on screen, so a child can move
  * without leaving the view tree (its touch goes on). Moved children glide to their new place.
  */
 @SuppressLint("ViewConstructor")
@@ -226,8 +227,8 @@ class HomeCells(ctx: Context, private val gap: Int, private val tile: Int = 0, p
 
     override fun onMeasure(ws: Int, hs: Int) {
         val w = MeasureSpec.getSize(ws)
-        val n = if (tile > 0) max(1, min((w + gap) / (tile + gap), 12)) else cols(w)
-        val cw = if (tile > 0) tile else (w - gap * (n - 1)) / n
+        val n = if (tile > 0) max(1, min((w + gap) / (tile + gap), 10)) else cols(w)
+        val cw = ((w - gap * (n - 1)) / n).let { if (tile > 0) min(it, tile * 5 / 4) else it }
         val old = HashMap(slots)
         slots.clear()
         var y = 0; var i = 0
@@ -582,7 +583,8 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
 
     // Text on the page itself (not on cards) follows the picture.
     private val fg: Int get() = back.tone?.let { if (it.light) 0xFFFFFFFF.toInt() else 0xFF0F1216.toInt() } ?: pal.fg
-    private val dim: Int get() = back.tone?.let { if (it.light) 0xFFF1F3F6.toInt() else 0xFF1A1F26.toInt() } ?: pal.dim
+    private val dim: Int get() = back.tone?.let { if (it.light) 0xFFF1F3F6.toInt() else 0xFF1A1F26.toInt() }
+        ?: if (l.getJSONObject("bg").getString("kind") == "gradient") Glass.mix(pal.dim, pal.fg, .45f) else pal.dim
     private val label: Int get() = back.tone?.let { if (it.light) 0x660D1116 else 0x80FFFFFF.toInt() } ?: 0
 
     private val views = HashMap<String, View>()
@@ -735,7 +737,7 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
                 val list = todos.sortedBy { it.done }; val n = rows + 1
                 list.take(n).forEach { x ->
                     val box = ImageView(ctx).apply {
-                        layoutParams = LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)); background = ui.round(if (x.done) pal.accent else pal.pill, 6)
+                        layoutParams = LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)); background = ui.round(if (x.done) pal.accent else Glass.mix(pal.pill, pal.fg, .16f), 6)
                         if (x.done) { setImageResource(R.drawable.ic_home_check); imageTintList = ColorStateList.valueOf(pal.onAccent); setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3)) }
                     }
                     val r = line(box, x.text) { x.done = !x.done; setTodos(todos) }
@@ -752,7 +754,7 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
     private fun setTodos(list: List<HomeStore.Todo>) { todos = list.filter { it.text.isNotEmpty() }; HomeStore.saveTodos(ctx, todos); sigs.remove("todo"); render() }
 
     private fun tiles(w: JSONObject): View {
-        val box = HomeCells(ctx, ui.dp(2), ui.dp(78)) { 4 }
+        val box = HomeCells(ctx, ui.dp(2), ui.dp(70)) { 4 }
         box.center = l.optString("align") == "center"
         val order = Sorter(box, scroll, { it.tag is JSONObject }) { setShortcuts(box.order.mapNotNull { it.tag as? JSONObject }); changed() }
         val mine = shortcuts()
@@ -806,7 +808,7 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
         return LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL; gravity = (if (left) Gravity.START else Gravity.CENTER_HORIZONTAL) or Gravity.CENTER_VERTICAL
             setPadding(0, ui.dp(4), 0, ui.dp(8))
-            fun add(s: CharSequence, f: Float, bold: Boolean) = addView(ui.text(s, f, fg, bold = bold).apply { setSingleLine() })
+            fun add(s: CharSequence, f: Float, bold: Boolean) = addView(ui.text(s, f, fg, bold = bold).apply { setSingleLine() }, LinearLayout.LayoutParams(-2, -2))
             if (w.optBoolean("greeting")) add(if (h < 5) "Good night" else if (h < 12) "Good morning" else if (h < 18) "Good afternoon" else "Good evening", 17f, true)
             val time = String.format(Locale.US, if (h24) "%02d:%02d" else "%d:%02d", if (h24) h else if (h % 12 == 0) 12 else h % 12, now.get(Calendar.MINUTE))
             add(android.text.SpannableStringBuilder(time).apply {
@@ -867,9 +869,9 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
             days.drop(1).forEach { x ->
                 addView(LinearLayout(ctx).apply {
                     orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-                    addView(ui.text(try { out.format(inF.parse(x.getString("date"))!!) } catch (e: Exception) { "" }, 12.5f, pal.dim))
+                    addView(ui.text(try { out.format(inF.parse(x.getString("date"))!!) } catch (e: Exception) { "" }, 12.5f, pal.dim), LinearLayout.LayoutParams(-2, -2))
                     addView(ui.icon(wx(HomeModel.sky(x.getInt("code")).second), 24, 2, pal.fg, HomeModel.sky(x.getInt("code")).first))
-                    addView(ui.text("${deg(x.getDouble("max"))} ${deg(x.getDouble("min"))}", 13f, bold = true))
+                    addView(ui.text("${deg(x.getDouble("max"))} ${deg(x.getDouble("min"))}", 13f, bold = true), LinearLayout.LayoutParams(-2, -2))
                 }, LinearLayout.LayoutParams(0, -2, 1f))
             }
         })
