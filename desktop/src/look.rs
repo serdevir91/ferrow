@@ -49,6 +49,8 @@ pub struct Prefs {
     pub web_panels: Vec<WebPanel>,
     /// Settings > AI agents: local MCP bridge answers tool calls.
     pub ai_agents: bool,
+    /// The web AI of "Ask AI about this page" (`ask_ai.rs`).
+    pub ask_ai: String,
     /// The default-browser question was shown once.
     pub default_asked: bool,
     /// Translucent window (macOS vibrancy, Windows 11 Mica) behind the chrome. Read at start.
@@ -68,6 +70,7 @@ impl Default for Prefs {
             chrome_bg: String::new(),
             web_panels: Vec::new(),
             ai_agents: true,
+            ask_ai: "claude".into(),
             default_asked: false,
             glass: true,
         }
@@ -94,6 +97,9 @@ impl Prefs {
         if !matches!(self.theme.as_str(), "system" | "light" | "dark") {
             self.theme = "system".into();
         }
+        if !crate::ask_ai::known(&self.ask_ai) {
+            self.ask_ai = "claude".into();
+        }
         self.panel_width = if self.panel_width.is_finite() { self.panel_width.clamp(crate::layout::PANEL_MIN, crate::layout::PANEL_MAX) } else { 320.0 };
         self.tab_width = if self.tab_width.is_finite() { self.tab_width.clamp(crate::layout::VTABS_MIN, crate::layout::VTABS_MAX) } else { crate::layout::VTABS };
         if self.sidebar.is_none() {
@@ -119,6 +125,7 @@ impl Prefs {
             "accent" => self.accent = value.into(),
             "chromeBg" => self.chrome_bg = value.into(),
             "aiAgents" => self.ai_agents = value == "true",
+            "askAi" => self.ask_ai = value.into(),
             "glass" => self.glass = value == "true",
             _ => return false,
         }
@@ -132,7 +139,7 @@ impl Prefs {
             "tabs": self.tabs, "sidebar": self.sidebar, "panel": self.panel, "theme": self.theme,
             "accent": self.accent, "onAccent": on_accent(&self.accent), "chromeBg": self.chrome_bg,
             "chromeFg": if self.chrome_bg.is_empty() { "" } else { on_background(&self.chrome_bg) },
-            "webPanels": self.web_panels, "aiAgents": self.ai_agents, "glass": self.glass, "glassMode": glass_mode(), "presets": PRESETS.iter().map(|(n, c)| serde_json::json!({"name": n, "color": c})).collect::<Vec<_>>(),
+            "webPanels": self.web_panels, "aiAgents": self.ai_agents, "askAi": self.ask_ai, "glass": self.glass, "glassMode": glass_mode(), "presets": PRESETS.iter().map(|(n, c)| serde_json::json!({"name": n, "color": c})).collect::<Vec<_>>(),
         })
     }
 }

@@ -614,6 +614,7 @@ impl App {
             lines.push(item("extensions", "Extensions"));
         }
         lines.push(item("stats", "Blocking statistics"));
+        lines.push(self.ask_ai_line());
         lines.push(Line::Sep);
         lines.push(item("settings", "Settings"));
         self.popup_lines(&lines);
@@ -626,6 +627,7 @@ impl App {
             "downloads" => self.open_page(crate::DOWNLOADS),
             "extensions" => self.open_page(crate::EXTENSIONS),
             "stats" => self.open_page(crate::STATS),
+            "askai" => self.ask_ai(),
             "settings" => self.open_settings(),
             r => {
                 if let Some(k) = r.strip_prefix("panel:") {

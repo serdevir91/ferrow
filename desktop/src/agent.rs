@@ -1859,102 +1859,35 @@ fn capture_png(v: &wry::WebView, done: impl FnOnce(Result<Vec<u8>, String>) + 's
     crate::mac::snapshot_png(v, Box::new(done));
 }
 
-// ---------------------------------------------------------------- connect agents (Settings buttons)
+// ---------------------------------------------------------------- settings page
+
+/// Ferrow's MCP server as the assistants' configs need it (`connect.rs`).
+pub fn server() -> crate::connect::Server {
+    let (cmd, args) = mcp_command();
+    crate::connect::Server { name: server_name(), cmd, args }
+}
 
 /// MCP client config entry for Ferrow (`mcpServers.ferrow`).
 pub fn config_json() -> Value {
-    let (cmd, args) = mcp_command();
+    let s = server();
     let mut servers = serde_json::Map::new();
-    servers.insert(server_name(), json!({"command": cmd, "args": args}));
+    servers.insert(s.name, json!({"command": s.cmd, "args": s.args}));
     json!({"mcpServers": servers})
 }
 
-#[cfg(target_os = "macos")]
-fn home() -> PathBuf {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default()
+/// Which assistants have Ferrow, kept for some seconds: the settings state is sent often.
+static STATES: std::sync::Mutex<Option<(Instant, Value)>> = std::sync::Mutex::new(None);
+
+pub fn forget_states() {
+    *STATES.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// Adds Ferrow to Claude Code (user scope) with its own CLI. Returns a status line.
-pub fn connect_claude_code() -> String {
-    let (cmd, args) = mcp_command();
-    let mut add = vec!["mcp".to_string(), "add".into(), "--scope".into(), "user".into(), server_name(), "--".into(), cmd];
-    add.extend(args);
-    let run = |a: &[String]| -> Result<std::process::Output, String> {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            let mut c = std::process::Command::new("cmd");
-            c.arg("/C").arg("claude").args(a).creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-            c.output().map_err(|e| e.to_string())
-        }
-        #[cfg(not(windows))]
-        {
-            // A login shell, so the PATH from the user's profile finds `claude` (and node for npm installs).
-            let quoted: Vec<String> = a.iter().map(|s| format!("'{}'", s.replace('\'', r"'\''"))).collect();
-            std::process::Command::new("/bin/zsh").arg("-lc").arg(format!("claude {}", quoted.join(" "))).output().map_err(|e| e.to_string())
-        }
-    };
-    let _ = run(&["mcp".into(), "remove".into(), "--scope".into(), "user".into(), server_name()]);
-    match run(&add) {
-        Ok(o) if o.status.success() => "Added to Claude Code. Start a new Claude Code session to use it.".into(),
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr);
-            if err.contains("not found") || err.contains("not recognized") {
-                "Claude Code was not found. Install it, or add Ferrow by hand with the command below.".into()
-            } else {
-                format!("Claude Code said: {}", err.lines().next().unwrap_or("error"))
-            }
-        }
-        Err(e) => format!("Could not run Claude Code: {e}"),
+/// State of the AI agents section.
+pub fn settings_json() -> Value {
+    let mut s = STATES.lock().unwrap_or_else(|e| e.into_inner());
+    if s.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(5)) {
+        let list = crate::connect::states(&crate::connect::Places::here(), &server_name());
+        *s = Some((Instant::now(), json!({"list": list})));
     }
-}
-
-/// Adds Ferrow to Claude Desktop's `claude_desktop_config.json`. Returns a status line.
-pub fn connect_claude_desktop() -> String {
-    let mut paths = Vec::new();
-    #[cfg(target_os = "macos")]
-    paths.push(home().join("Library/Application Support/Claude/claude_desktop_config.json"));
-    #[cfg(windows)]
-    {
-        if let Some(a) = std::env::var_os("APPDATA") {
-            paths.push(PathBuf::from(a).join("Claude").join("claude_desktop_config.json"));
-        }
-        // Store version of Claude: its own copy of Roaming.
-        if let Some(l) = std::env::var_os("LOCALAPPDATA") {
-            if let Ok(rd) = std::fs::read_dir(PathBuf::from(l).join("Packages")) {
-                for e in rd.flatten() {
-                    if e.file_name().to_string_lossy().starts_with("Claude_") {
-                        paths.push(e.path().join("LocalCache").join("Roaming").join("Claude").join("claude_desktop_config.json"));
-                    }
-                }
-            }
-        }
-    }
-    let mut done = 0;
-    // MSIX redirects new files under AppData to the package's private copy (Claude would not see
-    // them); changes to a file that already exists go to the real one.
-    let store = crate::update::store_package();
-    for p in paths.iter().filter(|p| p.parent().is_some_and(|d| d.is_dir()) && (!store || p.is_file())) {
-        let mut cfg: Value = std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}));
-        if !cfg.is_object() {
-            continue;
-        }
-        if !cfg["mcpServers"].is_object() {
-            cfg["mcpServers"] = json!({});
-        }
-        let name = server_name();
-        cfg["mcpServers"][&name] = config_json()["mcpServers"][&name].clone();
-        if std::fs::write(p, serde_json::to_string_pretty(&cfg).unwrap_or_default()).is_ok() {
-            done += 1;
-        }
-    }
-    if done > 0 {
-        "Added to Claude Desktop. Quit and reopen Claude Desktop to use it.".into()
-    } else {
-        if store {
-            "Claude Desktop has no config file yet. Use \"Copy config\" and add it in Claude Desktop (Settings > Developer > Edit Config).".into()
-        } else {
-            "Claude Desktop was not found on this computer.".into()
-        }
-    }
+    s.as_ref().map(|(_, v)| v.clone()).unwrap_or_default()
 }

@@ -6,7 +6,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod agent;
+mod ask_ai;
 mod blocking;
+mod connect;
 mod layout;
 mod look;
 mod profiles;
@@ -106,9 +108,11 @@ enum Ev {
     /// A second launch handed over URLs or files; `true` = only bring the window to the front
     /// (another profile switched to this one).
     External(Vec<String>, bool),
+    /// Text of the page for "Ask AI about this page" (`ask_ai.rs`): tab, JSON.
+    AskAi(u32, String),
     /// Once after start: offer to become the default browser.
     AskDefault,
-    /// Result line of an "Add to Claude" button.
+    /// Result line of an "Add to ..." button of the AI agents section.
     AgentStatus(String),
     /// Google Drive sync (`sync_ui.rs`).
     Sync(sync_ui::SyncEv),
@@ -211,7 +215,7 @@ struct App {
     stores: sidebar::Stores,
     /// Tabs AI agents work in.
     agent_waits: agent::Waits,
-    /// Result line of the last "Add to Claude" button in Settings.
+    /// Result line of the last "Add to ..." button of the AI agents section.
     agent_status: String,
     /// This process's profile (name and colour re-read from `profiles.json` now and then).
     profile: profiles::Profile,
@@ -502,7 +506,7 @@ impl App {
         let settings = serde_json::json!({
             "version": VERSION, "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
             "look": self.look.json(), "isDefault": system::is_default(), "mcp": agent::config_json(),
-            "agentStatus": self.agent_status, "profiles": self.profiles_state(), "sync": self.sync_state(),
+            "agentStatus": self.agent_status, "agents": agent::settings_json(), "profiles": self.profiles_state(), "sync": self.sync_state(),
         });
         let stats = serde_json::json!({
             "stats": stats::snapshot(), "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
@@ -745,10 +749,9 @@ impl App {
                 self.agent_status = "Adding Ferrow…".into();
                 self.render_settings();
                 let p = self.proxy.clone();
-                let desktop = m.k == "desktop";
+                let id = m.k.clone();
                 std::thread::spawn(move || {
-                    let msg = if desktop { agent::connect_claude_desktop() } else { agent::connect_claude_code() };
-                    let _ = p.send_event(Ev::AgentStatus(msg));
+                    let _ = p.send_event(Ev::AgentStatus(connect::connect(&id, &agent::server())));
                 });
             }
             "updateLists" => {
@@ -1357,7 +1360,9 @@ fn main() {
                 Ev::Agent(cmd, tx) => app.on_agent(cmd, tx),
                 Ev::Sync(ev) => app.on_sync_ev(ev),
                 Ev::Ext(ev) => app.on_ext_ev(ev),
+                Ev::AskAi(id, text) => app.on_ask_ai(id, &text),
                 Ev::AgentStatus(msg) => {
+                    agent::forget_states();
                     app.agent_status = msg;
                     app.render_settings();
                 }
