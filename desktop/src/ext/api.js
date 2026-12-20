@@ -306,10 +306,10 @@
       executeScript: api(inj => post({ t: 'exec', target: inj.target || {}, files: inj.files || null, func: inj.func ? String(inj.func) : (inj.function ? String(inj.function) : null), args: inj.args || [], world: inj.world || 'ISOLATED' })),
       insertCSS: api(inj => post({ t: 'css', target: inj.target || {}, files: inj.files || null, css: inj.css || null })),
       removeCSS: api(() => undefined),
-      registerContentScripts: api(() => { note('scripting.registerContentScripts'); }),
-      getRegisteredContentScripts: api(() => []),
-      unregisterContentScripts: api(() => undefined),
-      updateContentScripts: api(() => { note('scripting.updateContentScripts'); }),
+      registerContentScripts: api(scripts => post({ t: 'regCS', op: 'register', scripts: scripts || [] })),
+      getRegisteredContentScripts: api(f => post({ t: 'regCS', op: 'get', ids: (f && f.ids) || null })),
+      unregisterContentScripts: api(f => post({ t: 'regCS', op: 'unregister', ids: (f && f.ids) || null })),
+      updateContentScripts: api(scripts => post({ t: 'regCS', op: 'update', scripts: scripts || [] })),
       ExecutionWorld: { ISOLATED: 'ISOLATED', MAIN: 'MAIN' },
     };
     const dnr = {
@@ -435,7 +435,7 @@
     };
   } else if (KIND === 'host') {
     // Hidden background page: runs the MV3 service worker as a dedicated worker and relays.
-    const w = new Worker(BASE + '__ferrow/sw.js', CFG.module ? { type: 'module' } : undefined);
+    const w = new Worker(BASE + CFG.sw + '?__ferrow_sw', CFG.module ? { type: 'module' } : undefined);
     w.onmessage = e => {
       const d = e.data;
       if (!d || !d.__ferrowCall) return;

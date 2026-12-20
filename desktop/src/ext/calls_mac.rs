@@ -79,7 +79,14 @@ impl App {
 
     fn ext_mac_load(&mut self, id: &str) {
         let dir = self.ext_dir(id);
-        match rt_mac::load(id, dir) {
+        // Registered content scripts survive restarts unless registered with persistAcrossSessions: false.
+        let mut dynamic = self.ext_registered(id);
+        let n = dynamic.len();
+        dynamic.retain(|c| c.get("persistAcrossSessions").and_then(Value::as_bool) != Some(false));
+        if dynamic.len() != n {
+            self.ext_save_registered(id, &dynamic);
+        }
+        match rt_mac::load(id, dir, &dynamic) {
             Ok(l) => {
                 self.exts.errors.remove(id);
                 if let Err(e) = rt_mac::start_background(id) {
@@ -273,7 +280,7 @@ impl App {
                 let api = v.get("api").and_then(Value::as_str).unwrap_or_default().to_string();
                 let list = self.exts.missing.entry(ext.clone()).or_default();
                 if !api.is_empty() && !list.contains(&api) {
-                    eprintln!("ferrow: extension {} called {api}, which Ferrow for Mac does not have", l.m.name);
+                    eprintln!("ferrow: extension {} called {api}, which Ferrow for Mac does not have", l.name());
                     list.push(api);
                 }
                 Ok(Value::Null)
@@ -319,6 +326,7 @@ impl App {
                 Ok(Value::Null)
             }
             "exec" | "css" => return self.ext_exec(&ctx, &l, &v, rid),
+            "regCS" => self.ext_register_scripts(&l, &v),
             "fetch" => return self.ext_fetch(&l, &v, rid),
             "size" => {
                 if let Ctx::Page { kind: PageKind::Popup, .. } = ctx {
@@ -338,6 +346,78 @@ impl App {
             other => Err(format!("Ferrow does not know the call {other}.")),
         };
         rt_mac::reply(rid, res);
+    }
+
+    // ---------------------------------------------------------------- scripting.registerContentScripts
+
+    fn ext_registered(&self, id: &str) -> Vec<Value> {
+        std::fs::read_to_string(ext_data(self, id).join("scripts.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    fn ext_save_registered(&self, id: &str, list: &[Value]) {
+        let p = ext_data(self, id).join("scripts.json");
+        let tmp = p.with_extension("tmp");
+        if std::fs::write(&tmp, Value::from(list.to_vec()).to_string()).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+
+    /// `{op: register|get|unregister|update, scripts | ids}` (Chrome's checks and error texts).
+    fn ext_register_scripts(&mut self, l: &Loaded, v: &Value) -> Result<Value, String> {
+        if !l.m.permissions.iter().any(|p| p == "scripting") {
+            return Err("The \"scripting\" permission is required.".into());
+        }
+        let id_of = |c: &Value| c.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let mut list = self.ext_registered(&l.id);
+        let scripts: Vec<Value> = v.get("scripts").and_then(Value::as_array).cloned().unwrap_or_default();
+        let ids: Option<Vec<String>> = v.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
+        match v.get("op").and_then(Value::as_str).unwrap_or_default() {
+            "get" => return Ok(Value::from(list.into_iter().filter(|c| ids.as_ref().is_none_or(|i| i.contains(&id_of(c)))).collect::<Vec<_>>())),
+            "register" => {
+                for c in &scripts {
+                    let id = id_of(c);
+                    if id.is_empty() || id.starts_with('_') {
+                        return Err(format!("Script's ID '{id}' must not be empty or start with '_'."));
+                    }
+                    if list.iter().chain(scripts.iter().take_while(|x| !std::ptr::eq(*x, c))).any(|x| id_of(x) == id) {
+                        return Err(format!("Duplicate script ID '{id}'"));
+                    }
+                    let has = |k: &str| c.get(k).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+                    if !has("matches") {
+                        return Err(format!("Script with ID '{id}' must specify 'matches'."));
+                    }
+                    if !has("js") && !has("css") {
+                        return Err(format!("Script with ID '{id}' must specify at least one js or css file."));
+                    }
+                }
+                list.extend(scripts);
+            }
+            "update" => {
+                for c in &scripts {
+                    let id = id_of(c);
+                    let Some(old) = list.iter_mut().find(|x| id_of(x) == id) else { return Err(format!("Script with ID '{id}' does not exist.")) };
+                    if let (Some(o), Some(n)) = (old.as_object_mut(), c.as_object()) {
+                        for (k, val) in n {
+                            o.insert(k.clone(), val.clone());
+                        }
+                    }
+                }
+            }
+            "unregister" => match ids {
+                Some(ids) => {
+                    if let Some(bad) = ids.iter().find(|i| !list.iter().any(|c| &id_of(c) == *i)) {
+                        return Err(format!("Nonexistent script ID '{bad}'"));
+                    }
+                    list.retain(|c| !ids.contains(&id_of(c)));
+                }
+                None => list.clear(),
+            },
+            other => return Err(format!("Ferrow does not know scripting call {other}.")),
+        }
+        self.ext_save_registered(&l.id, &list);
+        rt_mac::set_dynamic(&l.id, &list);
+        self.ext_sync_tabs();
+        Ok(Value::Null)
     }
 
     fn ext_background_started(&mut self, ext: &str) {

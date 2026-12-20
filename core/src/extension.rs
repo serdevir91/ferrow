@@ -182,6 +182,43 @@ pub struct ContentScript {
 }
 
 impl ContentScript {
+    /// One `content_scripts` entry of manifest.json.
+    pub fn from_manifest(c: &Value) -> Self {
+        let pats = |v: Option<&Value>| strs(v).iter().filter_map(|p| MatchPattern::parse(p)).collect::<Vec<_>>();
+        ContentScript {
+            matches: pats(c.get("matches")),
+            exclude_matches: pats(c.get("exclude_matches")),
+            include_globs: strs(c.get("include_globs")),
+            exclude_globs: strs(c.get("exclude_globs")),
+            js: strs(c.get("js")).iter().map(|p| clean_path(p)).collect(),
+            css: strs(c.get("css")).iter().map(|p| clean_path(p)).collect(),
+            run_at: match c.get("run_at").and_then(Value::as_str) {
+                Some("document_start") => RunAt::Start,
+                Some("document_end") => RunAt::End,
+                _ => RunAt::Idle,
+            },
+            all_frames: c.get("all_frames").and_then(Value::as_bool).unwrap_or(false),
+            match_about_blank: c.get("match_about_blank").and_then(Value::as_bool).unwrap_or(false)
+                || c.get("match_origin_as_fallback").and_then(Value::as_bool).unwrap_or(false),
+            main_world: c.get("world").and_then(Value::as_str) == Some("MAIN"),
+        }
+    }
+
+    /// A script registered with `chrome.scripting.registerContentScripts` (camelCase keys).
+    pub fn from_registered(c: &Value) -> Self {
+        let g = |k: &str| c.get(k).cloned().unwrap_or(Value::Null);
+        Self::from_manifest(&json!({
+            "matches": g("matches"),
+            "exclude_matches": g("excludeMatches"),
+            "js": g("js"),
+            "css": g("css"),
+            "run_at": g("runAt"),
+            "all_frames": g("allFrames"),
+            "match_origin_as_fallback": g("matchOriginAsFallback"),
+            "world": g("world"),
+        }))
+    }
+
     /// Whether this entry runs on `url` (top-level check; about:blank frames are handled in JS).
     pub fn applies(&self, url: &str) -> bool {
         self.matches.iter().any(|m| m.matches(url))
@@ -263,31 +300,7 @@ impl Manifest {
         let version = raw.get("manifest_version").and_then(Value::as_u64).unwrap_or(2) as u8;
         let s = |k: &str| raw.get(k).and_then(Value::as_str).map(str::to_string);
         let pats = |v: Option<&Value>| strs(v).iter().filter_map(|p| MatchPattern::parse(p)).collect::<Vec<_>>();
-        let content_scripts = raw
-            .get("content_scripts")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .map(|c| ContentScript {
-                        matches: pats(c.get("matches")),
-                        exclude_matches: pats(c.get("exclude_matches")),
-                        include_globs: strs(c.get("include_globs")),
-                        exclude_globs: strs(c.get("exclude_globs")),
-                        js: strs(c.get("js")).iter().map(|p| clean_path(p)).collect(),
-                        css: strs(c.get("css")).iter().map(|p| clean_path(p)).collect(),
-                        run_at: match c.get("run_at").and_then(Value::as_str) {
-                            Some("document_start") => RunAt::Start,
-                            Some("document_end") => RunAt::End,
-                            _ => RunAt::Idle,
-                        },
-                        all_frames: c.get("all_frames").and_then(Value::as_bool).unwrap_or(false),
-                        match_about_blank: c.get("match_about_blank").and_then(Value::as_bool).unwrap_or(false)
-                            || c.get("match_origin_as_fallback").and_then(Value::as_bool).unwrap_or(false),
-                        main_world: c.get("world").and_then(Value::as_str) == Some("MAIN"),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let content_scripts = raw.get("content_scripts").and_then(Value::as_array).map(|a| a.iter().map(ContentScript::from_manifest).collect()).unwrap_or_default();
         let bg = raw.get("background");
         let background = if let Some(w) = bg.and_then(|b| b.get("service_worker")).and_then(Value::as_str) {
             Background::Worker(clean_path(w), bg.and_then(|b| b.get("type")).and_then(Value::as_str) == Some("module"))
@@ -390,7 +403,7 @@ impl Manifest {
     /// Whether the extension may read pages at `url` without CORS (host permissions or
     /// content-script matches, as Chrome grants both).
     pub fn has_host(&self, url: &str) -> bool {
-        self.host_permissions.iter().any(|m| m.matches(url))
+        self.host_permissions.iter().chain(self.content_scripts.iter().flat_map(|c| c.matches.iter())).any(|m| m.matches(url))
     }
 
     /// Readable permission lines for the install question.
@@ -839,6 +852,17 @@ fn percent_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_content_scripts() {
+        let c = ContentScript::from_registered(&json!({"id": "css-specific", "matches": ["https://*.example.com/*"], "excludeMatches": ["https://a.example.com/*"], "js": ["/js/x.js"], "runAt": "document_start", "allFrames": true, "world": "ISOLATED"}));
+        assert_eq!(c.js, vec!["js/x.js"]);
+        assert_eq!(c.run_at, RunAt::Start);
+        assert!(c.all_frames && !c.main_world);
+        assert!(c.applies("https://b.example.com/p") && !c.applies("https://a.example.com/p"));
+        let d = ContentScript::from_registered(&json!({"id": "x", "matches": ["<all_urls>"], "js": ["m.js"], "world": "MAIN"}));
+        assert!(d.main_world && d.run_at == RunAt::Idle && !d.all_frames);
+    }
 
     #[test]
     fn match_patterns() {

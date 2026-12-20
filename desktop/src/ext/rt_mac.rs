@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use block2::{DynBlock, RcBlock};
-use ferrow_core::extension::{self as fx, Background, Manifest, RunAt};
+use ferrow_core::extension::{self as fx, Background, ContentScript, Manifest, RunAt};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -55,6 +55,13 @@ pub struct Loaded {
     pub dir: PathBuf,
     pub m: Manifest,
     pub msgs: HashMap<String, Value>,
+}
+
+impl Loaded {
+    /// The extension's name in the UI language (`__MSG_` resolved).
+    pub fn name(&self) -> String {
+        fx::localize(&self.m.name, &self.msgs, &self.id)
+    }
 }
 
 fn loaded() -> &'static Mutex<HashMap<String, Arc<Loaded>>> {
@@ -183,8 +190,17 @@ fn world(id: &str) -> Option<Retained<WKContentWorld>> {
 }
 
 fn send_reply(block: &DynBlock<dyn Fn(*mut AnyObject, *mut NSString)>, v: &Value) {
+    if debug() {
+        eprintln!("ferrow-ext -> reply {}", v.to_string().chars().take(200).collect::<String>());
+    }
     let s = ns(&v.to_string());
     block.call((Retained::as_ptr(&s) as *mut AnyObject, std::ptr::null_mut()));
+}
+
+/// `FERROW_EXT_DEBUG=1`: log every extension call (stderr).
+pub fn debug() -> bool {
+    static D: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *D.get_or_init(|| std::env::var("FERROW_EXT_DEBUG").as_deref() == Ok("1"))
 }
 
 fn on_message(msg: &WKScriptMessage, reply: &DynBlock<dyn Fn(*mut AnyObject, *mut NSString)>) {
@@ -198,6 +214,9 @@ fn on_message(msg: &WKScriptMessage, reply: &DynBlock<dyn Fn(*mut AnyObject, *mu
     let main = unsafe { frame.isMainFrame() };
     let url = unsafe { frame.request() }.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
     let wname = unsafe { msg.world().name() }.map(|n| n.to_string()).unwrap_or_default();
+    if debug() {
+        eprintln!("ferrow-ext <- [{wname}] main={main} {url}: {}", text.chars().take(300).collect::<String>());
+    }
     let view = RT.with(|r| r.borrow().views.get(&vp).cloned());
     let ctx = if let Some(ext) = wname.strip_prefix("ferrow-ext-") {
         let Some(View::Tab(tab)) = view else { return deny("not a tab") };
@@ -351,9 +370,11 @@ fn build_scripts(l: &Loaded) -> Vec<Retained<WKUserScript>> {
     out
 }
 
-/// Loads (or reloads) an enabled extension into the runtime.
-pub fn load(id: &str, dir: PathBuf) -> Result<Arc<Loaded>, String> {
-    let m = Manifest::load(&dir).ok_or("manifest.json is missing or broken")?;
+/// Loads (or reloads) an enabled extension into the runtime. `dynamic` = scripts registered
+/// with `scripting.registerContentScripts` (Chrome format), after the manifest's own.
+pub fn load(id: &str, dir: PathBuf, dynamic: &[Value]) -> Result<Arc<Loaded>, String> {
+    let mut m = Manifest::load(&dir).ok_or("manifest.json is missing or broken")?;
+    m.content_scripts.extend(dynamic.iter().map(ContentScript::from_registered));
     let lang = ui_language();
     let msgs = fx::messages(&dir, m.default_locale.as_deref(), &lang);
     let l = Arc::new(Loaded { id: id.to_string(), dir, m, msgs });
@@ -363,6 +384,19 @@ pub fn load(id: &str, dir: PathBuf) -> Result<Arc<Loaded>, String> {
     let scripts = build_scripts(&l);
     RT.with(|r| r.borrow_mut().scripts.insert(id.to_string(), scripts));
     Ok(l)
+}
+
+/// New set of registered content scripts of a loaded extension (future page loads use it).
+pub fn set_dynamic(id: &str, dynamic: &[Value]) {
+    let Some(old) = get(id) else { return };
+    let Some(mut m) = Manifest::load(&old.dir) else { return };
+    m.content_scripts.extend(dynamic.iter().map(ContentScript::from_registered));
+    let l = Arc::new(Loaded { id: id.to_string(), dir: old.dir.clone(), m, msgs: old.msgs.clone() });
+    if let Ok(mut map) = loaded().lock() {
+        map.insert(id.to_string(), l.clone());
+    }
+    let scripts = build_scripts(&l);
+    RT.with(|r| r.borrow_mut().scripts.insert(id.to_string(), scripts));
 }
 
 /// Takes an extension out of the runtime (disabled or removed).
@@ -446,6 +480,9 @@ pub fn sync_tab(view: &WebView) {
 /// Runs `js` in the extension's content world of a tab: one frame, or every known frame of the
 /// extension (`None`). Returns how many frames got it.
 pub fn eval_frames(view: &WebView, ext: &str, frame: Option<u32>, js: &str) -> usize {
+    if debug() {
+        eprintln!("ferrow-ext -> {ext} frame {frame:?}: {}", js.chars().take(200).collect::<String>());
+    }
     let Some(w) = world(ext) else { return 0 };
     let wv = view.webview();
     let vp = ptr(&wv);
@@ -505,24 +542,30 @@ fn serve(owner: Option<&str>, req: Request<Vec<u8>>) -> Response<Cow<'static, [u
         }
         b.body(Cow::Owned(body)).unwrap()
     };
+    // The MV3 service worker runs from its own path (relative importScripts/imports resolve like
+    // in Chrome); the marker query serves the wrapper that loads the shim first.
+    if own && query == "__ferrow_sw" {
+        let Background::Worker(sw, module) = &l.m.background else { return not_found() };
+        let sw = sw.trim_start_matches("./").trim_start_matches('/');
+        if path.trim_start_matches('/') != sw {
+            return not_found();
+        }
+        let src = if *module {
+            format!("import '/__ferrow/api.js?worker';\nimport '/{sw}';\n")
+        } else {
+            format!("importScripts('/__ferrow/api.js?worker');\nimportScripts('/{sw}');\n")
+        };
+        return ok("text/javascript; charset=utf-8", src.into_bytes());
+    }
     if own && path.starts_with("/__ferrow/") {
         return match path.as_str() {
             "/__ferrow/api.js" => ok("text/javascript; charset=utf-8", cfg(&l, if query.contains("worker") { "worker" } else { "page" }, json!({})).into_bytes()),
-            "/__ferrow/sw.js" => {
-                let Background::Worker(sw, module) = &l.m.background else { return not_found() };
-                let src = if *module {
-                    format!("import '/__ferrow/api.js?worker';\nimport '/{sw}';\n")
-                } else {
-                    format!("importScripts('/__ferrow/api.js?worker');\nimportScripts('/{sw}');\n")
-                };
-                ok("text/javascript; charset=utf-8", src.into_bytes())
-            }
             "/__ferrow/bg.html" => {
                 let scripts = match &l.m.background {
                     Background::Scripts(s) => s.iter().map(|p| format!("<script src=\"/{p}\"></script>")).collect::<String>(),
                     _ => String::new(),
                 };
-                ok("text/html; charset=utf-8", format!("<!doctype html><meta charset=\"utf-8\"><title>{}</title>{scripts}", l.m.name).into_bytes())
+                ok("text/html; charset=utf-8", format!("<!doctype html><meta charset=\"utf-8\"><title>{}</title>{scripts}", l.name().replace('&', "&amp;").replace('<', "&lt;")).into_bytes())
             }
             _ => not_found(),
         };
@@ -541,7 +584,7 @@ fn serve(owner: Option<&str>, req: Request<Vec<u8>>) -> Response<Cow<'static, [u
 fn page_builder<'a>(l: &Loaded, kind: PageKind) -> WebViewBuilder<'a> {
     let owner = l.id.clone();
     let shim = match (kind, &l.m.background) {
-        (PageKind::Background, Background::Worker(_, module)) => cfg(l, "host", json!({ "module": module })),
+        (PageKind::Background, Background::Worker(sw, module)) => cfg(l, "host", json!({ "module": module, "sw": sw.trim_start_matches("./").trim_start_matches('/') })),
         (PageKind::Background, _) => cfg(l, "page", json!({ "background": true })),
         (PageKind::Popup, _) => cfg(l, "page", json!({ "popup": true })),
         (PageKind::Options, _) => cfg(l, "page", json!({})),
@@ -640,6 +683,9 @@ fn eval_page_now(id: &str, kind: PageKind, js: &str) {
 /// Delivers an event to an extension page (queued until the page is ready).
 pub fn deliver_page(id: &str, kind: PageKind, evt: &Value) -> bool {
     let js = format!("window.__ferrowExt&&__ferrowExt.deliver({evt})");
+    if debug() {
+        eprintln!("ferrow-ext -> page {id} {kind:?}: {}", evt.to_string().chars().take(200).collect::<String>());
+    }
     let state = RT.with(|r| {
         let mut r = r.borrow_mut();
         let p = r.pages.get_mut(&(id.to_string(), kind))?;
@@ -684,7 +730,7 @@ pub fn open_page(id: &str, kind: PageKind, path: &str, anchor: Option<(i32, i32)
                 win.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
             }
         } else {
-            win.set_title(&format!("{} - Options", l.m.name));
+            win.set_title(&format!("{} - Options", l.name()));
         }
         let v = page_builder(&l, kind).with_url(&url).build(win).map_err(|e| e.to_string())?;
         win.set_visible(true);
