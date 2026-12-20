@@ -200,6 +200,14 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             else -> if (!restoreSession()) newTab(homePage())
         }
         if (!autoMode && retained == null && !incognito && Profile.isDefault) Updates.cleanup(this)
+        if (savedInstanceState == null) signInRequest(intent)
+    }
+
+    /** A profile window opened with [SyncActivity.EXTRA_SIGNIN] (Profiles sheet, new profile) starts its own Google sign-in. */
+    private fun signInRequest(i: Intent) {
+        if (incognito || !i.getBooleanExtra(SyncActivity.EXTRA_SIGNIN, false)) return
+        i.removeExtra(SyncActivity.EXTRA_SIGNIN)
+        main.postDelayed({ if (!isFinishing) Profile.linkAccount(this) }, 350)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -211,6 +219,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             return
         }
         if (intent.action == Intent.ACTION_VIEW && intent.data != null) newTab(intent.dataString!!, next = false)
+        signInRequest(intent)
     }
 
     /** Keeps tabs across recreate() (theme change). */
@@ -792,6 +801,47 @@ open class MainActivity : Activity(), TabHost, PanelHost {
 
     /** Main menu: a bottom card with the page, quick actions, a tile grid and the blocking count. */
     @Suppress("UNUSED_PARAMETER")
+    /** Menu row for Google sync: "Sign in to sync" or the linked account with its last sync. */
+    private fun accountRow(close: () -> Unit): View {
+        val email = Sync.account()
+        val err = if (email.isEmpty()) "" else Sync.error()
+        val last = Sync.lastSync()
+        val title = email.ifEmpty { "Sign in to sync" }
+        val sub = when {
+            email.isEmpty() -> "Link a Google account to this profile"
+            err.isNotEmpty() -> "Sync problem, tap to see"
+            last > 0 && System.currentTimeMillis() - last < 60_000 -> "Synced just now"
+            last > 0 -> "Synced " + android.text.format.DateUtils.getRelativeTimeSpanString(last)
+            else -> "Signed in, first sync pending"
+        }
+        val icon = FrameLayout(this).apply {
+            background = ui.round(if (email.isEmpty()) ui.tint(pal.accent, 0x26) else pal.accent, 10)
+            if (email.isEmpty()) addView(ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_sync); imageTintList = ColorStateList.valueOf(pal.accent) },
+                FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER))
+            else addView(ui.text(email.take(1).uppercase(), 16f, pal.onAccent, bold = true).apply { gravity = Gravity.CENTER },
+                FrameLayout.LayoutParams(-1, -1))
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(ui.dp(10), ui.dp(9), ui.dp(12), ui.dp(9))
+            background = ui.ripple(ui.round(pal.pill, 10), 10)
+            addView(icon, LinearLayout.LayoutParams(ui.dp(36), ui.dp(36)))
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(ui.text(title, 14.5f, pal.fg, bold = true).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+                addView(ui.text(sub, 12.5f, if (err.isNotEmpty()) 0xFFE5484D.toInt() else pal.dim).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(ui.dp(12), 0, ui.dp(8), 0) })
+            addView(ui.text(if (email.isEmpty()) "Sign in" else "Sync", 13f, pal.accent, bold = true))
+            contentDescription = "$title, $sub"
+            setOnClickListener {
+                close()
+                if (email.isEmpty()) Profile.linkAccount(this@MainActivity)
+                else startActivity(Intent(this@MainActivity, Profile.cls(SyncActivity::class.java)))
+            }
+        }
+    }
+
     private fun showMenu(anchor: View) {
         val tab = tabs.getOrNull(active) ?: return
         val web = tab.url.startsWith("http")
@@ -823,6 +873,7 @@ open class MainActivity : Activity(), TabHost, PanelHost {
             setPadding(0, ui.dp(2), 0, ui.dp(14))
         }
         sh.body.addView(head)
+        if (!incognito && Sync.available) sh.body.addView(accountRow { sh.dismiss() }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(10) })
 
         // Quick actions: wide pills in one row.
         val canFwd = tab.view?.canGoForward() == true

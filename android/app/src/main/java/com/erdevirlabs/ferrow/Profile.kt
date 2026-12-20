@@ -63,8 +63,14 @@ object Profile {
     }
 
     /** Opens profile [s]: its task comes to the front when it is running, else it starts in a new task. */
-    fun open(ctx: Context, s: Int) {
-        ctx.startActivity(Intent(ctx, browser(s)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    fun open(ctx: Context, s: Int, signIn: Boolean = false) {
+        ctx.startActivity(Intent(ctx, browser(s)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(SyncActivity.EXTRA_SIGNIN, signIn))
+    }
+
+    /** Google sign-in for profile [s]: the sync screen of the current profile, or the other profile's window, which opens its own. */
+    fun linkAccount(ctx: Context, s: Int = slot) {
+        if (s == slot) ctx.startActivity(Intent(ctx, cls(SyncActivity::class.java)).putExtra(SyncActivity.EXTRA_SIGNIN, true))
+        else open(ctx, s, signIn = true)
     }
 
     /** Recents entry of a profile window: "Ferrow · <name>" in the profile's colour. */

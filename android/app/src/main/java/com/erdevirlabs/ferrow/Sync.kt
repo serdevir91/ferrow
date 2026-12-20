@@ -98,6 +98,25 @@ object Sync {
     fun account(): String = if (available) prefs().getString("account", "") ?: "" else ""
     val signedIn: Boolean get() = account().isNotEmpty()
 
+    /** Linked account of profile [s], read fresh from disk (another profile writes it in its own process). */
+    @Suppress("DEPRECATION")
+    fun accountOf(ctx: Context, s: Int): String =
+        if (s == Profile.slot && available) account()
+        else ctx.getSharedPreferences(Profile.name("sync", s), Context.MODE_MULTI_PROCESS).getString("account", "") ?: ""
+
+    /** Plain words for a failed Google sign-in. */
+    fun signInError(e: Exception): String {
+        val m = (e.message ?: "").uppercase()
+        return when {
+            "UNREGISTERED_ON_API_CONSOLE" in m || "INVALID_AUDIENCE" in m ->
+                "Google does not know this Ferrow build yet. Update Ferrow from where you installed it and try again."
+            "NETWORK" in m || e is java.io.IOException -> "No connection to Google. Check the internet and try again."
+            "SERVICE_DISABLED" in m || "SERVICE_MISSING" in m -> "Google Play services is missing or turned off on this device."
+            "BADAUTHENTICATION" in m || "NEEDS_BROWSER" in m -> "Google wants you to sign in to this account again in the phone's Settings > Accounts."
+            else -> "Sign-in failed (${e.message ?: e.javaClass.simpleName}). Try again."
+        }
+    }
+
     /** This profile's device id (random hex, never ':'), made on first use. */
     fun device(): String = prefs().getString("device", null) ?: ByteArray(8).also { SecureRandom().nextBytes(it) }
         .joinToString("") { "%02x".format(it) }.also { prefs().edit().putString("device", it).commit() }

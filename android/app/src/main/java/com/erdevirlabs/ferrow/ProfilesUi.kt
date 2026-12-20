@@ -41,12 +41,14 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
         sh.label("Profiles")
         for (info in list) {
             val current = info.slot == Profile.slot
-            val sub = when {
+            val email = Sync.accountOf(act, info.slot)
+            val state = when {
                 current -> "Current"
                 Profile.running(act, info.slot) -> "Open"
                 info.slot == 0 -> "Default profile"
                 else -> null
             }
+            val sub = listOfNotNull(state, email.ifEmpty { "Not signed in" }).joinToString(" · ")
             val more = ui.icon(R.drawable.ic_more, 40, 9, pal.dim, "More") {}
             val row = LinearLayout(act).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -58,8 +60,13 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
                 addView(LinearLayout(act).apply {
                     orientation = LinearLayout.VERTICAL
                     addView(ui.text(info.name, 15.5f, pal.fg, bold = current).apply { setSingleLine() })
-                    if (sub != null) addView(ui.text(sub, 12.5f, if (current) color(info.color) else pal.dim))
+                    addView(ui.text(sub, 12.5f, if (current) color(info.color) else pal.dim).apply { setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END })
                 }, LinearLayout.LayoutParams(0, -2, 1f))
+                if (email.isEmpty()) addView(ui.text("Sign in", 13f, color(info.color), bold = true).apply {
+                    setPadding(ui.dp(10), ui.dp(8), ui.dp(6), ui.dp(8))
+                    contentDescription = "Link a Google account to ${info.name}"
+                    setOnClickListener { sh.dismiss(); Profile.linkAccount(act, info.slot) }
+                })
                 addView(more)
                 contentDescription = info.name
                 setOnClickListener {
@@ -79,6 +86,7 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
 
     private fun menu(sh: Sheet, anchor: View, info: Profiles.Info, current: Boolean) {
         val pm = PopupMenu(act, anchor)
+        pm.menu.add(0, 4, 0, if (Sync.accountOf(act, info.slot).isEmpty()) "Link Google account" else "Google account and sync")
         pm.menu.add(0, 1, 0, "Rename")
         if (!current) pm.menu.add(0, 2, 0, "Open")
         if (info.slot != 0 && !current) pm.menu.add(0, 3, 0, "Delete")
@@ -88,6 +96,7 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
                 1 -> edit(info)
                 2 -> Profile.open(act, info.slot)
                 3 -> confirmDelete(info)
+                4 -> Profile.linkAccount(act, info.slot)
             }
             true
         }
@@ -116,12 +125,14 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
             colors.addView(v, LinearLayout.LayoutParams(0, ui.dp(32), 1f).apply { setMargins(ui.dp(3), 0, ui.dp(3), 0) })
         }
         mark()
+        val link = android.widget.CheckBox(act).apply { text = "Sign in with a Google account for sync"; isChecked = true; setTextColor(pal.fg) }
         val box = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0)
             addView(input, LinearLayout.LayoutParams(-1, -2))
             addView(ui.text("Color", 13f, pal.dim).apply { setPadding(0, ui.dp(14), 0, ui.dp(8)) })
             addView(colors, LinearLayout.LayoutParams(-1, -2))
+            if (info == null) addView(link, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(12) })
         }
         ui.dialog().setTitle(if (info == null) "New profile" else "Rename profile").setView(box)
             .setPositiveButton(if (info == null) "Add" else "Save") { _, _ ->
@@ -142,7 +153,7 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
                 Thread {
                     val made = Profiles.add(act, name, chosen)
                     main.post {
-                        if (made == null) notice("At most ${Profile.MAX} extra profiles") else Profile.open(act, made.slot)
+                        if (made == null) notice("At most ${Profile.MAX} extra profiles") else Profile.open(act, made.slot, signIn = link.isChecked)
                     }
                 }.start()
             }
