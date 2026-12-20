@@ -192,7 +192,8 @@ pub struct Popup {
 impl Popup {
     /// The hidden window (before the event loop runs; `App` has no window target).
     pub fn create(target: &EventLoopWindowTarget<Ev>, main: &Window) -> Option<Popup> {
-        if std::env::var("FERROW_NATIVE_MENUS").is_ok_and(|v| v == "1") {
+        // A see-through webview needs a private WebKit key: the App Store build has native menus.
+        if cfg!(feature = "mas") || std::env::var("FERROW_NATIVE_MENUS").is_ok_and(|v| v == "1") {
             return None;
         }
         let b = WindowBuilder::new()

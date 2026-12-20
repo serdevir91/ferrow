@@ -182,7 +182,7 @@ static GLASS: AtomicU8 = AtomicU8::new(0);
 
 /// Whether the chrome should try a native backdrop (pref on, `FERROW_GLASS` not `0`).
 pub fn glass_wanted() -> bool {
-    GLASS_WANTED.load(Ordering::Relaxed) && std::env::var("FERROW_GLASS").map_or(true, |v| v != "0")
+    !cfg!(feature = "mas") && GLASS_WANTED.load(Ordering::Relaxed) && std::env::var("FERROW_GLASS").map_or(true, |v| v != "0")
 }
 
 pub fn set_native_glass(on: bool) {

@@ -432,11 +432,18 @@ fn idle() {
 
 /// Whether a webview paints WebKit's white base under its page. Off until a tab's first web page
 /// has painted: the themed glass shows instead of a white rectangle (`Ev::Paper` switches it on).
-/// `drawsBackground` is the private key wry's `with_transparent` uses too.
+/// `drawsBackground` is the private key wry's `with_transparent` uses too, so the App Store build
+/// leaves the base alone.
 pub fn white_base(view: &WebView, on: bool) {
+    #[cfg(feature = "mas")]
+    let _ = (view, on);
+    #[cfg(not(feature = "mas"))]
     use objc2_foundation::{NSNumber, NSObjectNSKeyValueCoding, ns_string};
     // SAFETY: the key wry sets at build time on every supported macOS; main thread.
-    unsafe { view.webview().setValue_forKey(Some(&NSNumber::numberWithBool(on)), ns_string!("drawsBackground")) };
+    #[cfg(not(feature = "mas"))]
+    unsafe {
+        view.webview().setValue_forKey(Some(&NSNumber::numberWithBool(on)), ns_string!("drawsBackground"))
+    };
 }
 
 /// Puts the compiled rule lists on a webview (or takes them off while ad blocking is off).
