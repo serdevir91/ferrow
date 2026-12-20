@@ -248,7 +248,6 @@ window.F = {
     $('star').title = s.bookmarked ? 'Remove bookmark' : 'Bookmark this page';
     $('starpath').setAttribute('d', s.bookmarked ? STAR : STAR_O);
     $('store').style.display = s.store ? 'flex' : 'none';
-    $('ext').style.display = s.mac ? 'none' : '';
     $('count').textContent = s.blocked;
     $('agent').style.display = s.agent ? 'flex' : 'none';
     $('shield').classList.toggle('disabled', !s.adblock);
@@ -327,7 +326,7 @@ $('reload').onclick = () => send({t: 'reload'});
 $('home').onclick = () => send({t: 'home'});
 $('menu').onclick = () => send({t: 'settings'});
 $('shield').onclick = () => send({t: 'stats'});
-$('ext').onclick = () => send({t: 'extensions'});
+$('ext').onclick = () => { const r = $('ext').getBoundingClientRect(); send({t: 'extMenu', data: [r.left, r.top, r.width, r.height].join(',')}); };
 $('star').onclick = () => send({t: 'bookmark'});
 $('store').onclick = () => send({t: 'storeInstall'});
 $('update').onclick = () => send({t: 'openUpdate'});

@@ -467,7 +467,7 @@ impl App {
     }
 
     /// Shows a native popup menu at the cursor (modal on both platforms), then handles the pick.
-    fn popup(&mut self, menu: &muda::Menu) {
+    pub fn popup(&mut self, menu: &muda::Menu) {
         #[cfg(any(windows, target_os = "macos"))]
         use muda::ContextMenu as _;
         // SAFETY: the window handle belongs to the live tao window on the UI thread.
@@ -490,6 +490,10 @@ impl App {
     pub fn on_menu(&mut self, id: &str) -> bool {
         if let Some(rest) = id.strip_prefix("profile:") {
             self.on_profile_menu(rest);
+            return true;
+        }
+        if let Some(rest) = id.strip_prefix("ext:") {
+            self.on_ext_menu(rest);
             return true;
         }
         let mut it = id.splitn(3, ':');

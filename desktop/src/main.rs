@@ -13,6 +13,7 @@ mod profiles;
 mod shell;
 mod sidebar;
 mod downloads;
+mod ext;
 #[cfg(target_os = "macos")]
 mod mac;
 mod stats;
@@ -104,6 +105,8 @@ enum Ev {
     AgentStatus(String),
     /// Google Drive sync (`sync_ui.rs`).
     Sync(sync_ui::SyncEv),
+    /// Chrome extensions (`ext/`).
+    Ext(ext::ExtEv),
 }
 
 #[derive(Deserialize)]
@@ -210,6 +213,8 @@ struct App {
     profile_status: String,
     /// Google Drive sync of this profile.
     sync: sync_ui::SyncUi,
+    /// Chrome extensions: install/update state, macOS runtime state.
+    exts: ext::Exts,
 }
 
 
@@ -309,12 +314,13 @@ impl App {
             builder.with_browser_extensions_enabled(true)
         };
         #[cfg(target_os = "macos")]
-        let builder = mac::tab_builder(builder);
+        let builder = ext::rt_mac::tab_builder(mac::tab_builder(builder));
         let view = builder
             .with_bounds(bounds)
             .with_custom_protocol("ferrow".into(), serve)
             .with_initialization_script(KEYS_JS)
             .with_initialization_script(agent::HOOK_JS)
+            .with_initialization_script_for_main_only(ext::STORE_JS, true)
             .with_ipc_handler(move |req: Request<String>| {
                 let _ = p1.send_event(Ev::TabIpc(id, req.body().clone(), req.uri().to_string()));
             })
@@ -341,7 +347,10 @@ impl App {
             let _ = win::attach(&view, t.page.clone(), t.blocked.clone(), t.private);
         }
         #[cfg(target_os = "macos")]
-        mac::attach_rules(&view);
+        {
+            mac::attach_rules(&view);
+            ext::rt_mac::attach_tab(&view, id, private);
+        }
         // Load only after the hooks are in place so the first page is filtered too.
         view.load_url(&load_target(&self.tabs[idx].url))?;
         Ok(view)
@@ -464,11 +473,10 @@ impl App {
             .get(self.active)
             .map(|t| (if is_internal(&t.url) { String::new() } else { t.url.clone() }, t.blocked.load(Ordering::Relaxed)))
             .unwrap_or_default();
-        let store = ferrow_core::crx::store_id(&url).is_some();
-        // Extensions need WebView2: no store chip or extensions button on Mac.
-        let mac = cfg!(target_os = "macos");
+        // The store page has its own "Add to Ferrow" button; the toolbar chip stays as a fallback.
+        let store = ext::store_page_id(&url).is_some();
         let mut state = serde_json::json!({
-            "tabs": tabs, "url": url, "blocked": blocked, "private": self.active_private(), "store": store && !self.ext_busy && !mac, "mac": mac,
+            "tabs": tabs, "url": url, "blocked": blocked, "private": self.active_private(), "store": store && !self.ext_busy && !self.active_private(),
             "adblock": blocking::enabled(), "update": self.update.as_ref().map(|r| r.tag.clone()), "updating": self.updating,
             "downloads": downloads::badge(), "agent": agent::active(), "profile": self.profile_chip(),
         });
@@ -515,28 +523,6 @@ impl App {
         d
     }
 
-    /// Installed extensions: folders on disk merged with what WebView2 reports.
-    fn extensions_state(&self) -> serde_json::Value {
-        let on_disk = ferrow_core::crx::list(&self.ext_root());
-        let ids = self.ext_ids();
-        let list: Vec<_> = on_disk
-            .iter()
-            .map(|u| {
-                let wid = ids.get(&u.id).cloned().unwrap_or_else(|| u.id.clone());
-                let live = self.ext_list.as_ref().and_then(|l| l.iter().find(|(i, _, _)| *i == wid));
-                serde_json::json!({
-                    "id": wid, "folder": u.id, "name": u.name, "version": u.version, "description": u.description,
-                    "options": u.options, "popup": u.popup,
-                    "enabled": live.map(|l| l.2), "installed": live.is_some(),
-                })
-            })
-            .collect();
-        serde_json::json!({
-            "list": list, "supported": self.ext_list.is_some() || cfg!(not(any(windows, target_os = "macos"))), "busy": self.ext_busy, "status": self.ext_status,
-            "note": EXTENSIONS_NOTE,
-        })
-    }
-
     /// Asks WebView2 for the installed extensions (answer arrives as `Ev::ExtList`).
     fn refresh_extensions(&self) {
         #[cfg(windows)]
@@ -548,39 +534,6 @@ impl App {
         }
         #[cfg(not(windows))]
         let _ = self.proxy.send_event(Ev::ExtList(None));
-    }
-
-    /// Downloads (Web Store link or id, .crx / .zip URL) or takes `bytes`, then unpacks off the UI thread.
-    fn install_extension(&mut self, source: &str, bytes: Option<Vec<u8>>) {
-        if self.ext_busy {
-            return;
-        }
-        let store = ferrow_core::crx::store_id(source);
-        if bytes.is_none() && store.is_none() && !source.starts_with("http") {
-            self.ext_status = "Paste a Chrome Web Store link or extension id.".into();
-            self.render_settings();
-            return;
-        }
-        self.ext_busy = true;
-        self.ext_status = "Downloading extension…".into();
-        self.render_settings();
-        self.render();
-        let (p, root, source) = (self.proxy.clone(), self.ext_root(), source.to_string());
-        std::thread::spawn(move || {
-            let bytes = match bytes {
-                Some(b) => Ok(b),
-                None => {
-                    let url = store.as_deref().map(ferrow_core::crx::download_url).unwrap_or(source);
-                    ureq::get(&url)
-                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
-                        .call()
-                        .map_err(|e| format!("Download failed: {e}"))
-                        .and_then(|mut r| r.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(|e| format!("Download failed: {e}")))
-                }
-            };
-            let res = bytes.and_then(|b| ferrow_core::crx::unpack(&b, store.as_deref(), &root));
-            let _ = p.send_event(Ev::ExtUnpacked(res));
-        });
     }
 
     /// Extension folder name to WebView2 extension id (they differ for packages without a key).
@@ -674,6 +627,7 @@ impl App {
             "ready" => {
                 // The chrome reports the webviews' user agent; the download engine sends it too.
                 downloads::set_user_agent(&m.data);
+                ext::set_user_agent(&m.data);
                 self.render()
             }
             "new" => self.new_tab(HOME),
@@ -702,10 +656,12 @@ impl App {
             "incognito" => self.open_tab(HOME, true),
             "stats" => self.open_page(STATS),
             "extensions" => self.open_page(EXTENSIONS),
+            "extMenu" => self.ext_menu(&m.data),
             "downloads" => self.open_page(DOWNLOADS),
             "storeInstall" => {
-                let url = self.tabs.get(self.active).map(|t| t.url.clone()).unwrap_or_default();
-                self.install_extension(&url, None);
+                if let Some(id) = self.tabs.get(self.active).map(|t| t.id) {
+                    self.ext_store_add(id);
+                }
             }
             "settings" => self.open_settings(),
             "adblock" => self.toggle_adblock(),
@@ -743,16 +699,20 @@ impl App {
             self.mac_requests(tab, &m.data);
             return;
         }
+        // "Add to Ferrow" on a Chrome Web Store page (the id comes from the tab's URL).
+        if m.t == "storeAdd" && ext::store_page_id(&logical_url(uri)).is_some() {
+            self.ext_store_add(tab);
+            return;
+        }
         // Everything else only from Ferrow's own pages.
         if !is_internal(uri) {
             return;
         }
+        if self.on_ext_page_msg(&m) {
+            return;
+        }
         match m.t.as_str() {
             "settingsReady" | "statsReady" => self.render_settings(),
-            "extReady" => {
-                self.render_settings();
-                self.refresh_extensions();
-            }
             "statsReset" => {
                 stats::reset();
                 self.render_settings();
@@ -768,60 +728,6 @@ impl App {
             "profile" => self.on_profile_msg(&m),
             "sync" => self.on_sync_msg(&m),
             "dl" => downloads::ipc(&m.k, &m.data),
-            "extInstall" => self.install_extension(&m.url, None),
-            "extFile" => {
-                use base64::Engine as _;
-                let b64 = m.data.split_once(',').map(|(_, d)| d).unwrap_or(&m.data);
-                match base64::engine::general_purpose::STANDARD.decode(b64) {
-                    Ok(b) => self.install_extension(&m.url, Some(b)),
-                    Err(_) => {
-                        self.ext_status = "Could not read the file.".into();
-                        self.render_settings();
-                    }
-                }
-            }
-            "extEnable" => {
-                #[cfg(windows)]
-                {
-                    let p = self.proxy.clone();
-                    let ui = &self.ui;
-                    win::enable_extension(ui, &m.ext, m.on, move || {
-                        let _ = p.send_event(Ev::ExtAdded(Ok(String::new())));
-                    });
-                }
-            }
-            "extRemove" => {
-                let ids = self.ext_ids();
-                let folder = ferrow_core::crx::list(&self.ext_root()).into_iter().find(|u| u.id == m.ext || ids.get(&u.id) == Some(&m.ext));
-                let dir = folder.as_ref().map(|u| u.dir.clone());
-                if let Some(u) = &folder {
-                    self.save_ext_ids(&u.id, None);
-                }
-                self.ext_status = "Extension removed.".into();
-                #[cfg(windows)]
-                {
-                    let p = self.proxy.clone();
-                    win::remove_extension(&self.ui, &m.ext, move || {
-                        // WebView2 no longer uses the folder once the extension is removed.
-                        if let Some(d) = dir {
-                            let _ = std::fs::remove_dir_all(d);
-                        }
-                        let _ = p.send_event(Ev::ExtAdded(Ok(String::new())));
-                    });
-                }
-                #[cfg(not(windows))]
-                if let Some(d) = dir {
-                    let _ = std::fs::remove_dir_all(d);
-                }
-                self.render_settings();
-            }
-            "extPage" => {
-                // Options or popup page of an extension, in a normal tab.
-                if !m.ext.is_empty() && !m.url.is_empty() {
-                    let url = format!("chrome-extension://{}/{}", m.ext, m.url.trim_start_matches('/'));
-                    self.new_tab(&url);
-                }
-            }
             "adblock" => self.toggle_adblock(),
             "makeDefault" => {
                 system::make_default();
@@ -942,11 +848,6 @@ fn smoke_install_extension(app: &App) {
 }
 
 #[cfg(target_os = "macos")]
-const EXTENSIONS_NOTE: &str = mac::EXTENSIONS_NOTE;
-#[cfg(not(target_os = "macos"))]
-const EXTENSIONS_NOTE: &str = "";
-
-#[cfg(target_os = "macos")]
 fn mac_probe_blocked() -> bool {
     mac::smoke_probe_blocked()
 }
@@ -1042,6 +943,8 @@ fn main() {
         .build(&event_loop)
         .expect("window");
 
+    // Extension popup (and on macOS the options and hidden background windows).
+    ext::create_windows(&event_loop, &proxy);
     let mut ctx = WebContext::new(Some(data.join("WebView2")));
     look::set_current(&look);
     let ui = shell::chrome_view(&window, &mut ctx, &proxy, "bar", shell::to_rect(layout::Px { x: 0, y: 0, w: 1, h: 1 })).expect("ui webview");
@@ -1076,8 +979,14 @@ fn main() {
         profile_read: Instant::now(),
         profile_status: String::new(),
         sync: sync_ui::SyncUi::load(&data),
+        exts: ext::Exts::load(&data),
     };
     app.relayout();
+    // Extensions first, so the session's tabs get their scripts from the first page load.
+    #[cfg(target_os = "macos")]
+    if smoke_url.is_none() {
+        app.ext_start();
+    }
 
     let mut smoke_url = smoke_url;
     // A smoke run never writes the session, not even when NSApp ends the loop.
@@ -1165,6 +1074,8 @@ fn main() {
                     }
                 }
             }
+            // Extension windows (popup, options, background host) are not the browser window.
+            Event::WindowEvent { window_id, ref event, .. } if ext::window_event(window_id, event) => {}
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Ev::Quit) => {
                 app.save_session();
                 stats::save();
@@ -1247,12 +1158,25 @@ fn main() {
                         #[cfg(windows)]
                         {
                             let (p, folder) = (app.proxy.clone(), u.id.clone());
-                            win::add_extension(&app.ui, &u.dir, move |r| {
-                                let _ = p.send_event(Ev::ExtAdded(r.map(|e| format!("{folder}\n{}\n{}", e.id, e.name))));
-                            });
+                            let wid = app.ext_ids().get(&u.id).cloned();
+                            let live = wid.as_ref().is_some_and(|w| app.ext_list.as_ref().is_some_and(|l| l.iter().any(|(i, _, _)| i == w)));
+                            match wid.filter(|_| live) {
+                                // Already in WebView2 (reinstall / update in place): off and on reloads the folder.
+                                Some(w) => {
+                                    let (p2, name, w2) = (p.clone(), u.name.clone(), w.clone());
+                                    win::enable_extension(&app.ui, &w, false, move || {
+                                        let _ = p2.send_event(Ev::Ext(ext::ExtEv::Reenable(w2.clone())));
+                                        let _ = p2.send_event(Ev::ExtAdded(Ok(format!("{folder}\n{w2}\n{name}"))));
+                                    });
+                                }
+                                None => win::add_extension(&app.ui, &u.dir, move |r| {
+                                    let _ = p.send_event(Ev::ExtAdded(r.map(|e| format!("{folder}\n{}\n{}", e.id, e.name))));
+                                }),
+                            }
                         }
                         #[cfg(not(windows))]
                         {
+                            app.ext_installed(&u.id);
                             let _ = app.proxy.send_event(Ev::ExtAdded(Ok(format!("{}\n{}\n{}", u.id, u.id, u.name))));
                         }
                     }
@@ -1271,6 +1195,7 @@ fn main() {
                             let (folder, wid, name) = (it.next().unwrap_or_default(), it.next().unwrap_or_default(), it.next().unwrap_or_default());
                             app.save_ext_ids(folder, Some(wid));
                             app.ext_status = format!("{name} is installed. Reload open pages to use it.");
+                            app.render();
                             app.ext_busy = false;
                             app.open_page(EXTENSIONS);
                         }
@@ -1353,6 +1278,7 @@ fn main() {
                 }
                 Ev::Agent(cmd, tx) => app.on_agent(cmd, tx),
                 Ev::Sync(ev) => app.on_sync_ev(ev),
+                Ev::Ext(ev) => app.on_ext_ev(ev),
                 Ev::AgentStatus(msg) => {
                     app.agent_status = msg;
                     app.render_settings();
@@ -1385,6 +1311,7 @@ fn main() {
                 }
                 Ev::Tick => {
                     app.sync_tick();
+                    app.ext_tick();
                     if app.profile_read.elapsed() > Duration::from_secs(5) {
                         // Another profile's settings may have renamed or recoloured this one.
                         app.refresh_profiles();
