@@ -39,7 +39,11 @@ use tao::window::{Window, WindowBuilder};
 use wry::http::{Request, Response};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
+#[cfg(not(feature = "mas"))]
 const VERSION: &str = "0.0.21-beta";
+/// The App Store has its own version numbers (no "beta"): scripts/build_mas.sh sets it.
+#[cfg(feature = "mas")]
+const VERSION: &str = env!("FERROW_MAS_VERSION");
 const MAX_LIVE: usize = 6;
 const HOME: &str = "ferrow://home/";
 const HOME_PRIVATE: &str = "ferrow://home/?incognito";
@@ -862,7 +866,12 @@ fn mac_probe_blocked() -> bool {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    #[cfg_attr(not(feature = "mas"), allow(unused_mut))]
+    let mut args: Vec<String> = std::env::args().collect();
+    #[cfg(feature = "mas")]
+    if !args.iter().any(|a| a.starts_with("--profile") || a == "--mcp") {
+        args.extend(profiles::handed_over_args());
+    }
     // `--profile <id>`: that profile's data folder (default profile = the usual one).
     let data = match profiles::init(&args) {
         Ok(d) => d,
@@ -892,6 +901,7 @@ fn main() {
     if smoke_url.is_none() && !args.iter().any(|a| a == "--new-instance" || a == "--update-test" || a == "--update-marker") && agent::forward(&data, &targets) {
         return;
     }
+    #[cfg(not(feature = "mas"))]
     if let Some(v) = args.iter().position(|a| a == "--update-test").and_then(|i| args.get(i + 1)) {
         std::process::exit(update::self_test(v, &data));
     }
@@ -1270,6 +1280,7 @@ fn main() {
                     if manual {
                         app.status = match &tag {
                             Some(r) => format!("Ferrow {} is available. Click \"Update to {}\" in the toolbar to install it.", r.tag, r.tag),
+                            None if cfg!(feature = "mas") => "The App Store keeps Ferrow up to date.".into(),
                             None if update::store_package() => "Microsoft Store keeps Ferrow up to date.".into(),
                             None => "Ferrow is up to date.".into(),
                         };

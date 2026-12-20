@@ -1,0 +1,46 @@
+--- a/src/wkwebview/mod.rs	2026-12-20 18:14:11
++++ b/src/wkwebview/mod.rs	2026-12-20 18:14:11
+@@ -414,6 +414,7 @@
+ 
+       // NOTE: Private API on macOS — `allowsPictureInPictureMediaPlayback` is a private KVC key on WKPreferences.
+       // On iOS it's public <https://developer.apple.com/documentation/webkit/wkwebviewconfiguration/allowspictureinpicturemediaplayback>
++      #[cfg(target_os = "ios")]
+       _preference.setValue_forKey(
+         Some(&_yes),
+         ns_string!("allowsPictureInPictureMediaPlayback"),
+@@ -442,7 +443,7 @@
+       if attributes.transparent || attributes.background_color.is_some() {
+         let no = NSNumber::numberWithBool(false);
+         // TODO: Check if this property exists or is used on iOS
+-        config.setValue_forKey(Some(&no), ns_string!("drawsBackground"));
++        let _ = no; // Mac App Store: no private keys
+       }
+ 
+       if (cfg!(target_os = "macos") && (version.0 > 12 || (version.0 == 12 && version.1 >= 3)))
+@@ -455,7 +456,6 @@
+         // NOTE: Private API — `fullScreenEnabled` is a private KVC key on WKPreferences.
+         // This is the private API alternative to setElementFullscreenEnabled above that also works on older macOS/iOS versions.
+         // TODO: Remove this for Tauri v3?
+-        _preference.setValue_forKey(Some(&_yes), ns_string!("fullScreenEnabled"));
+       }
+ 
+       #[cfg(target_os = "macos")]
+@@ -617,7 +617,6 @@
+         }
+         // NOTE: Private API — `developerExtrasEnabled` is a private KVC key on WKPreferences.
+         // This enables the in-webview devtools
+-        _preference.setValue_forKey(Some(&_yes), ns_string!("developerExtrasEnabled"));
+       }
+ 
+       // See `CONTROLLER_REF_COUNT`.
+@@ -1088,10 +1087,6 @@
+       // Disable the default white background using the same drawsBackground KVC key
+       // as the `transparent` feature. On the webview instance (vs config) for runtime changes.
+       // NOTE: Private API — `drawsBackground` is a private KVC key on WKWebView instance.
+-      let no = NSNumber::numberWithBool(false);
+-      self
+-        .webview
+-        .setValue_forKey(Some(&no), ns_string!("drawsBackground"));
+ 
+       let (os_major_version, _, _) = util::operating_system_version();
+       if os_major_version >= 12 {

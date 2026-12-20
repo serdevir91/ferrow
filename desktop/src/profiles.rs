@@ -353,6 +353,21 @@ fn open_with(id: &str, signin: bool) -> Result<(), String> {
 /// Start argument: begin the Google sign-in for sync once the window is up.
 pub const SIGNIN_ARG: &str = "--sync-signin";
 
+#[cfg(feature = "mas")]
+fn handoff_path(base: &Path) -> PathBuf {
+    base.join("start-args.json")
+}
+
+/// Mac App Store build: arguments `start_with` left for this new instance (one use, 20 s).
+#[cfg(feature = "mas")]
+pub fn handed_over_args() -> Vec<String> {
+    let p = handoff_path(&base_dir());
+    let fresh = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() < 20);
+    let args = std::fs::read_to_string(&p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let _ = std::fs::remove_file(&p);
+    if fresh { args } else { Vec::new() }
+}
+
 /// Starts a Ferrow process for profile `id` (`background`: macOS does not bring it to the front).
 /// macOS goes through LaunchServices with `-n` (a new instance of the bundle, with arguments);
 /// with `FERROW_DATA` set (tests) or outside a bundle the binary starts directly.
@@ -364,6 +379,12 @@ fn start_with(id: &str, background: bool, extra: &[&str]) -> std::io::Result<()>
     let exe = std::env::current_exe()?;
     let mut args = vec!["--profile".to_string(), id.to_string()];
     args.extend(extra.iter().map(|a| a.to_string()));
+    // The sandbox ignores arguments for a new app instance: the request waits in a file instead.
+    #[cfg(feature = "mas")]
+    if std::env::var_os("FERROW_DATA").is_none() {
+        std::fs::write(handoff_path(&base_dir()), serde_json::to_string(&args)?)?;
+        return if crate::mac::open_new_instance(background) { Ok(()) } else { Err(std::io::Error::other("Ferrow is not in an app bundle")) };
+    }
     #[cfg(target_os = "macos")]
     if let Some(app) = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).filter(|_| std::env::var_os("FERROW_DATA").is_none()) {
         let mut c = std::process::Command::new("/usr/bin/open");

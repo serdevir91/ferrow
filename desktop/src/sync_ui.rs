@@ -548,12 +548,17 @@ impl App {
 fn open_external(url: &str) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
+        #[cfg(feature = "mas")]
+        return if crate::mac::open_in_safari(url) { Ok(()) } else { Err(std::io::Error::other("Safari did not open")) };
         // `open <url>` would come back to Ferrow when it is the default browser.
+        #[cfg(not(feature = "mas"))]
+        {
         let mut c = std::process::Command::new("/usr/bin/open");
         if crate::system::is_default() {
             c.args(["-b", "com.apple.Safari"]);
         }
         c.arg(url).spawn().map(|_| ())
+        }
     }
     #[cfg(windows)]
     {

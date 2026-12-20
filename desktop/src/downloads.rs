@@ -440,14 +440,11 @@ pub fn ipc(k: &str, data: &str) {
 
 /// Opens a file with its app, or shows it in the file manager (`reveal`).
 fn open_path(p: &Path, reveal: bool) {
+    #[cfg(not(target_os = "macos"))]
     use std::process::Command;
     #[cfg(target_os = "macos")]
     {
-        let mut c = Command::new("open");
-        if reveal {
-            c.arg("-R");
-        }
-        let _ = c.arg(p).spawn();
+        crate::mac::open_file(p, reveal);
     }
     #[cfg(windows)]
     {

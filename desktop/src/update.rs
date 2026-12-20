@@ -60,9 +60,10 @@ pub fn store_package() -> bool {
     unsafe { GetCurrentPackageFullName(&mut len, std::ptr::null_mut()) != APPMODEL_ERROR_NO_PACKAGE }
 }
 
+/// True in the Mac App Store build (the App Store updates it).
 #[cfg(not(windows))]
 pub fn store_package() -> bool {
-    false
+    cfg!(feature = "mas")
 }
 
 fn newer_release_from(api: &str, current: &str) -> Option<Release> {

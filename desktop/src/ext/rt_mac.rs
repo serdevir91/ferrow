@@ -448,7 +448,7 @@ pub fn unload(id: &str) {
 
 fn ui_language() -> String {
     // The macOS preferred language (en-US style).
-    let out = std::process::Command::new("defaults").args(["read", "-g", "AppleLanguages"]).output().ok();
+    let out = std::process::Command::new("/usr/bin/defaults").args(["read", "-g", "AppleLanguages"]).output().ok();
     out.and_then(|o| {
         let s = String::from_utf8_lossy(&o.stdout).to_string();
         s.split('"').nth(1).map(str::to_string).or_else(|| s.lines().nth(1).map(|l| l.trim().trim_end_matches(',').to_string()))

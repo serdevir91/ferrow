@@ -959,7 +959,54 @@ pub fn is_default_browser() -> bool {
     h.eq_ignore_ascii_case(BUNDLE_ID)
 }
 
+/// `url` in Safari (Google sign-in fallback of the sandboxed build).
+#[cfg(feature = "mas")]
+pub fn open_in_safari(url: &str) -> bool {
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceOpenConfiguration};
+    let ws = NSWorkspace::sharedWorkspace();
+    let Some(u) = NSURL::URLWithString(&NSString::from_str(url)) else { return false };
+    let Some(app) = ws.URLForApplicationWithBundleIdentifier(&NSString::from_str("com.apple.Safari")) else { return false };
+    let list = objc2_foundation::NSArray::from_retained_slice(&[u]);
+    ws.openURLs_withApplicationAtURL_configuration_completionHandler(&list, &app, &NSWorkspaceOpenConfiguration::configuration(), None);
+    true
+}
+
+/// A second instance of this app (the sandbox allows it, but drops the arguments).
+#[cfg(feature = "mas")]
+pub fn open_new_instance(background: bool) -> bool {
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceOpenConfiguration};
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(app) = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")) else { return false };
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&app.to_string_lossy()));
+    let c = NSWorkspaceOpenConfiguration::configuration();
+    c.setCreatesNewApplicationInstance(true);
+    c.setActivates(!background);
+    NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(&url, &c, None);
+    true
+}
+
+/// Opens a file with its app, or selects it in Finder (`reveal`).
+pub fn open_file(p: &Path, reveal: bool) {
+    use objc2_app_kit::NSWorkspace;
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
+    let ws = NSWorkspace::sharedWorkspace();
+    if reveal {
+        ws.activateFileViewerSelectingURLs(&objc2_foundation::NSArray::from_retained_slice(&[url]));
+    } else {
+        ws.openURL(&url);
+    }
+}
+
+/// The sandbox refuses the LaunchServices call: System Settings > Desktop & Dock has the choice.
+#[cfg(feature = "mas")]
+pub fn make_default_browser() {
+    if let Some(u) = NSURL::URLWithString(&NSString::from_str("x-apple.systempreferences:com.apple.Desktop-Settings.extension")) {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&u);
+    }
+}
+
 /// Asks macOS to make Ferrow the default browser (macOS shows its own confirmation).
+#[cfg(not(feature = "mas"))]
 pub fn make_default_browser() {
     let id = NSString::from_str(BUNDLE_ID);
     for s in ["http", "https"] {
