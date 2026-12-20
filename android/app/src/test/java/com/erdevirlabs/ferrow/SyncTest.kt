@@ -169,6 +169,24 @@ class SyncCycleTest {
     private fun drive() = SyncDrive(TestTokens("$base/token"), "$base/drive/v3", "$base/upload/drive/v3")
     private fun need() = assumeTrue("needs libferrow host build + python3", native && base.isNotEmpty())
 
+    /** The fake userinfo endpoint, the photo without a token, and what is not accepted as a photo. */
+    @Test fun accountPhoto() {
+        assumeTrue("needs python3", base.isNotEmpty())
+        fun mode(m: String) = (URL("$base/_photo?mode=$m").openConnection() as HttpURLConnection).run { requestMethod = "POST"; responseCode }
+        val token = TestTokens("$base/token").get()
+        mode("userinfo")
+        val png = AccountPhoto.fetch(token, base)
+        assertTrue(png != null && AccountPhoto.isPhoto(png))
+        // No picture = null; a refused token is told apart (it gets one retry).
+        mode("none")
+        assertNull(AccountPhoto.fetch(token, base))
+        org.junit.Assert.assertThrows(SyncAuthException::class.java) { AccountPhoto.fetch("wrong", base) }
+        mode("idtoken")
+        assertFalse(AccountPhoto.isPhoto("<svg xmlns='x'></svg>".toByteArray()))
+        assertEquals("https://h/a=s256-c", AccountPhoto.sized("https://h/a=s96-c"))
+        assertEquals("https://h/a?x=1", AccountPhoto.sized("https://h/a?x=1"))
+    }
+
     @Test fun bookmarksHistoryNotesTabsPasswordsTravel() {
         need()
         val d = drive()

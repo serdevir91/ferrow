@@ -1,10 +1,13 @@
 package com.erdevirlabs.ferrow
 
 import android.app.Activity
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.text.TextUtils
+import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
@@ -14,9 +17,9 @@ import android.widget.LinearLayout
 import android.widget.PopupMenu
 
 /**
- * Main menu "Profiles" sheet: list (current marked, tap = switch to that profile's window), add,
- * rename, delete, and "Copy data from another profile". [onCopied] runs after a copy (settings may
- * have changed).
+ * Main menu "Profiles" sheet: the current profile on top (photo, account, sync state, quick actions), the
+ * other profiles as cards (tap = switch to that profile's window), add, and "Copy data from another
+ * profile". [onCopied] runs after a copy (settings may have changed).
  */
 class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCopied: () -> Unit) {
     private val pal = ui.pal
@@ -24,83 +27,131 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
 
     private fun color(key: String) = Palette.ACCENTS[key] ?: Palette.ACCENTS.getValue("sky")
 
-    private fun dot(key: String, letter: String) = FrameLayout(act).apply {
-        background = ui.round(color(key), 10)
-        addView(ui.text(letter.take(1).uppercase(), 15f, Palette(0, 0, 0, 0, 0, 0, 0, color(key), false).onAccent, bold = true).apply {
-            gravity = Gravity.CENTER
-        }, FrameLayout.LayoutParams(-1, -1))
-        layoutParams = LinearLayout.LayoutParams(ui.dp(36), ui.dp(36)).apply { marginEnd = ui.dp(14) }
+    private fun avatar(info: Profiles.Info, size: Int, letter: Float) = AccountPhoto.view(ui, info.slot, info.name, color(info.color), size, letter).apply {
+        (layoutParams as LinearLayout.LayoutParams).marginEnd = ui.dp(14)
     }
 
     fun show() {
         val list = Profiles.list(act)
         val me = list.firstOrNull { it.slot == Profile.slot } ?: list.first()
         val sh = Sheet(ui)
-        sh.title("Profiles", "You are in ${me.name}", R.drawable.ic_profile, color(me.color))
-        sh.note("Each profile has its own sign-ins, cookies, history, bookmarks, passwords, settings and tabs. Downloads are shared.")
-        sh.label("Profiles")
-        for (info in list) {
-            val current = info.slot == Profile.slot
-            val email = Sync.accountOf(act, info.slot)
-            val state = when {
-                current -> "Current"
-                Profile.running(act, info.slot) -> "Open"
-                info.slot == 0 -> "Default profile"
-                else -> null
-            }
-            val sub = listOfNotNull(state, email.ifEmpty { "Not signed in" }).joinToString(" · ")
-            val more = ui.icon(R.drawable.ic_more, 40, 9, pal.dim, "More") {}
-            val row = LinearLayout(act).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = ui.dp(56)
-                setPadding(ui.dp(4), ui.dp(6), 0, ui.dp(6))
-                background = ui.ripple(if (current) ui.round(ui.tint(color(info.color), 0x22), 10) else null, 10)
-                addView(dot(info.color, info.name))
-                addView(LinearLayout(act).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(ui.text(info.name, 15.5f, pal.fg, bold = current).apply { setSingleLine() })
-                    addView(ui.text(sub, 12.5f, if (current) color(info.color) else pal.dim).apply { setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END })
-                }, LinearLayout.LayoutParams(0, -2, 1f))
-                if (email.isEmpty()) addView(ui.text("Sign in", 13f, color(info.color), bold = true).apply {
-                    setPadding(ui.dp(10), ui.dp(8), ui.dp(6), ui.dp(8))
-                    contentDescription = "Link a Google account to ${info.name}"
-                    setOnClickListener { sh.dismiss(); Profile.linkAccount(act, info.slot) }
-                })
-                addView(more)
-                contentDescription = info.name
-                setOnClickListener {
-                    sh.dismiss()
-                    if (!current) Profile.open(act, info.slot)
-                }
-            }
-            more.setOnClickListener { menu(sh, more, info, current) }
-            sh.body.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(2) })
+        val hero = FrameLayout(act)
+        hero.addView(hero(sh, me))
+        sh.body.addView(hero, LinearLayout.LayoutParams(-1, -2))
+        // Sync state and photo change while the sheet is open.
+        val refresh: () -> Unit = {
+            if (!act.isFinishing) { hero.removeAllViews(); hero.addView(hero(sh, me)); Motion.pressAll(hero) }
         }
-        if (list.size <= Profile.MAX) sh.button("Add profile", primary = true) { sh.dismiss(); edit(null) }
+        Sync.addListener(refresh)
+        sh.onDismiss = { Sync.removeListener(refresh) }
+        val others = list.filter { it.slot != me.slot }
+        if (others.isNotEmpty()) sh.label("Other profiles")
+        for (info in others) sh.body.addView(card(sh, info), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(8) })
+        if (list.size <= Profile.MAX) sh.item(R.drawable.ic_add, "Add profile", "Own sign-ins, history, passwords, settings and tabs") { sh.dismiss(); edit(null) }
         if (list.size > 1) sh.item(R.drawable.ic_copy, "Copy data from another profile", "Bookmarks, history, passwords, notes, settings, user scripts") {
             sh.dismiss(); copySheet()
         }
         sh.show()
     }
 
-    private fun menu(sh: Sheet, anchor: View, info: Profiles.Info, current: Boolean) {
+    /** The current profile: large avatar, name, account, sync state and its quick actions. */
+    private fun hero(sh: Sheet, me: Profiles.Info): View {
+        val email = Sync.account()
+        val err = if (email.isEmpty()) "" else Sync.error()
+        val last = Sync.lastSync()
+        val state = when {
+            email.isEmpty() -> "Not synced"
+            Sync.busy -> "Syncing…"
+            err.isNotEmpty() -> err
+            last > 0 && System.currentTimeMillis() - last < 60_000 -> "Synced just now"
+            last > 0 -> "Synced " + DateUtils.getRelativeTimeSpanString(last)
+            else -> "First sync pending"
+        }
+        val actions = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
+        fun button(label: String, primary: Boolean = false, f: () -> Unit) {
+            actions.addView(ui.text(label, 13.5f, if (primary) Palette.on(color(me.color)) else pal.fg, bold = true).apply {
+                gravity = Gravity.CENTER
+                setSingleLine()
+                setPadding(ui.dp(8), 0, ui.dp(8), 0)
+                background = ui.ripple(ui.round(if (primary) color(me.color) else ui.tint(pal.fg, 0x14), 10), 10)
+                setOnClickListener { f() }
+            }, LinearLayout.LayoutParams(0, ui.dp(44), if (primary && email.isEmpty()) 2f else 1f).apply { if (actions.childCount > 0) marginStart = ui.dp(8) })
+        }
+        if (email.isEmpty()) button("Link Google account", primary = true) { sh.dismiss(); Profile.linkAccount(act, me.slot) }
+        else {
+            button("Sync now", primary = true) { if (!Sync.busy) Sync.syncNow() }
+            button("Account") { sh.dismiss(); accountSheet(me) }
+        }
+        button("Edit") { sh.dismiss(); edit(me) }
+        return LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
+            background = ui.round(ui.tint(color(me.color), if (pal.light) 0x2A else 0x24), 10)
+            addView(ui.row(avatar(me, 72, 30f)).apply {
+                addView(LinearLayout(act).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(line(me.name, 20f, pal.fg, bold = true))
+                    addView(line(email.ifEmpty { "No Google account" }, 13.5f, pal.fg))
+                    addView(line(state, 12.5f, if (err.isNotEmpty() && !Sync.busy) 0xFFE5484D.toInt() else pal.dim).apply { setPadding(0, ui.dp(2), 0, 0) })
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            })
+            addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(14) })
+            contentDescription = "Current profile ${me.name}"
+        }
+    }
+
+    private fun line(s: String, size: Float, color: Int, bold: Boolean = false) = ui.text(s, size, color, bold).apply {
+        setSingleLine(); ellipsize = TextUtils.TruncateAt.END
+    }
+
+    /** Another profile: tap switches to it, the dots open its actions. */
+    private fun card(sh: Sheet, info: Profiles.Info): View {
+        val email = Sync.accountOf(act, info.slot)
+        val more = ui.icon(R.drawable.ic_more, 44, 11, pal.dim, "More for ${info.name}") {}
+        more.setOnClickListener { menu(sh, more, info) }
+        return ui.row(avatar(info, 48, 20f)).apply {
+            setPadding(ui.dp(10), ui.dp(10), ui.dp(4), ui.dp(10))
+            background = ui.ripple(ui.round(pal.pill, 10), 10)
+            addView(LinearLayout(act).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(line(info.name, 16f, pal.fg, bold = true))
+                addView(line(listOfNotNull("Open".takeIf { Profile.running(act, info.slot) }, email.ifEmpty { "No Google account" }).joinToString(" · "), 12.5f, pal.dim))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(more)
+            contentDescription = "Switch to ${info.name}"
+            setOnClickListener { sh.dismiss(); Profile.open(act, info.slot) }
+        }
+    }
+
+    private fun menu(sh: Sheet, anchor: View, info: Profiles.Info) {
+        val linked = Sync.accountOf(act, info.slot).isNotEmpty()
         val pm = PopupMenu(act, anchor)
-        pm.menu.add(0, 4, 0, if (Sync.accountOf(act, info.slot).isEmpty()) "Link Google account" else "Google account and sync")
-        pm.menu.add(0, 1, 0, "Rename")
-        if (!current) pm.menu.add(0, 2, 0, "Open")
-        if (info.slot != 0 && !current) pm.menu.add(0, 3, 0, "Delete")
+        pm.menu.add(0, 2, 0, "Switch to this profile")
+        pm.menu.add(0, 4, 0, if (linked) "Switch Google account" else "Link Google account")
+        pm.menu.add(0, 1, 0, "Name and color")
+        if (info.slot != 0) pm.menu.add(0, 3, 0, "Delete")
         pm.setOnMenuItemClickListener { mi ->
             sh.dismiss()
             when (mi.itemId) {
                 1 -> edit(info)
                 2 -> Profile.open(act, info.slot)
                 3 -> confirmDelete(info)
-                4 -> Profile.linkAccount(act, info.slot)
+                4 -> Profile.linkAccount(act, info.slot, switch = linked)
             }
             true
         }
         pm.show()
+    }
+
+    /** The linked Google account of the current profile. */
+    private fun accountSheet(me: Profiles.Info) {
+        val sh = Sheet(ui)
+        sh.title(me.name, Sync.account(), R.drawable.ic_sync, color(me.color))
+        sh.item(R.drawable.ic_profile, "Switch Google account", "Sync this profile with another account") { sh.dismiss(); Profile.linkAccount(act, me.slot, switch = true) }
+        sh.item(R.drawable.ic_settings, "Sync settings", "What to sync, passphrase, sign out") {
+            sh.dismiss(); act.startActivity(Intent(act, Profile.cls(SyncActivity::class.java)))
+        }
+        sh.show()
     }
 
     /** Name + colour dialog; [info] null = a new profile. */
@@ -134,7 +185,7 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
             addView(colors, LinearLayout.LayoutParams(-1, -2))
             if (info == null) addView(link, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(12) })
         }
-        ui.dialog().setTitle(if (info == null) "New profile" else "Rename profile").setView(box)
+        ui.dialog().setTitle(if (info == null) "New profile" else "Name and color").setView(box)
             .setPositiveButton(if (info == null) "Add" else "Save") { _, _ ->
                 val name = input.text.toString().trim().take(30).ifEmpty { if (info == null) "Profile" else info.name }
                 if (info != null) {
@@ -146,7 +197,7 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
                             .edit().putString("accent", chosen).commit()
                     }
                     Profile.label(act)
-                    notice("Profile renamed")
+                    notice("Profile saved")
                     return@setPositiveButton
                 }
                 notice("Creating $name…")
@@ -203,7 +254,7 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
                 minimumHeight = ui.dp(52)
                 setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
                 background = ui.ripple(null, 10)
-                addView(dot(o.color, o.name))
+                addView(avatar(o, 36, 15f))
                 addView(ui.text(o.name, 15.5f), LinearLayout.LayoutParams(0, -2, 1f))
                 addView(tick, LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)))
                 setOnClickListener { pick(o.slot) }

@@ -26,12 +26,15 @@ data class Palette(
     val stroke: Int, val accent: Int, val light: Boolean,
 ) {
     /** Text color on an accent fill: dark on bright accents (sky), white on the rest. */
-    val onAccent: Int get() {
-        val r = accent shr 16 and 0xFF; val g = accent shr 8 and 0xFF; val b = accent and 0xFF
-        return if (r * 299 + g * 587 + b * 114 > 153_000) 0xFF0B1220.toInt() else 0xFFFFFFFF.toInt()
-    }
+    val onAccent: Int get() = on(accent)
 
     companion object {
+        /** Text color on a fill of [color] (the [onAccent] rule). */
+        fun on(color: Int): Int {
+            val r = color shr 16 and 0xFF; val g = color shr 8 and 0xFF; val b = color and 0xFF
+            return if (r * 299 + g * 587 + b * 114 > 153_000) 0xFF0B1220.toInt() else 0xFFFFFFFF.toInt()
+        }
+
         val ACCENTS = linkedMapOf(
             "sky" to 0xFF38BDF8.toInt(), "orange" to 0xFFFF7A1A.toInt(), "blue" to 0xFF3D8BFF.toInt(), "green" to 0xFF2DBE6C.toInt(),
             "purple" to 0xFF9B6BFF.toInt(), "red" to 0xFFFF4D5E.toInt(), "teal" to 0xFF14B8A6.toInt(),

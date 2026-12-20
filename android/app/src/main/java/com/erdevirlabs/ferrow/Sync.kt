@@ -172,7 +172,7 @@ object Sync {
 
     fun addListener(l: () -> Unit) { listeners.add(l) }
     fun removeListener(l: () -> Unit) { listeners.remove(l) }
-    private fun changed() = main.post { listeners.toList().forEach { it() } }
+    internal fun changed() = main.post { listeners.toList().forEach { it() } }
 
     // ------------------------------------------------------------ account
 
@@ -202,6 +202,7 @@ object Sync {
                 main.post { main.removeCallbacks(soon); main.removeCallbacks(periodic); firstChange = 0 }
                 ShadowDb.get(app).replace(emptyList())
                 cacheDir().deleteRecursively()
+                AccountPhoto.clear(app)
                 cancelJob(app, Profile.slot)
                 // Forget the cached access token (the account itself stays on the phone).
                 if (testServer(app) == null && email.isNotEmpty()) try {
@@ -249,6 +250,7 @@ object Sync {
     private fun foreground() {
         if (!enabled) return
         schedule()
+        AccountPhoto.refresh(app)
         val age = System.currentTimeMillis() - lastSync()
         if (age > STALE_MS) syncSoon(3000)
         main.removeCallbacks(periodic)
