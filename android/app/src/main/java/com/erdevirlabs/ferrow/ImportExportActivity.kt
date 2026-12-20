@@ -26,6 +26,8 @@ import kotlin.concurrent.thread
  */
 open class ImportExportActivity : Activity() {
     private lateinit var ui: Ui
+    private lateinit var screen: Screen
+    private lateinit var rows: Rows
     private lateinit var list: LinearLayout
     private lateinit var status: TextView
     private lateinit var progress: ProgressBar
@@ -39,33 +41,37 @@ open class ImportExportActivity : Activity() {
         val pal = Ui.applyTheme(this, p)
         super.onCreate(savedInstanceState)
         ui = Ui(this, pal)
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, ui.dp(28)) }
-        val top = ui.row(ui.icon(R.drawable.ic_back, desc = "Back") { finish() }, ui.text("Import and export", 19f, pal.fg, bold = true)).apply {
-            setBackgroundColor(pal.bar)
-            setPadding(ui.dp(4), 0, 0, 0)
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pal.bg)
-            addView(top, LinearLayout.LayoutParams(-1, ui.dp(56)))
-            addView(ScrollView(this@ImportExportActivity).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        }
-        setContentView(root)
-        ui.systemBars(root)
+        screen = Screen(this, ui, "Import and export")
+        list = screen.list
+        screen.show()
         build()
+        if (savedInstanceState == null) screen.enter()
     }
 
     private fun build() {
         val pal = ui.pal
-        section("Import")
-        para("Pick one or more files exported from another browser. Ferrow reads what each file holds (passwords, bookmarks or history) " +
-            "and adds it to what you already have. Nothing is uploaded anywhere.")
-        pick = ui.text("Choose files", 15.5f, pal.onAccent, bold = true).apply {
-            gravity = Gravity.CENTER
-            background = ui.ripple(ui.round(pal.accent, 10), 10)
-            setOnClickListener { chooseFiles() }
-        }
-        list.addView(pick, LinearLayout.LayoutParams(-1, ui.dp(50)).apply { setMargins(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(4)) })
+        rows = Rows(ui, list)
+        rows.section(null)
+        rows.add(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16))
+            addView(ui.row(ui.tile(R.drawable.ic_ie_import, Screen.TEAL, 46, 11)).apply {
+                addView(LinearLayout(this@ImportExportActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(ui.text("Bring your data with you", 16.5f, pal.fg, bold = true))
+                    addView(ui.text("Passwords, bookmarks and history", 13f, pal.dim))
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(14) })
+            })
+            addView(ui.text("Pick one or more files exported from another browser. Ferrow reads what each file holds and adds it to what you already have. " +
+                "Nothing is uploaded anywhere.", 13.5f, pal.dim).apply { setPadding(0, ui.dp(12), 0, ui.dp(14)); setLineSpacing(0f, 1.12f) })
+            pick = ui.text("Choose files", 15.5f, pal.onAccent, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = ui.ripple(ui.round(pal.accent, 10), 10)
+                setOnClickListener { chooseFiles() }
+                Motion.press(this, .98f)
+            }
+            addView(pick, LinearLayout.LayoutParams(-1, ui.dp(48)))
+        })
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             isIndeterminate = true
             indeterminateTintList = android.content.res.ColorStateList.valueOf(pal.accent)
@@ -98,65 +104,42 @@ open class ImportExportActivity : Activity() {
             "A backup made with Export > Full Ferrow backup on this or another phone. Passwords in it need the passphrase you chose.")
 
         section("Export")
-        item(R.drawable.ic_ie_export, "Full Ferrow backup", "Bookmarks, history, settings, notes and extensions in one file; passwords only with a passphrase") { backupDialog() }
-        item(R.drawable.ic_star, "Bookmarks (HTML)", "Opens in Chrome, Firefox, Edge, Safari and every other browser") {
+        item(R.drawable.ic_ie_export, "Full Ferrow backup", "Bookmarks, history, settings, notes and extensions in one file; passwords only with a passphrase", Screen.SKY) { backupDialog() }
+        item(R.drawable.ic_star, "Bookmarks (HTML)", "Opens in Chrome, Firefox, Edge, Safari and every other browser", Screen.VIOLET) {
             createDoc(REQ_BOOKMARKS, "text/html", "ferrow-bookmarks-${today()}.html")
         }
-        item(R.drawable.ic_ie_key, "Passwords (CSV)", "Chrome format for other browsers and password managers. Not encrypted") { passwordsCsvDialog() }
-        item(R.drawable.ic_history, "History (CSV)", "Address, title, visit count and last visit") {
+        item(R.drawable.ic_ie_key, "Passwords (CSV)", "Chrome format for other browsers and password managers. Not encrypted", Screen.AMBER) { passwordsCsvDialog() }
+        item(R.drawable.ic_history, "History (CSV)", "Address, title, visit count and last visit", Screen.INDIGO) {
             createDoc(REQ_HISTORY, "text/csv", "ferrow-history-${today()}.csv")
         }
     }
 
     // ------------------------------------------------------------------ layout helpers
 
-    private fun section(title: String) {
-        list.addView(ui.text(title, 13f, ui.pal.accent, bold = true).apply { setPadding(ui.dp(20), ui.dp(22), ui.dp(20), ui.dp(6)) })
-    }
+    private fun section(title: String) = rows.section(title)
 
-    private fun label(text: String) {
-        list.addView(ui.text(text.uppercase(), 12f, ui.pal.dim, bold = true).apply {
-            letterSpacing = 0.08f
-            setPadding(ui.dp(20), ui.dp(20), ui.dp(20), ui.dp(4))
-        })
-    }
+    private fun label(text: String) = rows.section(text)
 
-    private fun para(text: String) {
-        list.addView(ui.text(text, 14f, ui.pal.dim).apply { setPadding(ui.dp(20), ui.dp(2), ui.dp(20), ui.dp(6)) })
-    }
-
-    private fun item(icon: Int, title: String, subtitle: String?, onClick: () -> Unit): LinearLayout {
-        val texts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(ui.text(title, 16f))
-            if (!subtitle.isNullOrBlank()) addView(ui.text(subtitle, 13f, ui.pal.dim).apply { setPadding(0, ui.dp(2), 0, 0) })
-        }
-        return ui.row(ui.icon(icon, 40, 9, ui.pal.dim)).apply {
-            setPadding(ui.dp(12), ui.dp(10), ui.dp(16), ui.dp(10))
-            minimumHeight = ui.dp(56)
-            background = ui.ripple(null, 0)
-            addView(texts, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(8) })
-            setOnClickListener { if (!busy) onClick() }
-            list.addView(this)
-        }
-    }
+    private fun item(icon: Int, title: String, subtitle: String?, color: Int = Screen.SLATE, onClick: () -> Unit): LinearLayout =
+        rows.link(title, subtitle, ui.tile(icon, color)) { if (!busy) onClick() }!!
 
     /** A row that opens or closes its explanation. */
     private fun howTo(title: String, icon: Int, text: String) {
         val detail = ui.text(text, 13.5f, ui.pal.dim).apply {
             visibility = View.GONE
-            setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
-            background = ui.round(ui.pal.card, 10)
+            setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(16))
+            setLineSpacing(0f, 1.12f)
             setTextIsSelectable(true)
         }
-        val arrow = ui.icon(R.drawable.ic_down, 32, 6, ui.pal.dim)
-        val row = item(icon, title, null) {
+        val arrow = ui.icon(R.drawable.ic_down, 28, 4, ui.pal.dim)
+        val color = if (icon == R.drawable.ic_ie_key) Screen.AMBER else if (title.startsWith("Ferrow")) Screen.SKY else Screen.SLATE
+        val row = rows.item(title, null, ui.tile(icon, color), arrow) {
             val open = detail.visibility != View.VISIBLE
             detail.visibility = if (open) View.VISIBLE else View.GONE
-            arrow.rotation = if (open) 180f else 0f
-        }
-        row.addView(arrow)
-        list.addView(detail, LinearLayout.LayoutParams(-1, -2).apply { setMargins(ui.dp(20), 0, ui.dp(20), ui.dp(8)) })
+            if (open && Motion.on) { detail.alpha = 0f; detail.animate().alpha(1f).setDuration(220).start() }
+            arrow.animate().rotation(if (open) 180f else 0f).setDuration(220).setInterpolator(Motion.standard).start()
+        }!!
+        (row.parent as LinearLayout).addView(detail, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun setBusy(on: Boolean, text: String = "") {
@@ -242,7 +225,7 @@ open class ImportExportActivity : Activity() {
                 addView(ui.text(r.kind.label, 12.5f, ui.pal.dim))
                 addView(ui.text(r.summary(), 13.5f, if (r.error != null) 0xFFFF6B6B.toInt() else ui.pal.fg).apply { setPadding(0, ui.dp(2), 0, 0) })
             }
-            sh.body.addView(ui.row(ui.icon(icon, 40, 9, if (r.error != null) ui.pal.dim else ui.pal.accent)).apply {
+            sh.body.addView(ui.row(ui.icon(icon, 40, 9, if (r.error != null) ui.pal.dim else ui.pal.accentText)).apply {
                 gravity = Gravity.TOP
                 setPadding(0, ui.dp(6), 0, ui.dp(6))
                 addView(texts, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(12) })

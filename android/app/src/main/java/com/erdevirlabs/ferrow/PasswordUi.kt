@@ -180,7 +180,7 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
         }
         val content = ui.row().apply {
             background = ui.round(pal.card, 12, 1, ui.tint(pal.accent, 0x55))
-            addView(ui.icon(R.drawable.ic_pw_key, 40, 10, pal.accent, "Passwords") {
+            addView(ui.icon(R.drawable.ic_pw_key, 40, 10, pal.accentText, "Passwords") {
                 dismissBar()
                 act.startActivity(Intent(act, Profile.cls(PasswordsActivity::class.java)))
             })

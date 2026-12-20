@@ -5,19 +5,16 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
-import android.text.Editable
 import android.text.TextUtils
-import android.text.TextWatcher
 import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.PopupMenu
-import android.widget.TextView
 
 /** Bookmarks and history with search. Returns the chosen URL to the browser ("url", "newTab"). */
 open class LibraryActivity : Activity() {
@@ -27,17 +24,16 @@ open class LibraryActivity : Activity() {
     /** Third tab: open tabs of this profile's other synced devices. */
     private var showDevices = false
     private var items: List<Store.Entry> = emptyList()
+    private lateinit var screen: Screen
     private lateinit var search: EditText
-    private lateinit var empty: TextView
-    private lateinit var tabB: TextView
-    private lateinit var tabH: TextView
-    private lateinit var tabD: TextView
+    private lateinit var empty: FrameLayout
     private lateinit var clear: View
     private val adapter = object : BaseAdapter() {
         override fun getCount() = items.size
         override fun getItem(i: Int) = items[i]
         override fun getItemId(i: Int) = i.toLong()
-        override fun getView(i: Int, convert: View?, parent: ViewGroup?): View = row(items[i])
+        override fun getView(i: Int, convert: View?, parent: ViewGroup?): View =
+            if (items[i].url.isEmpty()) header(items[i]) else row(items[i], i == 0 || items[i - 1].url.isEmpty(), i == items.size - 1 || items[i + 1].url.isEmpty())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -48,74 +44,57 @@ open class LibraryActivity : Activity() {
         store = Store.get(this)
         showHistory = intent.getBooleanExtra("history", false)
 
-        fun tabLabel(s: String) = ui.text(s, 15f, pal.fg, bold = true).apply {
-            gravity = Gravity.CENTER
-            setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8))
-        }
-        tabB = tabLabel("Bookmarks").apply { setOnClickListener { select(false) } }
-        tabH = tabLabel("History").apply { setOnClickListener { select(true) } }
-        tabD = tabLabel("Devices").apply { setOnClickListener { selectDevices() } }
-        clear = ui.icon(R.drawable.ic_close, 46, 12, pal.dim, "Clear history") {
+        val devices = intent.getBooleanExtra("devices", false)
+        screen = Screen(this, ui, "")
+        clear = screen.action(R.drawable.ic_delete, "Clear history", pal.fg) {
             ui.dialog().setTitle("Clear all history?").setPositiveButton("Clear") { _, _ ->
                 Store.io.execute { store.clearHistory(); runOnUiThread { load() } }
             }.setNegativeButton("Cancel", null).show()
         }
-        val top = ui.row(ui.icon(R.drawable.ic_back, desc = "Back") { finish() }, tabB, tabH, tabD).apply {
-            setBackgroundColor(pal.bar)
-            addView(View(this@LibraryActivity), LinearLayout.LayoutParams(0, 1, 1f))
-            addView(clear)
-        }
-        search = EditText(this).apply {
-            hint = "Search"
-            setSingleLine()
-            setTextColor(pal.fg)
-            setHintTextColor(pal.dim)
-            background = ui.round(pal.pill, 20)
-            setPadding(ui.dp(16), 0, ui.dp(16), 0)
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) = load()
-            })
-        }
-        val lv = ListView(this).apply {
+        val tabs = Segments(ui, listOf("b" to "Bookmarks", "h" to "History", "d" to "Devices"), if (devices) "d" else if (showHistory) "h" else "b") {
+            if (it == "d") selectDevices() else select(it == "h")
+        }.apply { background = ui.round(pal.card, 10) }
+        search = ui.searchField("Search") { load() }
+        empty = FrameLayout(this)
+        val lv = screen.useList(ListView(this)).apply {
+            addHeaderView(LinearLayout(this@LibraryActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(tabs, LinearLayout.LayoutParams(-1, ui.dp(44)).apply { setMargins(ui.dp(16), ui.dp(8), ui.dp(16), 0) })
+                addView(search, LinearLayout.LayoutParams(-1, ui.dp(48)).apply { setMargins(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(4)) })
+                addView(empty)
+            }, null, false)
             adapter = this@LibraryActivity.adapter
-            divider = null
-            setOnItemClickListener { _, _, i, _ -> if (items[i].url.isNotEmpty()) done(items[i].url, showDevices) }
-            setOnItemLongClickListener { _, v, i, _ -> if (!showDevices && items[i].url.isNotEmpty()) menu(items[i], v); true }
+            // Header views (tabs, search) must keep the focus while typing.
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
-        empty = ui.text("", 15f, pal.dim).apply { gravity = Gravity.CENTER; setPadding(0, ui.dp(40), 0, 0) }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pal.bg)
-            addView(top, LinearLayout.LayoutParams(-1, ui.dp(56)))
-            addView(search, LinearLayout.LayoutParams(-1, ui.dp(44)).apply { setMargins(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(6)) })
-            addView(empty, LinearLayout.LayoutParams(-1, -2))
-            addView(lv, LinearLayout.LayoutParams(-1, 0, 1f))
-        }
-        setContentView(root)
-        ui.systemBars(root)
-        if (intent.getBooleanExtra("devices", false)) selectDevices() else select(showHistory)
+        screen.show()
+        lv.requestFocus()
+        if (devices) selectDevices() else select(showHistory)
+    }
+
+    /** Title, hint and clear button of the chosen tab. */
+    private fun chosen(title: String) {
+        screen.title = title
+        search.hint = "Search ${title.lowercase()}"
+        clear.visibility = if (showHistory) View.VISIBLE else View.GONE
+        load()
+    }
+
+    private fun showEmpty(icon: Int, title: String, hint: String) {
+        empty.removeAllViews()
+        if (items.isEmpty()) empty.addView(ui.emptyState(icon, title, hint))
     }
 
     private fun select(history: Boolean) {
         showHistory = history
         showDevices = false
-        tabB.setTextColor(if (history) ui.pal.dim else ui.pal.accent)
-        tabH.setTextColor(if (history) ui.pal.accent else ui.pal.dim)
-        tabD.setTextColor(ui.pal.dim)
-        clear.visibility = if (history) View.VISIBLE else View.GONE
-        load()
+        chosen(if (history) "History" else "Bookmarks")
     }
 
     private fun selectDevices() {
         showDevices = true
         showHistory = false
-        tabB.setTextColor(ui.pal.dim)
-        tabH.setTextColor(ui.pal.dim)
-        tabD.setTextColor(ui.pal.accent)
-        clear.visibility = View.GONE
-        load()
+        chosen("Devices")
     }
 
     /** Device headers (url "") followed by their tabs, filtered by the search text. */
@@ -138,13 +117,11 @@ open class LibraryActivity : Activity() {
             runOnUiThread {
                 if (!showDevices) return@runOnUiThread
                 items = out
-                empty.text = when {
-                    out.isNotEmpty() -> ""
-                    !signedIn -> "Tabs from your other devices show here.\nSign in under Settings > Sync on each device."
-                    needle.isNotEmpty() -> "No matching tabs"
-                    else -> "No open tabs on your other devices yet"
+                when {
+                    !signedIn -> showEmpty(R.drawable.ic_sync, "Your other devices", "Their open tabs show here. Sign in under Settings > Sync on each device.")
+                    needle.isNotEmpty() -> showEmpty(R.drawable.ic_search, "Nothing found", "No open tab matches.")
+                    else -> showEmpty(R.drawable.ic_tabs, "No open tabs", "Nothing is open on your other devices yet.")
                 }
-                empty.visibility = if (out.isEmpty()) View.VISIBLE else View.GONE
                 adapter.notifyDataSetChanged()
             }
         }
@@ -155,55 +132,80 @@ open class LibraryActivity : Activity() {
         if (showDevices) { loadDevices(q); return }
         val h = showHistory
         Store.io.execute {
-            val r = if (h) store.history(q) else store.bookmarks(q)
+            val r = if (h) byDay(store.history(q)) else store.bookmarks(q)
             runOnUiThread {
                 if (h != showHistory || showDevices) return@runOnUiThread
                 items = r
-                empty.text = if (r.isNotEmpty()) "" else if (h) "No history" else "No bookmarks yet.\nTap the star in the menu to add one."
-                empty.visibility = if (r.isEmpty()) View.VISIBLE else View.GONE
+                when {
+                    q.isNotBlank() -> showEmpty(R.drawable.ic_search, "Nothing found", "Try another word.")
+                    h -> showEmpty(R.drawable.ic_history, "No history", "Pages you visit appear here.")
+                    else -> showEmpty(R.drawable.ic_star, "No bookmarks yet", "Tap the star in the menu to keep a page here.")
+                }
                 adapter.notifyDataSetChanged()
             }
         }
     }
 
-    private fun row(e: Store.Entry): View {
-        if (showDevices && e.url.isEmpty()) return ui.text(e.title, 13f, ui.pal.accent, bold = true).apply {
-            val sub = if (e.time > 0) " · " + DateUtils.getRelativeTimeSpanString(e.time) else ""
-            text = e.title + sub
-            setPadding(ui.dp(20), ui.dp(16), ui.dp(20), ui.dp(4))
+    /** Puts a header (url "") before the first visit of each day. */
+    private fun byDay(list: List<Store.Entry>): List<Store.Entry> {
+        val out = ArrayList<Store.Entry>()
+        var day = ""
+        for (e in list) {
+            val d = DateUtils.getRelativeTimeSpanString(e.time, System.currentTimeMillis(), DateUtils.DAY_IN_MILLIS).toString()
+            if (d != day) { out.add(Store.Entry("", d, 0L, false)); day = d }
+            out.add(e)
         }
+        return out
+    }
+
+    private fun header(e: Store.Entry): View = ui.text(e.title + if (e.time > 0) " · " + DateUtils.getRelativeTimeSpanString(e.time) else "", 13.5f, ui.pal.dim, bold = true).apply {
+        setPadding(ui.dp(20), ui.dp(20), ui.dp(20), ui.dp(8))
+    }
+
+    private fun row(e: Store.Entry, first: Boolean, last: Boolean): View {
+        val name = e.title.ifBlank { e.url }
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(ui.text(e.title.ifBlank { e.url }, 15f).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
-            val sub = if (showHistory) "${Prefs.host(e.url)} · ${DateUtils.getRelativeTimeSpanString(e.time)}" else if (showDevices) Prefs.host(e.url) else e.url
-            addView(ui.text(sub, 12.5f, ui.pal.dim).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+            addView(ui.text(name, 15f).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+            addView(ui.text(Prefs.host(e.url).ifEmpty { e.url }, 12.5f, ui.pal.dim).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
         }
-        val ic = if (showDevices) R.drawable.ic_tabs else if (e.bookmark) R.drawable.ic_star else R.drawable.ic_history
-        return ui.row(ui.icon(ic, 44, 11, if (e.bookmark) ui.pal.accent else ui.pal.dim)).apply {
-            setPadding(ui.dp(8), ui.dp(8), ui.dp(16), ui.dp(8))
-            addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        val card = ui.row(ui.siteTile(Prefs.host(e.url).ifEmpty { name }, e.url)).apply {
+            setPadding(ui.dp(14), ui.dp(10), ui.dp(if (showDevices) 14 else 4), ui.dp(10))
+            addView(texts, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(14) })
+            if (showHistory) addView(ui.text(DateUtils.formatDateTime(this@LibraryActivity, e.time, DateUtils.FORMAT_SHOW_TIME), 12.5f, ui.pal.dim).apply { setPadding(ui.dp(8), 0, 0, 0) })
+            if (!showDevices) addView(ui.icon(R.drawable.ic_more, 40, 10, ui.pal.dim, "More") { menu(e) })
+            background = ui.ripple(null, 0)
+            setOnClickListener { done(e.url, showDevices) }
+            if (!showDevices) setOnLongClickListener { menu(e); true }
+        }
+        return FrameLayout(this).apply {
+            addView(FrameLayout(this@LibraryActivity).apply {
+                background = ui.cardBg(first, last)
+                clipToOutline = true
+                addView(card, FrameLayout.LayoutParams(-1, -2))
+                if (!first) addView(View(this@LibraryActivity).apply { setBackgroundColor(Glass.alpha(ui.pal.fg, 0x12)) },
+                    FrameLayout.LayoutParams(-1, maxOf(1, ui.dp(1) / 2), Gravity.TOP).apply { marginStart = ui.dp(66); marginEnd = ui.dp(16) })
+            }, FrameLayout.LayoutParams(-1, -2).apply { setMargins(ui.dp(16), if (first && lvTop(e)) ui.dp(12) else 0, ui.dp(16), 0) })
         }
     }
 
-    private fun menu(e: Store.Entry, anchor: View) {
-        val pm = PopupMenu(this, anchor, Gravity.END)
-        pm.menu.add(0, 1, 0, "Open in new tab")
-        pm.menu.add(0, 2, 1, "Copy link")
-        if (e.bookmark) pm.menu.add(0, 3, 2, "Rename")
-        pm.menu.add(0, 4, 3, "Delete")
-        pm.setOnMenuItemClickListener {
-            when (it.itemId) {
-                1 -> done(e.url, true)
-                2 -> (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("link", e.url))
-                3 -> rename(e)
-                4 -> Store.io.execute {
-                    if (e.bookmark) store.setBookmark(e.url, "", false) else store.deleteHistory(e.url)
-                    runOnUiThread { load() }
-                }
+    /** First row of a list without day or device headers: keeps a gap to the search field. */
+    private fun lvTop(e: Store.Entry) = items.firstOrNull() === e
+
+    private fun menu(e: Store.Entry) {
+        val sh = Sheet(ui)
+        sh.title(e.title.ifBlank { e.url }, e.url, if (e.bookmark) R.drawable.ic_star else R.drawable.ic_history)
+        fun act(icon: Int, label: String, f: () -> Unit) = sh.item(icon, label) { sh.dismiss(); f() }
+        act(R.drawable.ic_tabs, "Open in new tab") { done(e.url, true) }
+        act(R.drawable.ic_copy, "Copy link") { (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("link", e.url)) }
+        if (e.bookmark) act(R.drawable.ic_edit, "Rename") { rename(e) }
+        act(R.drawable.ic_delete, "Delete") {
+            Store.io.execute {
+                if (e.bookmark) store.setBookmark(e.url, "", false) else store.deleteHistory(e.url)
+                runOnUiThread { load() }
             }
-            true
         }
-        pm.show()
+        sh.show()
     }
 
     private fun rename(e: Store.Entry) {

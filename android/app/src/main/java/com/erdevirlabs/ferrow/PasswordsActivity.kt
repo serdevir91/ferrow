@@ -14,20 +14,17 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.PersistableBundle
 import android.os.SystemClock
-import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
-import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.BaseAdapter
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.Switch
-import android.widget.TextView
 
 /**
  * Saved passwords: unlocked with the screen lock (fingerprint, face, PIN, pattern), FLAG_SECURE so
@@ -41,10 +38,11 @@ open class PasswordsActivity : Activity() {
     private var all: List<Passwords.Login> = emptyList()
     private var items: List<Passwords.Login> = emptyList()
     private lateinit var search: EditText
-    private lateinit var empty: TextView
-    private lateinit var neverRow: View
-    private lateinit var neverSub: TextView
-    private lateinit var saveSwitch: Switch
+    private lateinit var screen: Screen
+    private lateinit var head: LinearLayout
+    /** Card above the search field: the save switch and the "never saved" list. */
+    private lateinit var settings: LinearLayout
+    private lateinit var empty: FrameLayout
     private lateinit var content: View
     private var unlocked = false
     private var stoppedAt = 0L
@@ -65,55 +63,24 @@ open class PasswordsActivity : Activity() {
         ui = Ui(this, pal)
         store = Passwords.get(this)
 
-        val top = ui.row(ui.icon(R.drawable.ic_back, desc = "Back") { finish() }, ui.text("Passwords", 19f, pal.fg, bold = true)).apply {
-            setBackgroundColor(pal.bar)
-            addView(View(this@PasswordsActivity), LinearLayout.LayoutParams(0, 1, 1f))
-            addView(ui.icon(R.drawable.ic_add, 46, 11, pal.fg, "Add password") { edit(null) })
-        }
-        saveSwitch = ui.switch(p.savePasswords)
-        val saveRow = item(R.drawable.ic_pw_key, "Offer to save passwords", "Ask after you sign in, fill on login fields", saveSwitch) {
-            saveSwitch.isChecked = !saveSwitch.isChecked
-            p.savePasswords = saveSwitch.isChecked
-        }
-        neverSub = ui.text("", 12.5f, pal.dim)
-        neverRow = item(R.drawable.ic_close, "Never saved", null, null, neverSub) { neverSheet() }
-        search = EditText(this).apply {
-            hint = "Search passwords"
-            setSingleLine()
-            setTextColor(pal.fg)
-            setHintTextColor(pal.dim)
-            background = ui.round(pal.pill, 10)
-            setPadding(ui.dp(16), 0, ui.dp(16), 0)
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) = filter()
-            })
-        }
-        val lv = ListView(this).apply {
+        screen = Screen(this, ui, "Passwords")
+        screen.action(R.drawable.ic_add, "Add password") { if (unlocked) edit(null) }
+        head = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        settings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        search = ui.searchField("Search passwords") { filter() }
+        empty = FrameLayout(this)
+        head.addView(settings)
+        head.addView(search, LinearLayout.LayoutParams(-1, ui.dp(48)).apply { setMargins(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12)) })
+        head.addView(empty)
+        val lv = screen.useList(ListView(this)).apply {
+            addHeaderView(head, null, false)
             adapter = this@PasswordsActivity.adapter
-            divider = null
-            setOnItemClickListener { _, _, i, _ -> details(items[i]) }
-        }
-        empty = ui.text("", 15f, pal.dim).apply { gravity = Gravity.CENTER; setPadding(ui.dp(24), ui.dp(40), ui.dp(24), 0) }
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(saveRow, LinearLayout.LayoutParams(-1, -2).apply { setMargins(ui.dp(8), ui.dp(6), ui.dp(8), 0) })
-            addView(neverRow, LinearLayout.LayoutParams(-1, -2).apply { setMargins(ui.dp(8), 0, ui.dp(8), 0) })
-            addView(search, LinearLayout.LayoutParams(-1, ui.dp(44)).apply { setMargins(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(6)) })
-            addView(empty, LinearLayout.LayoutParams(-1, -2))
-            addView(lv, LinearLayout.LayoutParams(-1, 0, 1f))
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             visibility = View.INVISIBLE
         }
-        content = body
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pal.bg)
-            addView(top, LinearLayout.LayoutParams(-1, ui.dp(56)))
-            addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
-        }
-        setContentView(root)
-        ui.systemBars(root)
+        content = lv
+        screen.show()
+        lv.requestFocus()
         unlock()
     }
 
@@ -188,64 +155,50 @@ open class PasswordsActivity : Activity() {
                 filter()
             }
         }
-        val never = p.neverSaveSites
-        neverRow.visibility = if (never.isEmpty()) View.GONE else View.VISIBLE
-        neverSub.text = if (never.size == 1) "1 site" else "${never.size} sites"
+        settings.removeAllViews()
+        val rows = Rows(ui, settings)
+        rows.section(null)
+        rows.toggle("Offer to save passwords", "Ask after you sign in, fill on login fields", p.savePasswords, ui.tile(R.drawable.ic_pw_key, Screen.AMBER)) { p.savePasswords = it }
+        val never = p.neverSaveSites.size
+        if (never > 0) rows.link("Never saved", if (never == 1) "1 site" else "$never sites", ui.tile(R.drawable.ic_close, Screen.SLATE)) { neverSheet() }
     }
 
     private fun filter() {
         if (!unlocked) return
         val q = search.text.toString().trim().lowercase()
         items = if (q.isEmpty()) all else all.filter { q in it.origin.lowercase() || q in it.username.lowercase() }
-        empty.text = when {
-            all.isEmpty() -> "No saved passwords.\nFerrow offers to save one when you sign in to a site. Tap + to add one, or import a CSV in Settings."
-            items.isEmpty() -> "Nothing matches"
-            else -> ""
-        }
-        empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        empty.removeAllViews()
+        search.visibility = if (all.isEmpty()) View.GONE else View.VISIBLE
+        if (all.isEmpty()) empty.addView(ui.emptyState(R.drawable.ic_pw_key, "No saved passwords", "Ferrow offers to save one when you sign in to a site. Tap + to add one, or import a CSV in Settings."))
+        else if (items.isEmpty()) empty.addView(ui.emptyState(R.drawable.ic_search, "Nothing found", "No site or username matches."))
         adapter.notifyDataSetChanged()
     }
 
     private fun row(l: Passwords.Login, i: Int): View {
         val host = Prefs.host(l.origin)
-        val firstOfSite = i == 0 || Prefs.host(items[i - 1].origin) != host
-        val letter = ui.text(host.take(1).uppercase().ifEmpty { "?" }, 16f, if (firstOfSite) ui.pal.accent else 0, bold = true).apply {
-            gravity = Gravity.CENTER
-            background = if (firstOfSite) ui.round(ui.tint(ui.pal.accent, 0x26), 10) else null
-        }
+        val sameAsAbove = i > 0 && Prefs.host(items[i - 1].origin) == host
+        val first = i == 0
+        val last = i == items.size - 1
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(ui.text(if (firstOfSite) host else "", 15f, ui.pal.fg, bold = true).apply {
-                setSingleLine(); ellipsize = TextUtils.TruncateAt.MIDDLE
-                visibility = if (firstOfSite) View.VISIBLE else View.GONE
-            })
-            addView(ui.text(l.username.ifEmpty { "(no username)" }, 14f, if (firstOfSite) ui.pal.dim else ui.pal.fg).apply {
-                setSingleLine(); ellipsize = TextUtils.TruncateAt.END
-            })
+            if (!sameAsAbove) addView(ui.text(host, 15f, ui.pal.fg, bold = true).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.MIDDLE })
+            addView(ui.text(l.username.ifEmpty { "(no username)" }, if (sameAsAbove) 14f else 13f, if (sameAsAbove) ui.pal.fg else ui.pal.dim).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
         }
-        return ui.row().apply {
-            setPadding(ui.dp(14), ui.dp(if (firstOfSite) 10 else 4), ui.dp(16), ui.dp(if (firstOfSite) 4 else 8))
-            addView(letter, LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)).apply { marginEnd = ui.dp(14) })
-            addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        val card = ui.row(if (sameAsAbove) View(this).apply { layoutParams = LinearLayout.LayoutParams(ui.dp(38), ui.dp(28)) } else ui.siteTile(host, l.origin)).apply {
+            setPadding(ui.dp(14), ui.dp(if (sameAsAbove) 6 else 10), ui.dp(14), ui.dp(10))
+            addView(texts, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(14) })
+            addView(ui.icon(R.drawable.ic_down, 20, 0, Glass.alpha(ui.pal.dim, 0xC0)).apply { rotation = -90f })
+            background = ui.ripple(null, 0)
+            setOnClickListener { details(l) }
         }
-    }
-
-    /** Tappable settings row like the Sheet item, standalone. */
-    private fun item(icon: Int, title: String, subtitle: String?, end: View?, sub: TextView? = null, onClick: () -> Unit): LinearLayout {
-        val texts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(ui.text(title, 15.5f).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
-            val s = sub ?: subtitle?.let { ui.text(it, 12.5f, ui.pal.dim) }
-            if (s != null) addView(s.apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
-        }
-        return ui.row().apply {
-            minimumHeight = ui.dp(56)
-            setPadding(ui.dp(6), ui.dp(4), ui.dp(8), ui.dp(4))
-            addView(ui.icon(icon, 40, 9, ui.pal.dim), LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { marginEnd = ui.dp(12) })
-            addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-            if (end != null) addView(end)
-            background = ui.ripple(null, 10)
-            setOnClickListener { onClick() }
+        return FrameLayout(this).apply {
+            addView(FrameLayout(this@PasswordsActivity).apply {
+                background = ui.cardBg(first, last)
+                clipToOutline = true
+                addView(card, FrameLayout.LayoutParams(-1, -2))
+                if (!first && !sameAsAbove) addView(View(this@PasswordsActivity).apply { setBackgroundColor(Glass.alpha(ui.pal.fg, 0x12)) },
+                    FrameLayout.LayoutParams(-1, maxOf(1, ui.dp(1) / 2), Gravity.TOP).apply { marginStart = ui.dp(66); marginEnd = ui.dp(16) })
+            }, FrameLayout.LayoutParams(-1, -2).apply { setMargins(ui.dp(16), 0, ui.dp(16), 0) })
         }
     }
 
@@ -317,7 +270,7 @@ open class PasswordsActivity : Activity() {
         sh.label("Password", 12)
         sh.body.addView(ui.row().apply {
             addView(pass, LinearLayout.LayoutParams(0, ui.dp(46), 1f))
-            addView(ui.text("Generate", 14f, ui.pal.accent, bold = true).apply {
+            addView(ui.text("Generate", 14f, ui.pal.accentText, bold = true).apply {
                 gravity = Gravity.CENTER
                 setPadding(ui.dp(14), 0, ui.dp(10), 0)
                 background = ui.ripple(null, 10)

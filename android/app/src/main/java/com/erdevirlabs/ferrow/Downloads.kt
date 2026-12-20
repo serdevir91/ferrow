@@ -956,13 +956,22 @@ next();}).catch(function(e){B.fail(t,String(e))});})(${q(url)},${q(token)},${q(n
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: mime.ifBlank { "application/octet-stream" }
     }
 
+    private val GENERIC_MIME = setOf("application/octet-stream", "binary/octet-stream", "application/force-download", "application/x-download", "application/download")
+    /** Address endings of scripts and pages, never the type of the file they send. */
+    private val PAGE_EXT = setOf("php", "asp", "aspx", "jsp", "cgi", "html", "htm", "do")
+
     fun fileName(url: String, disposition: String?, mime: String?): String {
         dispositionName(disposition)?.let { return sanitize(it) }
         if (url.startsWith("data:") || url.startsWith("blob:")) {
             val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime ?: "") ?: "bin"
             return "download.$ext"
         }
-        return sanitize(URLUtil.guessFileName(url, disposition, mime))
+        // A type that says nothing must not turn movie.mkv into movie.bin (guessFileName does that).
+        val guess = URLUtil.guessFileName(url, disposition, mime)
+        val generic = mime.isNullOrBlank() || mime.substringBefore(';').trim().lowercase() in GENERIC_MIME || guess.endsWith(".bin")
+        val last = if (generic) android.net.Uri.parse(url).lastPathSegment.orEmpty() else ""
+        if (last.substringAfterLast('.', "").let { it.length in 2..5 && it.all(Char::isLetterOrDigit) && it.any(Char::isLetter) } && last.lowercase().substringAfterLast('.') !in PAGE_EXT) return sanitize(last)
+        return sanitize(guess)
     }
 
     /** File name from Content-Disposition; `filename*` (RFC 5987) wins over `filename`. */

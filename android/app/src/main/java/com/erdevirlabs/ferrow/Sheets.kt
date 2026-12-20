@@ -320,7 +320,7 @@ class Sheet(val ui: Ui) {
                 gravity = Gravity.CENTER
                 setPadding(ui.dp(6), ui.dp(12), ui.dp(6), ui.dp(12))
                 background = ui.round(pal.pill, 16)
-                addView(ui.text(value, 20f, if (accentFirst && i == 0) pal.accent else pal.fg, bold = true).apply { gravity = Gravity.CENTER; setSingleLine() })
+                addView(ui.text(value, 20f, if (accentFirst && i == 0) pal.accentText else pal.fg, bold = true).apply { gravity = Gravity.CENTER; setSingleLine() })
                 addView(ui.text(caption, 12f, pal.dim).apply { gravity = Gravity.CENTER; setSingleLine() })
             }
             row.addView(tile, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = ui.dp(8) })
@@ -394,12 +394,4 @@ class BarChart(ctx: Context, private val pal: Palette, private val values: LongA
             }
         }
     }
-}
-
-fun Ui.switch(on: Boolean) = Switch(ctx).apply {
-    isChecked = on
-    isClickable = false
-    thumbTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(pal.accent, pal.dim))
-    trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-        intArrayOf((pal.accent and 0x00FFFFFF) or 0x66000000, pal.stroke))
 }

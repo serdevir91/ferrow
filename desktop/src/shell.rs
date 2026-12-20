@@ -373,23 +373,26 @@ impl App {
         self.render_panel();
     }
 
+    /// One look setting (`look::Prefs::set`), saved and applied.
+    fn set_look(&mut self, key: &str, value: &str) {
+        if !self.look.set(key, value) {
+            return;
+        }
+        crate::agent::ENABLED.store(self.look.ai_agents, std::sync::atomic::Ordering::Relaxed);
+        if self.look.sidebar.is_some() {
+            if let Some(kind) = self.views.dock.take() {
+                self.look.panel = kind.key().into(); // the docked panel moves next to the strip
+            }
+        } else {
+            self.look.panel.clear();
+        }
+        self.apply_look();
+    }
+
     /// Look and web panel changes from the settings page or the panel.
     pub fn on_look_msg(&mut self, m: &Msg) {
         match m.t.as_str() {
-            "look" => {
-                if !self.look.set(&m.k, &m.data) {
-                    return;
-                }
-                crate::agent::ENABLED.store(self.look.ai_agents, std::sync::atomic::Ordering::Relaxed);
-                if self.look.sidebar.is_some() {
-                    if let Some(kind) = self.views.dock.take() {
-                        self.look.panel = kind.key().into(); // the docked panel moves next to the strip
-                    }
-                }
-                if self.look.sidebar.is_none() {
-                    self.look.panel.clear();
-                }
-            }
+            "look" => return self.set_look(&m.k, &m.data),
             "webPanelAdd" => {
                 let Some(url) = crate::normalize(&m.url).filter(|u| u.starts_with("http://") || u.starts_with("https://")) else { return };
                 let id = self.look.web_panels.iter().map(|p| p.id).max().unwrap_or(0) + 1;
@@ -523,14 +526,18 @@ impl App {
         self.show_menu("tab", Anchor::cursor(), lines, Value::Null);
     }
 
+    /// Right click on the sidebar strip; `k` = the web panel under the cursor, or empty.
     fn panel_menu(&mut self, k: &str) {
-        let Some(id) = k.strip_prefix("web:").and_then(|s| s.parse::<u32>().ok()) else { return };
-        let lines = vec![
-            Line::Item(format!("panel:open:{id}"), "Open in new tab".into(), true),
-            Line::Item(format!("panel:reload:{id}"), "Reload panel".into(), self.look.panel == k),
-            Line::Sep,
-            Line::Item(format!("panel:remove:{id}"), "Remove panel".into(), true),
-        ];
+        let mut lines = Vec::new();
+        if let Some(id) = k.strip_prefix("web:").and_then(|s| s.parse::<u32>().ok()) {
+            lines.push(Line::Item(format!("panel:open:{id}"), "Open in new tab".into(), true));
+            lines.push(Line::Item(format!("panel:reload:{id}"), "Reload panel".into(), self.look.panel == k));
+            lines.push(Line::Item(format!("panel:remove:{id}"), "Remove panel".into(), true));
+            lines.push(Line::Sep);
+        }
+        let to = if self.look.sidebar == Some(Edge::Right) { "left" } else { "right" };
+        lines.push(Line::Item(format!("side:{to}"), format!("Move sidebar to the {to}"), true));
+        lines.push(Line::Item("side:off".into(), "Hide sidebar".into(), true));
         self.show_menu("panel", Anchor::cursor(), lines, Value::Null);
     }
 
@@ -612,7 +619,7 @@ impl App {
         }
     }
 
-    /// Handles a menu pick with a `tab:`, `panel:`, `profile:`, `pw:`, `sync:` or `main:` id;
+    /// Handles a menu pick with a `tab:`, `panel:`, `side:`, `profile:`, `pw:`, `sync:` or `main:` id;
     /// returns false for other ids.
     pub fn on_menu(&mut self, id: &str) -> bool {
         if let Some(rest) = id.strip_prefix("profile:") {
@@ -633,6 +640,10 @@ impl App {
         }
         if let Some(rest) = id.strip_prefix("ext:") {
             self.on_ext_menu(rest);
+            return true;
+        }
+        if let Some(side) = id.strip_prefix("side:") {
+            self.set_look("sidebar", side);
             return true;
         }
         let mut it = id.splitn(3, ':');

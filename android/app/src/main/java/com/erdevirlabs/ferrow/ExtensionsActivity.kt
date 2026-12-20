@@ -15,35 +15,27 @@ import android.widget.ScrollView
 open class ExtensionsActivity : Activity() {
     private lateinit var p: Prefs
     private lateinit var ui: Ui
-    private lateinit var list: LinearLayout
+    private lateinit var screen: Screen
+    private lateinit var rows: Rows
 
     override fun onCreate(savedInstanceState: Bundle?) {
         p = Prefs(this)
         val pal = Ui.applyTheme(this, p)
         super.onCreate(savedInstanceState)
         ui = Ui(this, pal)
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, ui.dp(24)) }
-        val top = ui.row(ui.icon(R.drawable.ic_back, desc = "Back") { finish() }, ui.text("Extensions", 19f, pal.fg, bold = true)).apply {
-            setBackgroundColor(pal.bar)
-            setPadding(ui.dp(4), 0, 0, 0)
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pal.bg)
-            addView(top, LinearLayout.LayoutParams(-1, ui.dp(56)))
-            addView(ScrollView(this@ExtensionsActivity).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        }
-        setContentView(root)
-        ui.systemBars(root)
+        screen = Screen(this, ui, "Extensions")
+        screen.show()
         Extensions.load(this)
         build()
+        if (savedInstanceState == null) screen.enter()
     }
 
-    private fun rebuild() { list.removeAllViews(); build() }
+    private fun rebuild() { screen.list.removeAllViews(); build() }
 
     private fun build() {
-        section("Installed")
+        rows = Rows(ui, screen.list)
         val exts = Extensions.list
+        section("Installed")
         if (exts.isEmpty()) note("No extensions yet. Add Chrome extensions from the Chrome Web Store (tap Add to Ferrow on an extension's page) or user scripts (for example from Greasy Fork).")
         for (e in exts) {
             val sw = ui.switch(e.enabled)
@@ -51,29 +43,29 @@ open class ExtensionsActivity : Activity() {
             val level = w?.level()?.let { if (it == WebExt.Level.YES) null else "Works: ${it.label.lowercase()}" }
             val upd = e.meta.optString("pendingUpdate").takeIf { it.isNotEmpty() }?.let { "Update v$it waiting" }
             val row = item(e.name, listOfNotNull(e.kind, e.version.takeIf { it.isNotBlank() }?.let { "v$it" }, upd ?: level ?: sitesText(e)).joinToString(" · "), sw,
-                if (e.type == "userscript") R.drawable.ic_note else R.drawable.ic_extension) { details(e) }
-            if (w != null) ExtInstall.iconOf(w, 48)?.let { b -> (row.getChildAt(0) as? android.widget.ImageView)?.apply { setImageBitmap(b); imageTintList = null } }
+                if (e.type == "userscript") R.drawable.ic_note else R.drawable.ic_extension, if (e.type == "userscript") Screen.TEAL else Screen.ORANGE) { details(e) }
+            if (w != null) ExtInstall.iconOf(w, 48)?.let { b -> (row.getChildAt(0) as? android.widget.ImageView)?.apply { setImageBitmap(b); imageTintList = null; background = ui.round(ui.tint(ui.pal.fg, 0x12), 10); ui.dp(6).let { setPadding(it, it, it, it) } } }
             sw.isClickable = true
             sw.setOnCheckedChangeListener { _, on -> e.enabled = on; Extensions.setFlags(this, e) }
         }
 
         section("Add")
-        item("Chrome Web Store", "Open an extension's page and tap Add to Ferrow", null, R.drawable.ic_extension) { open("https://chromewebstore.google.com/") }
-        item("Get user scripts", "Opens Greasy Fork; tap Install on a script", null, R.drawable.ic_globe) { open("https://greasyfork.org/") }
-        item("Install from link", "Chrome Web Store page, .crx, .zip or user script (.user.js)", null, R.drawable.ic_add) { askLink() }
-        item("Install from file", "User script, .crx or .zip on this device", null, R.drawable.ic_download) {
+        item("Chrome Web Store", "Open an extension's page and tap Add to Ferrow", null, R.drawable.ic_extension, Screen.SKY) { open("https://chromewebstore.google.com/") }
+        item("Get user scripts", "Opens Greasy Fork; tap Install on a script", null, R.drawable.ic_globe, Screen.GREEN) { open("https://greasyfork.org/") }
+        item("Install from link", "Chrome Web Store page, .crx, .zip or user script (.user.js)", null, R.drawable.ic_add, Screen.VIOLET) { askLink() }
+        item("Install from file", "User script, .crx or .zip on this device", null, R.drawable.ic_download, Screen.INDIGO) {
             @Suppress("DEPRECATION") startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_FILE)
         }
 
         section("Ad blocking")
         val mine = Filters.myFilters(this).lines().count { it.isNotBlank() && !it.startsWith("!") }
-        item("My filters", if (mine == 0) "Your own rules, uBlock Origin syntax" else "$mine rules", null, R.drawable.ic_edit) { editFilters() }
-        for (url in Filters.customLists(this)) item(Uri.parse(url).lastPathSegment ?: url, url, null, R.drawable.ic_shield) {
+        item("My filters", if (mine == 0) "Your own rules, uBlock Origin syntax" else "$mine rules", null, R.drawable.ic_edit, Screen.AMBER) { editFilters() }
+        for (url in Filters.customLists(this)) item(Uri.parse(url).lastPathSegment ?: url, url, null, R.drawable.ic_shield, Screen.GREEN) {
             ui.dialog().setTitle("Remove this filter list?").setMessage(url)
                 .setPositiveButton("Remove") { _, _ -> Filters.removeCustomList(this, url); rebuild() }
                 .setNegativeButton("Cancel", null).show()
         }
-        item("Add filter list", "Any list in Adblock Plus or uBlock Origin format", null, R.drawable.ic_add) { askList() }
+        item("Add filter list", "Any list in Adblock Plus or uBlock Origin format", null, R.drawable.ic_add, Screen.BLUE) { askList() }
 
         section("About extensions on Android")
         note("Android's WebView cannot load Chrome extensions, so Ferrow runs them itself: content scripts and styles, background " +
@@ -207,31 +199,12 @@ open class ExtensionsActivity : Activity() {
 
     private fun box(v: android.view.View) = LinearLayout(this).apply { setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0); addView(v, LinearLayout.LayoutParams(-1, -2)) }
 
-    private fun section(title: String) {
-        list.addView(ui.text(title, 13f, ui.pal.accent, bold = true).apply { setPadding(ui.dp(20), ui.dp(22), ui.dp(20), ui.dp(6)) })
-    }
+    private fun section(title: String) = rows.section(title)
 
-    private fun note(text: String) {
-        list.addView(ui.text(text, 13.5f, ui.pal.dim).apply { setPadding(ui.dp(20), ui.dp(6), ui.dp(20), ui.dp(10)) })
-    }
+    private fun note(text: String) = rows.note(text)
 
-    private fun item(title: String, subtitle: String?, end: android.view.View?, icon: Int, onClick: () -> Unit): LinearLayout {
-        val texts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(ui.text(title, 16f).apply { setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END })
-            if (!subtitle.isNullOrBlank()) addView(ui.text(subtitle, 13f, ui.pal.dim).apply { setPadding(0, ui.dp(2), 0, 0); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
-        }
-        return ui.row().apply {
-            list.addView(this)
-            setPadding(ui.dp(10), ui.dp(10), ui.dp(16), ui.dp(10))
-            minimumHeight = ui.dp(60)
-            background = ui.ripple(null, 0)
-            addView(ui.icon(icon, 44, 11, ui.pal.dim))
-            addView(texts, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(6) })
-            if (end != null) addView(end)
-            setOnClickListener { onClick() }
-        }
-    }
+    private fun item(title: String, subtitle: String?, end: android.view.View?, icon: Int, color: Int, onClick: () -> Unit): LinearLayout =
+        (if (end != null) rows.item(title, subtitle, ui.tile(icon, color), end, onClick = onClick) else rows.link(title, subtitle, ui.tile(icon, color), onClick = onClick))!!
 
     companion object {
         private const val REQ_FILE = 3

@@ -115,7 +115,7 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
             if (isActive && lastActive != null && t !== lastActive) Motion.color(quiet, lit) { fill.setColor(it) }
             addView(icon)
             addView(title, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = ui.dp(if (isActive || t.locked) 0 else 10) })
-            if (t.locked) addView(ui.icon(R.drawable.ic_lock, if (isActive) 32 else 26, 9, pal.accent, "Locked tab, tap to unlock") { host.toggleLock(host.tabs.indexOf(t)) })
+            if (t.locked) addView(ui.icon(R.drawable.ic_lock, if (isActive) 32 else 26, 9, pal.accentText, "Locked tab, tap to unlock") { host.toggleLock(host.tabs.indexOf(t)) })
             else if (isActive) addView(ui.icon(R.drawable.ic_close, 32, 9, pal.dim, "Close tab") {
                 // The capsule folds away, then the tab closes.
                 if (!Motion.on) { host.closeTab(host.tabs.indexOf(t)); return@icon }

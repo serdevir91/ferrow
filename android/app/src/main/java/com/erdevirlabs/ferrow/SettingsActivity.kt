@@ -1,9 +1,16 @@
 package com.erdevirlabs.ferrow
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.webkit.CookieManager
@@ -14,130 +21,360 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.ScrollView
-import android.widget.Switch
-import android.widget.TextView
 
-/** Settings: layout (address bar position, tab strip, button order), browsing, privacy, about. */
+/**
+ * Settings. The first page shows the profile, what the blocker did and one tile per group with its current
+ * values; a tile opens that group in the same activity (back returns). The search field looks through every group.
+ */
 open class SettingsActivity : Activity() {
     private lateinit var p: Prefs
     private lateinit var ui: Ui
-    private lateinit var list: LinearLayout
+    private lateinit var screen: Screen
+    /** Open group, null = first page. */
+    private var group: Group? = null
+    private var query = ""
+    private var search: android.widget.EditText? = null
+    /** Scroll position of the first page while a group is open. */
+    private var hubY = 0
+    /** Column under the search field of the first page. */
+    private var hub: LinearLayout? = null
+    private var backCallback: Any? = null
+
+    private enum class Group(val title: String, val icon: Int, val color: Int) {
+        LOOK("Appearance", R.drawable.ic_dark, Screen.VIOLET),
+        BARS("Toolbar", R.drawable.ic_home_tune, Screen.BLUE),
+        TABS("Tabs", R.drawable.ic_tabs, Screen.TEAL),
+        BROWSING("Browsing", R.drawable.ic_globe, Screen.SKY),
+        PRIVACY("Privacy", R.drawable.ic_shield, Screen.GREEN),
+        PASSWORDS("Passwords", R.drawable.ic_pw_key, Screen.AMBER),
+        DOWNLOADS("Downloads", R.drawable.ic_download, Screen.INDIGO),
+        MEDIA("Video and PDF", R.drawable.ic_dl_play, Screen.ROSE),
+        EXTENSIONS("Extensions", R.drawable.ic_extension, Screen.ORANGE),
+        SYNC("Sync", R.drawable.ic_sync, Screen.SKY),
+        BACKUP("Import, export", R.drawable.ic_ie_import, Screen.TEAL),
+        ABOUT("About", R.drawable.ic_info, Screen.SLATE),
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         p = Prefs(this)
         val pal = Ui.applyTheme(this, p)
         super.onCreate(savedInstanceState)
         ui = Ui(this, pal)
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, ui.dp(24)) }
-        val top = ui.row(ui.icon(R.drawable.ic_back, desc = "Back") { finish() }, ui.text("Settings", 19f, pal.fg, bold = true)).apply {
-            setBackgroundColor(pal.bar)
-            setPadding(ui.dp(4), 0, 0, 0)
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pal.bg)
-            addView(top, LinearLayout.LayoutParams(-1, ui.dp(56)))
-            addView(ScrollView(this@SettingsActivity).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        }
-        setContentView(root)
-        ui.systemBars(root)
+        Stats.init(applicationContext, true)
+        screen = Screen(this, ui, "Settings")
+        screen.onBack = { back() }
+        screen.show()
+        group = savedInstanceState?.getString("group")?.let { g -> Group.entries.firstOrNull { it.name == g } }
+        hubY = savedInstanceState?.getInt("hubY") ?: 0
         build()
+        if (savedInstanceState == null) screen.enter(hub ?: screen.list)
+        else savedInstanceState.getInt("y").let { y -> screen.scroll.post { screen.scroll.scrollTo(0, y) } }
+        watchBack()
         Motion.fadeIn(this) // theme or accent just changed: the old look fades out
     }
 
-    private fun rebuild() { list.removeAllViews(); build() }
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        group?.let { out.putString("group", it.name) }
+        out.putInt("y", screen.scroll.scrollY)
+        out.putInt("hubY", hubY)
+    }
 
-    /** Back from the system's default apps screen: show the new state. */
+    /** Back from the system's default apps screen, sync or extensions: show the new state. */
     override fun onRestart() { super.onRestart(); rebuild() }
 
-    private fun build() {
-        section("Default browser")
-        if (DefaultBrowser.isDefault(this)) action("Ferrow is your default browser", "Links from other apps open in Ferrow") { DefaultBrowser.request(this) }
-        else action("Make Ferrow the default browser", "Links from other apps open in Ferrow") { DefaultBrowser.request(this) }
+    // ------------------------------------------------------------ pages
 
-        if (Sync.available) {
-            section("Sync")
-            action("Sync", if (Sync.signedIn) Sync.account() + (Sync.error().takeIf { it.isNotEmpty() }?.let { " · $it" } ?: "")
-                else "Bookmarks, history, tabs, notes and passwords through your Google Drive") {
-                startActivity(Intent(this, Profile.cls(SyncActivity::class.java)))
+    private fun rebuild() {
+        val h = hub
+        if (group == null && h != null) { h.removeAllViews(); fillHub(h) } else build()
+    }
+
+    private fun build() {
+        screen.list.removeAllViews()
+        val g = group
+        if (g != null) {
+            hub = null
+            screen.title = g.title
+            fill(g, Rows(ui, screen.list))
+            return
+        }
+        screen.title = "Settings"
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val field = ui.searchField("Search settings") { q ->
+            query = q.trim()
+            col.removeAllViews()
+            fillHub(col)
+            watchBack()
+        }
+        search = field
+        screen.list.addView(field, LinearLayout.LayoutParams(-1, ui.dp(48)).apply { setMargins(ui.dp(16), ui.dp(8), ui.dp(16), 0) })
+        query = ""
+        hub = col
+        screen.list.addView(col)
+        fillHub(col)
+    }
+
+    private fun open(g: Group) {
+        when (g) {
+            Group.EXTENSIONS -> { @Suppress("DEPRECATION") startActivityForResult(Intent(this, Profile.cls(ExtensionsActivity::class.java)), 1) }
+            Group.SYNC -> startActivity(Intent(this, Profile.cls(SyncActivity::class.java)))
+            Group.BACKUP -> startActivity(Intent(this, Profile.cls(ImportExportActivity::class.java)))
+            else -> {
+                hideKeyboard()
+                hubY = screen.scroll.scrollY
+                swap(1) { group = g; build(); 0 }
             }
         }
+    }
 
-        section("Appearance")
-        choice("Theme", listOf("system" to "Follow system", "light" to "Light", "dark" to "Dark", "black" to "Black (AMOLED)"),
-            { p.theme }) { p.theme = it; Motion.recreate(this) }
-        choice("Accent color", Palette.ACCENTS.keys.map { it to it.replaceFirstChar(Char::uppercase) }, { p.accent }) { p.accent = it; Motion.recreate(this) }
+    private fun hideKeyboard() {
+        currentFocus?.let { (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(it.windowToken, 0) }
+    }
 
-        section("Layout")
-        choice("Address bar position", listOf("top" to "Top", "bottom" to "Bottom (one-handed)"),
-            { if (p.addressTop) "top" else "bottom" }) { p.addressTop = it == "top"; rebuild() }
-        toggle("Tab strip", "Desktop-style tabs above the address bar", { p.tabStrip }) { p.tabStrip = it }
-        toggle("Bottom toolbar", "Button bar at the bottom: panel, incognito, ad blocker, notes and more. Long-press it to change", { p.bottomBar }) { p.bottomBar = it }
-        action("Address bar buttons", p.rowButtons.joinToString(" · ") { it.label } + if (p.bottomBar) "\nButtons also in the bottom toolbar are hidden here" else "") { editButtons(true) }
-        action("Bottom toolbar buttons", p.barButtons.joinToString(" · ") { it.label }) { editButtons(false) }
-        toggle("Ad blocker count in the address bar", "The menu always shows it", { p.shieldInAddress }) { p.shieldInAddress = it }
-        toggle("Open PDFs in Ferrow", "PDF links open in Ferrow's viewer (zoom, search, download). Off: they download", { p.pdfViewer }) { p.pdfViewer = it }
-        toggle("Block tap-to-ad pop-ups", "Pop-ups and redirects to ad sites from a tap anywhere on the page", { p.blockTapAds }) { p.blockTapAds = it }
-        toggle("Edge swipes: left back, right forward", "Gesture navigation on Android 14 or newer. Off: both edges go back", { p.edgeForward }) { p.edgeForward = it }
-        toggle("Swipe toolbar to switch tabs", "Swipe left or right on the toolbar; swipe toward the page opens the tab manager", { p.swipeTabs }) { p.swipeTabs = it }
-
-        section("Video")
-        toggle("Use Ferrow video player", "Full-screen videos open in Ferrow's player (gestures, speed, quality and subtitles). Off: videos stay in the site's own full screen", { p.videoPlayer }) { p.videoPlayer = it }
-
-        section("Tabs")
-        toggle("Open new tabs next to the current tab", null, { p.newTabNext }) { p.newTabNext = it }
-        toggle("Restore tabs on start", null, { p.restoreTabs }) { p.restoreTabs = it }
-        choice("Tabs kept loaded", listOf("0" to "Unlimited (default, tabs never reload)", "2" to "2 (least memory)", "3" to "3", "4" to "4", "6" to "6", "8" to "8"),
-            { p.maxLive.toString() }) { p.maxLive = it.toInt() }
-
-        section("Browsing")
-        choice("Search engine", Engine.entries.map { it.name to it.label }, { p.engineRaw }) { p.engineRaw = it }
-        toggle("Suggestions from history and bookmarks", null, { p.suggestions }) { p.suggestions = it }
-        toggle("Search suggestions from ${p.engine.label}", "What you type is sent to the search engine", { p.remoteSuggestions }) { p.remoteSuggestions = it }
-        action("Home page", p.homeUrl.ifBlank { "Ferrow start page" }) { editHome() }
-        choice("Text size", listOf(80, 90, 100, 110, 125, 150).map { "$it" to "$it %" }, { p.textZoom.toString() }) { p.textZoom = it.toInt() }
-        toggle("Darken websites", "Dark version of sites that have none (dark themes only)", { p.darkenPages }) { p.darkenPages = it }
-        toggle("Desktop site by default", null, { p.desktopDefault }) { p.desktopDefault = it }
-
-        section("Passwords and data")
-        action("Passwords", "Saved logins, locked with your screen lock") { startActivity(Intent(this, Profile.cls(PasswordsActivity::class.java))) }
-        toggle("Offer to save passwords", "Off: Android autofill (Google, Bitwarden …) fills instead", { p.savePasswords }) { p.savePasswords = it }
-        action("Import and export", "Bookmarks, history and passwords from other browsers; Ferrow backup") {
-            startActivity(Intent(this, Profile.cls(ImportExportActivity::class.java)))
+    private fun back() {
+        if (group == null) {
+            // A search ends first, then the page closes.
+            if (query.isNotEmpty()) { search?.setText(""); hideKeyboard() } else finish()
+            return
         }
+        swap(-1) { group = null; build(); hubY }
+    }
 
-        section("Downloads")
-        action("Downloads", "Pause, resume, open, verify") { startActivity(Intent(this, DownloadsActivity::class.java)) }
-        choice("Connections per download", listOf("1" to "1 (gentle on servers)", "2" to "2", "4" to "4 (default)", "8" to "8 (fastest)"),
-            { p.dlConnections.toString() }) { p.dlConnections = it.toInt() }
+    /** Old page leaves to one side, the new one comes from the other; [change] returns its scroll position. */
+    private fun swap(dir: Int, change: () -> Int) {
+        val v = screen.list
+        fun put() {
+            val y = change()
+            watchBack()
+            v.animate().cancel()
+            v.alpha = 1f; v.translationX = 0f
+            screen.scroll.scrollTo(0, 0)
+            screen.scroll.post { if (y > 0) screen.scroll.scrollTo(0, y) }
+            if (!Motion.on) return
+            v.alpha = 0f; v.translationX = ui.dp(36f * dir)
+            v.animate().alpha(1f).translationX(0f).setDuration(280).setInterpolator(Motion.decelerate).start()
+        }
+        if (!Motion.on) { put(); return }
+        v.animate().cancel()
+        v.animate().alpha(0f).translationX(-ui.dp(24f * dir)).setDuration(110).setInterpolator(Motion.exit).withEndAction { if (!isDestroyed) put() }.start()
+    }
 
-        section("Extensions")
-        action("Extensions", Extensions.list.size.let { if (it == 0) "User scripts, content-script extensions, my filters" else "$it installed" }) {
-            @Suppress("DEPRECATION") startActivityForResult(Intent(this, Profile.cls(ExtensionsActivity::class.java)), 1)
-        }
+    private fun Ui.dp(v: Float) = v * resources.displayMetrics.density
 
-        section("Privacy and ad blocking")
-        toggle("Block ads and trackers", "uBlock Origin and EasyList filter lists", { p.adblock }) { p.adblock = it }
-        action("Sites with ad blocking off", p.allowSites.size.let { if (it == 0) "None" else "$it sites" }) { editAllowSites() }
-        action("Update filter lists", Filters.info.ifBlank { "Loading…" }) {
-            toast("Updating filter lists…")
-            Filters.updateNow(applicationContext) { ok -> runOnUiThread { toast(if (ok) "Filter lists updated" else "No update (offline?)"); rebuild() } }
+    /** Back leaves the open group or search first; on the first page the system's own back animation stays. */
+    private fun watchBack() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val on = group != null || query.isNotEmpty()
+        val cb = backCallback as android.window.OnBackInvokedCallback?
+        if (on && cb == null) {
+            val c = android.window.OnBackInvokedCallback { back() }
+            backCallback = c
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, c)
+        } else if (!on && cb != null) {
+            backCallback = null
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
         }
-        toggle("Block third-party cookies", null, { p.blockThirdPartyCookies }) { p.blockThirdPartyCookies = it }
-        toggle("Allow screenshots in incognito", "Off: the incognito window is hidden in screenshots and recent apps", { p.incognitoScreenshots }) { p.incognitoScreenshots = it }
-        action("Clear browsing data", "History, cookies, cache") { clearData() }
+    }
 
-        section("About")
-        action("Free and open source", "No ads, no paid features, no tracking. Ever.") { open("https://github.com/serdevir91/ferrow") }
-        action("Ferrow ${BuildConfig.VERSION_NAME}", "Check for updates") {
-            Updates.manual(this, ui, p) { open(it) }
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() = back()
+
+    // ------------------------------------------------------------ first page
+
+    private fun fillHub(col: LinearLayout) {
+        if (query.isNotEmpty()) { results(col); return }
+        val rows = Rows(ui, col)
+        rows.free(profileCard())
+        if (!DefaultBrowser.isDefault(this)) rows.free(defaultCard())
+        rows.section(null)
+        rows.add(shieldHead())
+        rows.toggle("Block ads and trackers", null, p.adblock) { p.adblock = it }
+        Group.entries.chunked(2).forEachIndexed { i, pair ->
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            pair.forEachIndexed { j, g -> line.addView(groupTile(g), LinearLayout.LayoutParams(0, -1, 1f).apply { if (j > 0) marginStart = ui.dp(10) }) }
+            rows.free(line, if (i == 0) 16 else 10)
         }
-        toggle("Check for updates automatically", "Every 12 hours; you choose when to install", { p.autoUpdate }) { p.autoUpdate = it }
-        action("Project page", "github.com/serdevir91/ferrow") { open("https://github.com/serdevir91/ferrow") }
-        action("Open-source licenses", null) {
-            ui.dialog().setTitle("Licenses").setMessage(LICENSES).setPositiveButton("OK", null).show()
+    }
+
+    private fun results(col: LinearLayout) {
+        val rows = Rows(ui, col, query)
+        Group.entries.forEach { g -> rows.section(g.title); fill(g, rows) }
+        if (rows.count == 0) col.addView(ui.emptyState(R.drawable.ic_search, "Nothing found", "Try another word, for example theme, cookies or tabs."))
+    }
+
+    private fun profileCard(): View {
+        val me = Profiles.get(this, Profile.slot) ?: Profiles.list(this).first()
+        val mail = if (Sync.available) Sync.account() else ""
+        return ui.row(AccountPhoto.view(ui, me.slot, me.name, Palette.ACCENTS[me.color] ?: ui.pal.accent, 52, 22f)).apply {
+            setPadding(ui.dp(14), ui.dp(14), ui.dp(12), ui.dp(14))
+            background = ui.ripple(ui.cardBg(), 10)
+            addView(LinearLayout(this@SettingsActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(ui.text(me.name, 17.5f, ui.pal.fg, bold = true).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+                addView(ui.text(mail.ifEmpty { "Link a Google account to sync" }, 13f, ui.pal.dim).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(14) })
+            addView(ui.text("Profiles", 13.5f, ui.pal.accentText, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = ui.round(ui.tint(ui.pal.accent, 0x24), 9)
+                setPadding(ui.dp(12), 0, ui.dp(12), 0)
+            }, LinearLayout.LayoutParams(-2, ui.dp(34)))
+            contentDescription = "Profile ${me.name}"
+            setOnClickListener { ProfilesUi(this@SettingsActivity, ui) { Motion.recreate(this@SettingsActivity) }.show() }
+            Motion.press(this, .98f)
         }
+    }
+
+    private fun defaultCard(): View {
+        val a = ui.pal.accent
+        val on = ui.pal.onAccent
+        return ui.row(ui.icon(R.drawable.ic_globe, 44, 10, on).apply { background = ui.round(Glass.alpha(on, 0x22), 10) }).apply {
+            setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
+            background = ui.ripple(GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Glass.mix(a, 0xFFFFFFFF.toInt(), .18f), Glass.mix(a, 0xFF3B5BDB.toInt(), .18f))).apply { cornerRadius = ui.dp(10f) }, 10)
+            addView(LinearLayout(this@SettingsActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(ui.text("Make Ferrow your default browser", 15.5f, on, bold = true))
+                addView(ui.text("Links from other apps open here", 13f, Glass.alpha(on, 0xC8)))
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(14) })
+            setOnClickListener { DefaultBrowser.request(this@SettingsActivity) }
+            Motion.press(this, .98f)
+        }
+    }
+
+    /** What the blocker did: all time, today, and the last seven days as bars. */
+    private fun shieldHead(): View {
+        val s = Stats.snapshot()
+        return ui.row().apply {
+            setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(14))
+            addView(LinearLayout(this@SettingsActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(ui.row(ui.icon(R.drawable.ic_shield, 18, 0, ui.pal.accentText), ui.text("Ads and trackers blocked", 13f, ui.pal.dim, bold = true).apply { setPadding(ui.dp(8), 0, 0, 0) }))
+                addView(ui.text(Sheet.fmt(s.total), 32f, ui.pal.fg, bold = true).apply { letterSpacing = -.02f; setPadding(0, ui.dp(6), 0, 0) })
+                addView(ui.text("${Sheet.fmt(s.today)} today · about ${Stats.bytes(s.bytesSaved)} saved", 13f, ui.pal.dim))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(WeekBars(this@SettingsActivity, ui.pal, s.last7), LinearLayout.LayoutParams(ui.dp(92), ui.dp(64)).apply { marginStart = ui.dp(12) })
+        }
+    }
+
+    private fun groupTile(g: Group): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(ui.dp(14), ui.dp(14), ui.dp(12), ui.dp(13))
+        minimumHeight = ui.dp(112)
+        background = ui.ripple(ui.cardBg(), 10)
+        addView(ui.tile(g.icon, g.color))
+        addView(ui.text(g.title, 15.5f, ui.pal.fg, bold = true).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END; setPadding(0, ui.dp(11), 0, ui.dp(1)) })
+        addView(ui.text(summary(g), 12.5f, ui.pal.dim).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+        contentDescription = g.title + ", " + summary(g)
+        setOnClickListener { open(g) }
+        Motion.press(this, .96f)
+    }
+
+    private fun summary(g: Group): String = when (g) {
+        Group.LOOK -> THEMES.first { it.first == p.theme }.second + " · " + p.accent.replaceFirstChar(Char::uppercase)
+        Group.BARS -> if (p.addressTop) "Address bar on top" else "Address bar at the bottom"
+        Group.TABS -> if (p.tabStrip) "Tab strip on" else "Tab strip off"
+        Group.BROWSING -> p.engine.label
+        Group.PRIVACY -> when { !p.adblock -> "Blocking off"; p.allowSites.isEmpty() -> "Blocking on every site"; else -> "Off on ${p.allowSites.size} sites" }
+        Group.PASSWORDS -> if (p.savePasswords) "Saves and fills" else "Not saving"
+        Group.DOWNLOADS -> "${p.dlConnections} connection${if (p.dlConnections == 1) "" else "s"} per file"
+        Group.MEDIA -> if (p.videoPlayer) "Ferrow player" else "Site players"
+        Group.EXTENSIONS -> Extensions.list.size.let { if (it == 0) "None yet" else "$it installed" }
+        Group.SYNC -> if (Sync.available && Sync.signedIn) Sync.error().ifEmpty { "On" } else "Off"
+        Group.BACKUP -> "Other browsers, backup"
+        Group.ABOUT -> "Ferrow ${BuildConfig.VERSION_NAME}"
+    }
+
+    // ------------------------------------------------------------ groups
+
+    /** Rows of a group. Also called for every group by the search, so it must not add anything outside [rows]. */
+    private fun fill(g: Group, rows: Rows) {
+        val search = group == null
+        fun next(label: String) { if (!search) rows.section(label) }
+        when (g) {
+            Group.LOOK -> {
+                rows.segments("Theme", THEMES, p.theme) { p.theme = it; Motion.recreate(this) }
+                rows.swatches("Accent color", Palette.ACCENTS, p.accent) { p.accent = it; Motion.recreate(this) }
+                next("Websites")
+                rows.segments("Text size", listOf(80, 90, 100, 110, 125, 150).map { "$it" to "$it" }, p.textZoom.toString(), "Percent, on every site") { p.textZoom = it.toInt() }
+                rows.toggle("Darken websites", "Dark version of sites that have none (dark themes only)", p.darkenPages) { p.darkenPages = it }
+            }
+            Group.BARS -> {
+                rows.segments("Address bar", listOf("top" to "Top", "bottom" to "Bottom"), if (p.addressTop) "top" else "bottom", "Bottom is easier with one hand") { p.addressTop = it == "top" }
+                rows.link("Address bar buttons", p.rowButtons.joinToString(" · ") { it.label } + if (p.bottomBar) "\nButtons also in the bottom toolbar are hidden here" else "") { editButtons(true) }
+                rows.toggle("Blocked count in the address bar", "The menu always shows it", p.shieldInAddress) { p.shieldInAddress = it }
+                next("Bottom toolbar")
+                rows.toggle("Bottom toolbar", "Panel, incognito, ad blocker, notes and more. Long-press it to change", p.bottomBar) { p.bottomBar = it; if (!search) rebuild() }
+                rows.link("Bottom toolbar buttons", p.barButtons.joinToString(" · ") { it.label }) { editButtons(false) }
+                next("Gestures")
+                rows.toggle("Swipe toolbar to switch tabs", "Swipe left or right on the toolbar; swipe toward the page opens the tab manager", p.swipeTabs) { p.swipeTabs = it }
+                rows.toggle("Edge swipes: left back, right forward", "Gesture navigation on Android 14 or newer. Off: both edges go back", p.edgeForward) { p.edgeForward = it }
+            }
+            Group.TABS -> {
+                rows.toggle("Tab strip", "Desktop-style tabs above the address bar", p.tabStrip) { p.tabStrip = it }
+                rows.toggle("Open new tabs next to the current tab", null, p.newTabNext) { p.newTabNext = it }
+                rows.toggle("Restore tabs on start", null, p.restoreTabs) { p.restoreTabs = it }
+                rows.segments("Tabs kept loaded", listOf("0" to "All", "2" to "2", "3" to "3", "4" to "4", "6" to "6", "8" to "8"), p.maxLive.toString(),
+                    "All: tabs never reload. Fewer: less memory") { p.maxLive = it.toInt() }
+            }
+            Group.BROWSING -> {
+                rows.choice("Search engine", Engine.entries.map { it.name to it.label }, p.engineRaw) { p.engineRaw = it; rebuild() }
+                rows.link("Home page", p.homeUrl.ifBlank { "Ferrow start page" }) { editHome() }
+                rows.toggle("Desktop site by default", null, p.desktopDefault) { p.desktopDefault = it }
+                next("Suggestions")
+                rows.toggle("From history and bookmarks", "Suggestions while you type", p.suggestions) { p.suggestions = it }
+                rows.toggle("From ${p.engine.label}", "What you type is sent to the search engine", p.remoteSuggestions) { p.remoteSuggestions = it }
+                next("Links from other apps")
+                rows.link("Default browser", if (DefaultBrowser.isDefault(this)) "Ferrow is your default browser" else "Another browser opens links now") { DefaultBrowser.request(this) }
+            }
+            Group.PRIVACY -> {
+                rows.toggle("Block ads and trackers", "uBlock Origin and EasyList filter lists", p.adblock) { p.adblock = it }
+                rows.toggle("Block tap-to-ad pop-ups", "Pop-ups and redirects to ad sites from a tap anywhere on the page", p.blockTapAds) { p.blockTapAds = it }
+                rows.link("Sites with ad blocking off", null, value = p.allowSites.size.let { if (it == 0) "None" else "$it" }) { editAllowSites() }
+                rows.link("Update filter lists", if (Filters.rules > 0) "%,d rules".format(java.util.Locale.US, Filters.rules) else "Loading…") {
+                    toast("Updating filter lists…")
+                    Filters.updateNow(applicationContext) { ok -> runOnUiThread { toast(if (ok) "Filter lists updated" else "No update (offline?)"); if (!isDestroyed) rebuild() } }
+                }
+                next("Data")
+                rows.toggle("Block third-party cookies", null, p.blockThirdPartyCookies) { p.blockThirdPartyCookies = it }
+                rows.toggle("Allow screenshots in incognito", "Off: the incognito window is hidden in screenshots and recent apps", p.incognitoScreenshots) { p.incognitoScreenshots = it }
+                rows.item("Clear browsing data", "History, cookies, cache", danger = true) { clearData() }
+            }
+            Group.PASSWORDS -> {
+                rows.link("Saved passwords", "Locked with your screen lock") { startActivity(Intent(this, Profile.cls(PasswordsActivity::class.java))) }
+                rows.toggle("Offer to save passwords", "Off: Android autofill (Google, Bitwarden …) fills instead", p.savePasswords) { p.savePasswords = it }
+                rows.link("Import passwords", "From other browsers and password managers") { open(Group.BACKUP) }
+            }
+            Group.DOWNLOADS -> {
+                rows.link("Open downloads", "Pause, resume, open, verify") { startActivity(Intent(this, DownloadsActivity::class.java)) }
+                rows.segments("Connections per file", listOf("1" to "1", "2" to "2", "4" to "4", "8" to "8"), p.dlConnections.toString(),
+                    "1 is gentle on servers, 8 is the fastest") { p.dlConnections = it.toInt() }
+            }
+            Group.MEDIA -> {
+                rows.toggle("Use Ferrow video player", "Full-screen videos open in Ferrow's player (gestures, speed, quality and subtitles). Off: videos stay in the site's own full screen", p.videoPlayer) { p.videoPlayer = it }
+                rows.toggle("Open PDFs in Ferrow", "PDF links open in Ferrow's viewer (zoom, search, download). Off: they download", p.pdfViewer) { p.pdfViewer = it }
+            }
+            Group.EXTENSIONS -> rows.link("Extensions", "Chrome extensions, user scripts, my filters") { open(g) }
+            Group.SYNC -> if (Sync.available) rows.link("Sync", "Bookmarks, history, tabs, notes and passwords through your Google Drive") { open(g) }
+            Group.BACKUP -> rows.link("Import and export", "Bookmarks, history and passwords from other browsers; Ferrow backup") { open(g) }
+            Group.ABOUT -> {
+                if (!search) rows.free(aboutCard())
+                rows.link("Check for updates", "Version ${BuildConfig.VERSION_NAME}") { Updates.manual(this, ui, p) { open(it) } }
+                rows.toggle("Check for updates automatically", "Every 12 hours; you choose when to install", p.autoUpdate) { p.autoUpdate = it }
+                next("Project")
+                rows.link("Source code", "github.com/serdevir91/ferrow") { open("https://github.com/serdevir91/ferrow") }
+                rows.link("Open-source licenses") { ui.dialog().setTitle("Licenses").setMessage(LICENSES).setPositiveButton("OK", null).show() }
+            }
+        }
+    }
+
+    private fun aboutCard(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(ui.dp(20), ui.dp(26), ui.dp(20), ui.dp(24))
+        background = ui.cardBg()
+        addView(android.widget.ImageView(this@SettingsActivity).apply { setImageDrawable(packageManager.getApplicationIcon(packageName)) }, LinearLayout.LayoutParams(ui.dp(68), ui.dp(68)))
+        addView(ui.text("Ferrow", 22f, ui.pal.fg, bold = true).apply { gravity = Gravity.CENTER; setPadding(0, ui.dp(12), 0, ui.dp(4)) })
+        addView(ui.text("Free and open source. No ads, no paid features, no tracking. Ever.", 14f, ui.pal.dim).apply { gravity = Gravity.CENTER })
     }
 
     @Deprecated("Simple activity results")
@@ -155,56 +392,6 @@ open class SettingsActivity : Activity() {
     }
 
     private fun toast(s: String) = Notice.show(this, ui, s)
-
-    // ------------------------------------------------------------ rows
-
-    private fun section(title: String) {
-        list.addView(ui.text(title, 13f, ui.pal.accent, bold = true).apply {
-            setPadding(ui.dp(20), ui.dp(22), ui.dp(20), ui.dp(6))
-        })
-    }
-
-    private fun item(title: String, subtitle: String?, end: View? = null, onClick: () -> Unit): LinearLayout {
-        val texts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(ui.text(title, 16f))
-            if (!subtitle.isNullOrBlank()) addView(ui.text(subtitle, 13f, ui.pal.dim).apply { setPadding(0, ui.dp(2), 0, 0) })
-        }
-        return ui.row().apply {
-            setPadding(ui.dp(20), ui.dp(12), ui.dp(16), ui.dp(12))
-            minimumHeight = ui.dp(56)
-            background = ui.ripple(null, 0)
-            addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-            if (end != null) addView(end)
-            setOnClickListener { onClick() }
-            list.addView(this)
-        }
-    }
-
-    private fun toggle(title: String, subtitle: String?, get: () -> Boolean, set: (Boolean) -> Unit) {
-        val sw = Switch(this).apply {
-            isChecked = get()
-            isClickable = false
-            thumbTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(ui.pal.accent, ui.pal.dim))
-            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf((ui.pal.accent and 0x00FFFFFF) or 0x66000000, ui.pal.stroke))
-        }
-        item(title, subtitle, sw) { sw.isChecked = !sw.isChecked; set(sw.isChecked) }
-    }
-
-    private fun choice(title: String, options: List<Pair<String, String>>, get: () -> String, set: (String) -> Unit) {
-        val current = options.firstOrNull { it.first == get() }?.second ?: get()
-        item(title, current) {
-            val idx = options.indexOfFirst { it.first == get() }
-            ui.dialog().setTitle(title).setSingleChoiceItems(options.map { it.second }.toTypedArray(), idx) { d, which ->
-                d.dismiss()
-                set(options[which].first)
-                if (!isFinishing) rebuild()
-            }.setNegativeButton("Cancel", null).show()
-        }
-    }
-
-    private fun action(title: String, subtitle: String?, onClick: () -> Unit) { item(title, subtitle, null, onClick) }
 
     // ------------------------------------------------------------ editors
 
@@ -302,6 +489,7 @@ open class SettingsActivity : Activity() {
     }
 
     companion object {
+        private val THEMES = listOf("system" to "System", "light" to "Light", "dark" to "Dark", "black" to "Black")
         private const val LICENSES = "Ferrow is MIT licensed.\n\n" +
             "adblock-rust (Brave Software) - MPL-2.0\n" +
             "EasyList, EasyPrivacy (The EasyList authors) - GPLv3 / CC BY-SA 3.0\n" +
@@ -311,5 +499,25 @@ open class SettingsActivity : Activity() {
             "hls.js (Dailymotion and contributors) - Apache-2.0\n" +
             "Material icons (Google) - Apache-2.0\n\n" +
             "Pages are shown by Android System WebView (Chromium)."
+    }
+}
+
+/** Seven small bars without labels; the last one is today. */
+private class WeekBars(ctx: Context, private val pal: Palette, private val v: LongArray) : View(ctx) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val r = RectF()
+    init { contentDescription = "Blocked in the last seven days" }
+    override fun onDraw(c: Canvas) {
+        val d = resources.displayMetrics.density
+        val gap = 5 * d
+        val w = (width - gap * (v.size - 1)) / v.size
+        val max = maxOf(v.maxOrNull() ?: 0L, 1L)
+        v.forEachIndexed { i, n ->
+            val h = maxOf(5 * d, height * n.toFloat() / max)
+            val x = i * (w + gap)
+            p.color = if (i == v.size - 1) pal.accent else Glass.alpha(pal.accent, 0x4D)
+            r.set(x, height - h, x + w, height.toFloat())
+            c.drawRoundRect(r, 3 * d, 3 * d, p)
+        }
     }
 }

@@ -418,7 +418,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         pillReload = ui.icon(R.drawable.ic_reload, 36, 9, pal.fg, "Reload") {
             tabs.getOrNull(active)?.let { t -> t.view?.let { if (t.loading) it.stopLoading() else it.reload() } }
         }
-        shield = ui.text("", 12.5f, pal.accent, bold = true).apply {
+        shield = ui.text("", 12.5f, pal.accentText, bold = true).apply {
             val icon = getDrawable(R.drawable.ic_shield)!!.mutate().apply { setBounds(0, 0, ui.dp(15), ui.dp(15)) }
             setCompoundDrawablesRelative(icon, null, null, null)
             compoundDrawableTintList = ColorStateList.valueOf(pal.accent)
@@ -709,7 +709,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 row.addView(fill(r.q))
             }
             is Sug.Item -> {
-                row.addView(ui.icon(if (r.e.bookmark) R.drawable.ic_star else R.drawable.ic_history, 44, 12, if (r.e.bookmark) pal.accent else pal.dim))
+                row.addView(ui.icon(if (r.e.bookmark) R.drawable.ic_star else R.drawable.ic_history, 44, 12, if (r.e.bookmark) pal.accentText else pal.dim))
                 row.addView(texts(r.e.title.ifBlank { r.e.url }, r.e.url.removePrefix("https://").removePrefix("www.")), LinearLayout.LayoutParams(0, -2, 1f))
                 row.addView(fill(r.e.url))
             }
@@ -878,7 +878,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 addView(ui.text(title, 14.5f, pal.fg, bold = true).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
                 addView(ui.text(sub, 12.5f, if (err.isNotEmpty()) 0xFFE5484D.toInt() else pal.dim).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(ui.dp(12), 0, ui.dp(8), 0) })
-            addView(ui.text(if (email.isEmpty()) "Sign in" else "Sync", 13f, pal.accent, bold = true))
+            addView(ui.text(if (email.isEmpty()) "Sign in" else "Sync", 13f, pal.accentText, bold = true))
             contentDescription = "$title, $sub"
             setOnClickListener {
                 close()
@@ -912,7 +912,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             favBox.layoutParams = LinearLayout.LayoutParams(ui.dp(46), ui.dp(46))
             addView(names, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(ui.dp(14), 0, ui.dp(6), 0) })
             if (web) {
-                addView(ui.icon(if (bookmarked) R.drawable.ic_star else R.drawable.ic_star_border, 44, 10, if (bookmarked) pal.accent else pal.fg,
+                addView(ui.icon(if (bookmarked) R.drawable.ic_star else R.drawable.ic_star_border, 44, 10, if (bookmarked) pal.accentText else pal.fg,
                     if (bookmarked) "Remove bookmark" else "Bookmark this page") { act { toggleBookmark() } })
                 addView(ui.icon(R.drawable.ic_share, 44, 11, pal.fg, "Share") { act { share(tab.url) } })
             }
@@ -1003,7 +1003,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 layoutParams = LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)) },
             ui.text(line, 14f, if (off) pal.fg else pal.onAccent, bold = true).apply {
                 layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(12) } },
-            ui.text("Details", 13f, if (off) pal.accent else pal.onAccent),
+            ui.text("Details", 13f, if (off) pal.accentText else pal.onAccent),
         ).apply {
             background = ui.ripple(ui.round(if (off) pal.pill else pal.accent, 18), 18)
             setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14))
@@ -1107,7 +1107,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             web -> {
                 val n = tab.blocked.get().toLong()
                 sh.body.addView(ui.row(
-                    ui.text(Sheet.fmt(n), 46f, pal.accent, bold = true),
+                    ui.text(Sheet.fmt(n), 46f, pal.accentText, bold = true),
                     ui.text(if (n == 1L) "ad or tracker\nblocked on this page" else "ads and trackers\nblocked on this page", 14f, pal.dim).apply { setPadding(ui.dp(14), 0, 0, 0) },
                 ).apply { setPadding(0, 0, 0, ui.dp(4)) })
                 val kinds = (1 until tab.blockedKinds.length()).map { it to tab.blockedKinds.get(it).toLong() }.filter { it.second > 0 }.sortedByDescending { it.second }

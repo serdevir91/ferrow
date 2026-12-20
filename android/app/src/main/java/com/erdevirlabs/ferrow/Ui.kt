@@ -27,12 +27,25 @@ data class Palette(
 ) {
     /** Text color on an accent fill: dark on bright accents (sky), white on the rest. */
     val onAccent: Int get() = on(accent)
+    /** The accent as text or icon on a page or card: darker in the light theme, where sky on white is hard to read. */
+    val accentText: Int = if (light) readable(accent) else accent
 
     companion object {
         /** Text color on a fill of [color] (the [onAccent] rule). */
         fun on(color: Int): Int {
             val r = color shr 16 and 0xFF; val g = color shr 8 and 0xFF; val b = color and 0xFF
             return if (r * 299 + g * 587 + b * 114 > 153_000) 0xFF0B1220.toInt() else 0xFFFFFFFF.toInt()
+        }
+
+        /** [color] darkened until white behind it gives a contrast of 4.5 (WCAG AA). */
+        private fun readable(color: Int): Int {
+            val hsv = FloatArray(3).also { android.graphics.Color.colorToHSV(color, it) }
+            var c = color
+            while (hsv[2] > 0.2f && 1.05f / (android.graphics.Color.luminance(c) + 0.05f) < 4.5f) {
+                hsv[2] -= 0.03f; hsv[1] = minOf(1f, hsv[1] + 0.02f)
+                c = android.graphics.Color.HSVToColor(hsv)
+            }
+            return c
         }
 
         val ACCENTS = linkedMapOf(

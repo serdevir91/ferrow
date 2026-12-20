@@ -503,7 +503,7 @@ $('strip').addEventListener('click', e => {
 $('strip').addEventListener('contextmenu', e => {
   e.preventDefault();
   const p = e.target.closest('[data-panel^="web:"]');
-  if (p) send({t: 'panelMenu', k: p.dataset.panel});
+  send({t: 'panelMenu', k: p ? p.dataset.panel : ''});
 });
 document.addEventListener('contextmenu', e => { if (e.target !== addr) e.preventDefault(); });
 $('back').onclick = () => send({t: 'back'});

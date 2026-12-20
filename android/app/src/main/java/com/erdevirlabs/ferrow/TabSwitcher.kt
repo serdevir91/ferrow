@@ -50,7 +50,7 @@ class TabSwitcher(
             onSwitchProfile?.let { go ->
                 val label = if (incognito) "Normal tabs" else "Incognito"
                 addView(ui.row(
-                    ui.icon(if (incognito) R.drawable.ic_tabs else R.drawable.ic_incognito, 22, 2, pal.accent),
+                    ui.icon(if (incognito) R.drawable.ic_tabs else R.drawable.ic_incognito, 22, 2, pal.accentText),
                     ui.text(label, 13.5f, pal.fg, bold = true).apply { setPadding(ui.dp(6), 0, 0, 0) },
                 ).apply {
                     setPadding(ui.dp(10), ui.dp(6), ui.dp(12), ui.dp(6))
@@ -59,7 +59,7 @@ class TabSwitcher(
                     setOnClickListener { go() }
                 }, LinearLayout.LayoutParams(-2, -2))
             }
-            addView(ui.text("Done", 15f, pal.accent, bold = true).apply {
+            addView(ui.text("Done", 15f, pal.accentText, bold = true).apply {
                 setPadding(ui.dp(16), ui.dp(14), ui.dp(20), ui.dp(14))
                 background = ui.ripple(null, 10)
                 setOnClickListener { hide() }
@@ -178,7 +178,7 @@ class TabSwitcher(
             more.setOnClickListener { host.tabMenu(host.tabs.indexOf(t), more) }
             more.background = ui.ripple(null, 10)
             addView(more)
-            if (t.locked) addView(ui.icon(R.drawable.ic_lock, 36, 9, pal.accent, "Locked, tap to unlock") { host.toggleLock(host.tabs.indexOf(t)) })
+            if (t.locked) addView(ui.icon(R.drawable.ic_lock, 36, 9, pal.accentText, "Locked, tap to unlock") { host.toggleLock(host.tabs.indexOf(t)) })
             else addView(ui.icon(R.drawable.ic_close, 36, 9, pal.dim, "Close tab") { deck.closeCard(t) })
         }
         val thumb = TopCropImageView(ui.ctx).apply { setBackgroundColor(if (pal.light) 0xFFF6F7F9.toInt() else 0xFF2A2E35.toInt()) }

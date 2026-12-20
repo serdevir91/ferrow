@@ -110,7 +110,7 @@ pub enum SlotEv {
 const PANEL_JS: &str = r#"(function(){if(window.top!==window)return;
 const post=o=>window.ipc.postMessage(JSON.stringify(o)),root=()=>document.documentElement,calm=matchMedia('(prefers-reduced-motion:reduce)');let n=0;
 window.__fp={
-in(edge){n++;const c=root().classList;c.toggle('left',edge==='left');void document.body.offsetWidth;c.remove('out');c.add('in');dispatchEvent(new Event('ferrow-panel-open'));},
+in(edge){n++;const c=root().classList;if(c.contains('left')!==(edge==='left')){c.add('cut');c.toggle('left');void document.body.offsetWidth;c.remove('cut');}void document.body.offsetWidth;c.remove('out');c.add('in');dispatchEvent(new Event('ferrow-panel-open'));},
 out(g){const m=++n,c=root().classList;c.remove('in');c.add('out');const done=()=>{if(m===n)post({t:'panelOut',id:g})};calm.matches?done():setTimeout(done,185);}};
 addEventListener('DOMContentLoaded',()=>post({t:'panelLoaded'}));})();"#;
 
@@ -236,11 +236,13 @@ impl App {
         let want = self.panel_want().filter(|_| edge.is_some_and(|e| self.panel_rect(e).is_some()));
         let edge = edge.unwrap_or(Edge::Right);
         if want.is_some() && self.views.slot.edge != Some(edge) {
-            // The other side: new webviews (grip), the space moves along.
+            // The other side: new webviews (grip). The page takes the old space at once and the
+            // panel opens anew, so no empty space shows while its page loads.
             self.views.panel = None;
             self.views.web_panel = None;
             let s = &mut self.views.slot;
             s.edge = Some(edge);
+            s.reserved = false;
             s.warm_url.clear();
             s.phase = Phase::Closed;
         }

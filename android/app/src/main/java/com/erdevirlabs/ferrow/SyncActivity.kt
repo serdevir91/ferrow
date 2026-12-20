@@ -19,7 +19,8 @@ import android.widget.Switch
 open class SyncActivity : Activity() {
     private lateinit var p: Prefs
     private lateinit var ui: Ui
-    private lateinit var list: LinearLayout
+    private lateinit var screen: Screen
+    private lateinit var rows: Rows
     private val refresh: () -> Unit = { if (!isFinishing) rebuild() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -27,20 +28,10 @@ open class SyncActivity : Activity() {
         val pal = Ui.applyTheme(this, p)
         super.onCreate(savedInstanceState)
         ui = Ui(this, pal)
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, ui.dp(24)) }
-        val top = ui.row(ui.icon(R.drawable.ic_back, desc = "Back") { finish() }, ui.text("Sync", 19f, pal.fg, bold = true)).apply {
-            setBackgroundColor(pal.bar)
-            setPadding(ui.dp(4), 0, 0, 0)
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pal.bg)
-            addView(top, LinearLayout.LayoutParams(-1, ui.dp(56)))
-            addView(ScrollView(this@SyncActivity).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        }
-        setContentView(root)
-        ui.systemBars(root)
+        screen = Screen(this, ui, "Sync")
+        screen.show()
         build()
+        if (savedInstanceState == null) screen.enter()
         if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_SIGNIN, false) && Sync.available &&
             (!Sync.signedIn || intent.getBooleanExtra(EXTRA_SWITCH, false))) signIn()
     }
@@ -48,34 +39,45 @@ open class SyncActivity : Activity() {
     override fun onResume() { super.onResume(); Sync.addListener(refresh); rebuild() }
     override fun onPause() { super.onPause(); Sync.removeListener(refresh) }
 
-    private fun rebuild() { list.removeAllViews(); build() }
+    private fun rebuild() { screen.list.removeAllViews(); build() }
 
     private fun build() {
-        if (!Sync.available) { note("Sync is not available in incognito."); return }
+        rows = Rows(ui, screen.list)
+        if (!Sync.available) { rows.note("Sync is not available in incognito."); return }
         if (!Sync.signedIn) {
-            note("Keep bookmarks, history, open tabs, notes and passwords the same on your phones and computers. " +
-                "Ferrow stores them in your own Google Drive, in a folder named \"Ferrow Sync\", and only sees the files it made there. " +
-                "Ferrow has no servers of its own. Each profile signs in separately.")
-            action("Sign in with Google", "Choose the account to sync this profile with") { signIn() }
+            rows.free(ui.emptyState(R.drawable.ic_sync, "The same Ferrow everywhere", "Bookmarks, history, open tabs, notes and passwords on all your phones and computers.").apply { setPadding(ui.dp(20), ui.dp(20), ui.dp(20), ui.dp(12)) })
+            rows.button("Sign in with Google") { signIn() }
+            section("Where it is stored")
+            rows.item("Your own Google Drive", "In a folder named \"Ferrow Sync\". Ferrow only sees the files it made there.", ui.tile(R.drawable.ic_lock, Screen.GREEN))
+            rows.item("No Ferrow servers", "Ferrow has no servers of its own and never gets your data.", ui.tile(R.drawable.ic_shield, Screen.SKY))
+            rows.item("One account per profile", "Each profile signs in separately.", ui.tile(R.drawable.ic_profile, Screen.VIOLET))
             return
         }
-        section("Account")
-        item("Signed in as ${Sync.account()}", "This device: ${Sync.deviceName()}", null) {}
         val last = Sync.lastSync()
+        val err = Sync.error()
         val status = when {
             Sync.busy -> "Syncing…"
-            Sync.error().isNotEmpty() -> Sync.error() + if (last > 0) "\nLast sync " + DateUtils.getRelativeTimeSpanString(last) else ""
+            err.isNotEmpty() -> err + if (last > 0) "\nLast sync " + DateUtils.getRelativeTimeSpanString(last) else ""
             last > 0 && System.currentTimeMillis() - last < 60_000 -> "Last sync just now"
             last > 0 -> "Last sync " + DateUtils.getRelativeTimeSpanString(last)
             else -> "Not synced yet"
         }
-        action("Sync now", status) {
-            if (Sync.busy) return@action
-            Sync.syncNow { err -> if (!isFinishing) toast(err ?: "Synced") }
+        val me = Profiles.get(this, Profile.slot) ?: Profiles.list(this).first()
+        rows.section(null)
+        rows.add(ui.row(AccountPhoto.view(ui, me.slot, me.name, Palette.ACCENTS[me.color] ?: ui.pal.accent, 56, 24f)).apply {
+            setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16))
+            addView(LinearLayout(this@SyncActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(ui.text(Sync.account(), 16f, ui.pal.fg, bold = true).apply { setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.MIDDLE })
+                addView(ui.text(status, 13f, if (err.isNotEmpty() && !Sync.busy) Screen.WARN else ui.pal.dim))
+                addView(ui.text("This device: ${Sync.deviceName()}", 12.5f, ui.pal.dim))
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(14) })
+        })
+        rows.button(if (Sync.busy) "Syncing…" else "Sync now") {
+            if (Sync.busy) return@button
+            Sync.syncNow { e -> if (!isFinishing) toast(e ?: "Synced") }
             rebuild()
         }
-        action("Switch account", "Sync this profile with another Google account") { signIn() }
-        action("Sign out", "Data on this device stays") { signOut() }
 
         section("What to sync")
         val kinds = Sync.kinds()
@@ -93,8 +95,6 @@ open class SyncActivity : Activity() {
         }
 
         section("Passwords")
-        note("Passwords are synced only with a sync passphrase, and they are encrypted with it on this phone before they go to Google Drive. " +
-            "Use the same passphrase on every device. Without it, passwords are not synced. Ferrow cannot recover a forgotten passphrase.")
         if (Sync.hasPassphrase()) {
             action("Change sync passphrase", "Then enter the new one on your other devices too") { passphrase() }
             action("Remove sync passphrase", "Passwords stop syncing on this device") {
@@ -102,6 +102,8 @@ open class SyncActivity : Activity() {
                     .setPositiveButton("Remove") { _, _ -> Sync.setPassphrase(null); rebuild() }.setNegativeButton("Cancel", null).show()
             }
         } else action("Set sync passphrase", "At least 8 characters") { passphrase() }
+        rows.note("Passwords are synced only with a sync passphrase, and they are encrypted with it on this phone before they go to Google Drive. " +
+            "Use the same passphrase on every device. Without it, passwords are not synced. Ferrow cannot recover a forgotten passphrase.")
 
         val devs = Sync.devices()
         if (devs.length() > 0) {
@@ -111,9 +113,12 @@ open class SyncActivity : Activity() {
                 val tabs = d.optInt("tabs")
                 val sub = d.optString("platform").replaceFirstChar(Char::uppercase) + " · updated " +
                     DateUtils.getRelativeTimeSpanString(d.optLong("written")) + when (tabs) { 0 -> ""; 1 -> " · 1 open tab"; else -> " · $tabs open tabs" }
-                item(d.optString("name").ifBlank { "Device" }, sub, null) {}
+                rows.item(d.optString("name").ifBlank { "Device" }, sub, ui.tile(if (d.optString("platform") in setOf("android", "ios")) R.drawable.ic_profile else R.drawable.ic_desktop, Screen.SLATE))
             }
         }
+        section("Account")
+        action("Switch account", "Sync this profile with another Google account") { signIn() }
+        rows.item("Sign out", "Data on this device stays", danger = true) { signOut() }
     }
 
     // ------------------------------------------------------------ actions
@@ -212,42 +217,11 @@ open class SyncActivity : Activity() {
 
     // ------------------------------------------------------------ rows
 
-    private fun section(title: String) {
-        list.addView(ui.text(title, 13f, ui.pal.accent, bold = true).apply { setPadding(ui.dp(20), ui.dp(22), ui.dp(20), ui.dp(6)) })
-    }
+    private fun section(title: String) = rows.section(title)
 
-    private fun note(s: String) {
-        list.addView(ui.text(s, 13.5f, ui.pal.dim).apply { setPadding(ui.dp(20), ui.dp(16), ui.dp(20), ui.dp(4)) })
-    }
+    private fun action(title: String, subtitle: String?, onClick: () -> Unit) { rows.link(title, subtitle, onClick = onClick) }
 
-    private fun item(title: String, subtitle: String?, end: View?, onClick: () -> Unit) {
-        val texts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(ui.text(title, 16f))
-            if (!subtitle.isNullOrBlank()) addView(ui.text(subtitle, 13f, ui.pal.dim).apply { setPadding(0, ui.dp(2), 0, 0) })
-        }
-        list.addView(ui.row().apply {
-            setPadding(ui.dp(20), ui.dp(12), ui.dp(16), ui.dp(12))
-            minimumHeight = ui.dp(56)
-            background = ui.ripple(null, 0)
-            addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-            if (end != null) addView(end)
-            setOnClickListener { onClick() }
-        })
-    }
-
-    private fun action(title: String, subtitle: String?, onClick: () -> Unit) = item(title, subtitle, null, onClick)
-
-    private fun toggle(title: String, subtitle: String?, on: Boolean, set: (Boolean) -> Unit) {
-        val sw = Switch(this).apply {
-            isChecked = on
-            isClickable = false
-            thumbTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(ui.pal.accent, ui.pal.dim))
-            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf((ui.pal.accent and 0x00FFFFFF) or 0x66000000, ui.pal.stroke))
-        }
-        item(title, subtitle, sw) { sw.isChecked = !sw.isChecked; set(sw.isChecked) }
-    }
+    private fun toggle(title: String, subtitle: String?, on: Boolean, set: (Boolean) -> Unit) { rows.toggle(title, subtitle, on, set = set) }
 
     companion object {
         private const val REQ_ACCOUNT = 41
