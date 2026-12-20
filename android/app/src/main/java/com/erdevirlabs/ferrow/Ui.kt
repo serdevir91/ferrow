@@ -63,6 +63,9 @@ data class Palette(
 
 /** Small view helpers shared by the activities (no androidx). */
 class Ui(val ctx: Activity, val pal: Palette) {
+    /** [systemBars] ran once: later colour changes fade. */
+    private var barsSet = false
+
     fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), ctx.resources.displayMetrics).toInt()
 
     fun round(color: Int, radius: Int, stroke: Int = 0, strokeColor: Int = 0) = GradientDrawable().apply {
@@ -120,10 +123,16 @@ class Ui(val ctx: Activity, val pal: Palette) {
 
     /** Colors the system bars and pads [root] for them (edge to edge on Android 15+). */
     fun systemBars(root: View, statusColor: Int = pal.bar, navColor: Int = pal.bar) {
-        // Colour changes fade (ArgbEvaluator); Android 15+ draws the bars over our own root background instead.
+        // Later colour changes fade (ArgbEvaluator); the first call sets them at once (no fade from the theme default
+        // at every start). Android 15+ draws the bars over our own root background instead.
         if (Build.VERSION.SDK_INT < 35) {
-            @Suppress("DEPRECATION") Motion.color(ctx.window.statusBarColor, statusColor) { @Suppress("DEPRECATION") ctx.window.statusBarColor = it }
-            @Suppress("DEPRECATION") Motion.color(ctx.window.navigationBarColor, navColor) { @Suppress("DEPRECATION") ctx.window.navigationBarColor = it }
+            @Suppress("DEPRECATION") val w = ctx.window
+            if (!barsSet) { @Suppress("DEPRECATION") run { w.statusBarColor = statusColor; w.navigationBarColor = navColor } }
+            else {
+                @Suppress("DEPRECATION") Motion.color(w.statusBarColor, statusColor) { @Suppress("DEPRECATION") w.statusBarColor = it }
+                @Suppress("DEPRECATION") Motion.color(w.navigationBarColor, navColor) { @Suppress("DEPRECATION") w.navigationBarColor = it }
+            }
+            barsSet = true
         }
         if (Build.VERSION.SDK_INT >= 30) {
             val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS

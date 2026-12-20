@@ -30,7 +30,8 @@ class Notice private constructor(private val act: Activity, private val ui: Ui) 
         gravity = Gravity.CENTER
         setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8))
         // Glass card, no outline and no shadow (a shadow shows through a see-through fill).
-        background = Glass.surface(ui, ui.pal.card, 10, opacity = Glass.opacity(ui.pal, false))
+        // Pill tone, so it stands apart from the page without a border in every theme.
+        background = Glass.surface(ui, ui.pal.pill, 10, opacity = Glass.opacity(ui.pal, false))
         visibility = View.GONE
     }
     private var shown = false

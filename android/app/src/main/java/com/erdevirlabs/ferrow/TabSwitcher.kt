@@ -124,7 +124,6 @@ class TabSwitcher(
         if (!Motion.on) { deck.scaleX = 1f; deck.scaleY = 1f; deck.alpha = 1f; glass.alpha = 1f; return }
         // The page shrinks into its card: the deck zooms out from full-screen size while the glass and blur fade in.
         val zoom = 1f / 0.74f
-        deck.pivotX = deck.width / 2f; deck.pivotY = deck.height / 2f
         deck.scaleX = zoom; deck.scaleY = zoom; deck.alpha = 0f
         deck.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(380).setInterpolator(Motion.enter).start()
         glass.alpha = 0f
