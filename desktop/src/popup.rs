@@ -45,6 +45,8 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// Tests: the menu stays open when the window is not active.
 pub static HOLD: AtomicBool = AtomicBool::new(false);
+/// Tests: right-click menus open here instead of at the real pointer.
+pub static POINTER: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
 
 /// Where a menu opens: a toolbar button or the pointer. Units of [`screen`].
 #[derive(Clone, Copy, Debug)]
@@ -55,7 +57,7 @@ pub struct Anchor {
 
 impl Anchor {
     pub fn cursor() -> Anchor {
-        let (x, y) = screen::cursor();
+        let (x, y) = POINTER.lock().ok().and_then(|p| *p).unwrap_or_else(screen::cursor);
         Anchor { rect: R::new(x, y, 0.0, 0.0), button: false }
     }
 }
@@ -142,11 +144,26 @@ fn lines_json(lines: &[Line], meta: &Value) -> Value {
                         Line::Item(id, ..) | Line::Check(id, ..) => Some(id.as_str()),
                         _ => None,
                     });
-                    json!({"t": "sub", "first": first, "text": text, "on": true, "meta": first.and_then(|f| meta.get(format!("sub:{f}"))), "items": lines_json(inner, meta)})
+                    json!({"t": "sub", "first": first, "text": text, "on": true, "meta": first.and_then(|f| meta.get(format!("sub:{f}"))), "items": submenu_json(inner, meta)})
                 }
             })
             .collect(),
     )
+}
+
+/// Submenus are one level deep: a submenu inside one becomes a caption with its items below.
+fn submenu_json(lines: &[Line], meta: &Value) -> Value {
+    let mut out = Vec::new();
+    for l in lines {
+        if let Line::Sub(text, inner) = l {
+            out.push(json!({"t": "title", "text": text}));
+            out.extend(submenu_json(inner, meta).as_array().cloned().unwrap_or_default());
+            out.push(json!({"t": "sep"}));
+        } else {
+            out.extend(lines_json(std::slice::from_ref(l), meta).as_array().cloned().unwrap_or_default());
+        }
+    }
+    out.into()
 }
 
 struct Open {
@@ -411,8 +428,8 @@ impl App {
             #[cfg(target_os = "macos")]
             "move" if p.open.is_some() => {
                 mac::MOVED.store(false, Ordering::Relaxed);
-                let (w, (x, y)) = (screen::frame(&p.win), screen::cursor());
-                p.eval(&format!("M.point({},{})", x - w.x, y - w.y));
+                let (w, at) = (screen::frame(&p.win), Anchor::cursor().rect);
+                p.eval(&format!("M.point({},{})", at.x - w.x, at.y - w.y));
             }
             "key" if p.open.is_some() => p.eval(&format!("M.key({})", m["k"])),
             "dismiss" if !HOLD.load(Ordering::Relaxed) || m["force"] == true => p.close(),
@@ -813,5 +830,11 @@ mod tests {
         assert_eq!((j[2]["checked"].as_bool(), j[2]["on"].as_bool()), (Some(true), Some(false)));
         assert_eq!(j[3]["items"][0]["id"], "ext:action:abc");
         assert_eq!(j[3]["meta"]["letter"], "u");
+        // A submenu in a submenu: caption and items in place.
+        let l = [Line::Sub("Profiles".into(), vec![Line::Sub("Link to".into(), vec![Line::Item("profile:signin:w".into(), "Work".into(), true)]), Line::Item("profile:add".into(), "Add".into(), true)])];
+        let j = lines_json(&l, &Value::Null);
+        let kinds: Vec<_> = j[0]["items"].as_array().unwrap().iter().map(|i| i["t"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["title", "item", "sep", "item"]);
+        assert_eq!(j[0]["items"][1]["id"], "profile:signin:w");
     }
 }

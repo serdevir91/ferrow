@@ -2,7 +2,8 @@
 //! from a file, for screenshots and checks without touching the mouse. Only with `FERROW_DATA` (a test folder) and `FERROW_UI_TEST=1`: once a second
 //! `<data>/ui-test` is read and deleted, one command per line:
 //! `ui <JSON>` (toolbar message), `menu <JS>` / `settings-js <JS>` (run in that page),
-//! `settings [section]`, `hold` (menus stay open while the window is not active).
+//! `settings [section]`, `pointer x,y` (right-click menus open there, CSS px in the toolbar view),
+//! `hold` (menus stay open while the window is not active).
 
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
@@ -36,6 +37,12 @@ impl App {
                 "settings-js" => {
                     if let Some(w) = &self.settings {
                         w.eval(arg);
+                    }
+                }
+                "pointer" => {
+                    let at = self.button_anchor(&format!("{arg},0,0")).rect;
+                    if let Ok(mut p) = crate::popup::POINTER.lock() {
+                        *p = Some((at.x, at.y));
                     }
                 }
                 "hold" => crate::popup::HOLD.store(true, Ordering::Relaxed),

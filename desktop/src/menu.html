@@ -37,6 +37,7 @@ box-shadow:0 14px 30px -10px var(--shade),0 3px 10px -3px var(--shade2)}
 .row.danger.cur .i{color:#ff4d5e}
 .row.off{color:var(--muted)}
 .row.off .i{opacity:.6}
+.cap{padding:7px 10px 4px;font-size:11.5px;font-weight:600;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sep{height:1px;margin:6px 10px;background:linear-gradient(90deg,transparent,var(--line) 12%,var(--line) 88%,transparent)}
 @media (prefers-reduced-motion:reduce){*{animation-duration:1ms!important;transition-duration:0s!important}}
 </style></head>
@@ -113,6 +114,7 @@ function build(items, mac, root) {
   el.setAttribute('role', 'menu');
   el.innerHTML = items.map((it, i) => {
     if (it.t === 'sep') return '<div class="sep" role="separator"></div>';
+    if (it.t === 'title') return `<div class="cap">${esc(it.text)}</div>`;
     const key = (KEYS[it.id] || [])[mac ? 0 : 1];
     const role = it.t === 'check' ? `menuitemradio" aria-checked="${!!it.checked}` : 'menuitem';
     return `<div class="row${it.on ? '' : ' off'}${DANGER.test(it.id) ? ' danger' : ''}" data-i="${i}" role="${role}" aria-disabled="${!it.on}"${it.t === 'sub' ? ' aria-haspopup="menu" aria-expanded="false"' : ''}>` +

@@ -19,7 +19,7 @@ use crate::screen::{self, R};
 use crate::{App, Ev, Msg, SETTINGS, Session, look};
 
 /// First size and smallest size, CSS px.
-const SIZE: (f64, f64) = (940.0, 680.0);
+const SIZE: (f64, f64) = (1020.0, 700.0);
 const MIN: (f64, f64) = (640.0, 420.0);
 
 pub struct SettingsWin {

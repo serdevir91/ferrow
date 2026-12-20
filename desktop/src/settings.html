@@ -25,7 +25,7 @@ background:radial-gradient(420px 260px at 0 0,color-mix(in srgb,var(--accent) 15
 #right{display:flex;flex-direction:column;min-width:0;min-height:0;background:radial-gradient(900px 480px at 110% -10%,color-mix(in srgb,var(--accent) 10%,transparent),transparent 64%),var(--bg)}
 #head{flex:none;padding:22px 30px 12px;user-select:none;-webkit-user-select:none;cursor:default}
 main{flex:1;min-height:0;overflow:hidden auto;padding:6px 30px 30px;scroll-behavior:smooth}
-.page{display:none;max-width:680px}
+.page{display:none;max-width:760px}
 .page.on{display:block}
 /* Cards rise in one after another when their page opens. */
 section{animation:ferrow-rise .36s var(--ease) both;animation-delay:calc(var(--i,0) * 35ms);transition:box-shadow .5s var(--ease)}
@@ -546,7 +546,7 @@ function goto(h, first) {
   const sec = document.getElementById(h.startsWith('profiles') ? 'profiles' : h);
   if (!sec) return;
   openPage(sec.closest('.page').id.slice(2));
-  sec.scrollIntoView({block: 'nearest', behavior: first || reduced.matches ? 'auto' : 'smooth'});
+  if (sec.previousElementSibling) sec.scrollIntoView({block: 'start', behavior: first || reduced.matches ? 'auto' : 'smooth'});
   // The section asked for glows once, so the eye finds it.
   sec.classList.remove('flash');
   void sec.offsetWidth;
