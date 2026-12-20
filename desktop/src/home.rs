@@ -384,6 +384,74 @@ impl Home {
         true
     }
 
+    /// The page as sync items see it; `picture` = the picture facts (the sync adds the file name).
+    pub fn sync_state(&self) -> ferrow_core::items::Home {
+        let img = &self.layout["bg"]["image"];
+        let picture = if img.is_object() && self.dir.join("home_bg.jpg").is_file() {
+            json!({"preview": img["preview"], "color": img["color"], "lo": img["lo"], "hi": img["hi"]})
+        } else {
+            Value::Null
+        };
+        ferrow_core::items::Home { layout: self.layout.clone(), default: default_layout(), todos: serde_json::to_value(&self.todos).unwrap_or_default(), picture }
+    }
+
+    /// Picture from another device (`jpeg` = the downloaded file), or none (`None`). False = not a picture.
+    pub fn sync_picture(&mut self, jpeg: Option<&[u8]>, facts: &Value) -> bool {
+        match jpeg {
+            Some(b) => {
+                let Some(clean) = strip_jpeg(b).filter(|c| c.len() <= MAX_PICTURE) else { return false };
+                if !write(&self.dir.join("home_bg.jpg"), &clean) {
+                    return false;
+                }
+                let mut f = facts.clone();
+                f["rev"] = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1).into();
+                let Some(img) = sanitize_image(&f) else { return false };
+                self.layout["bg"]["image"] = img;
+            }
+            None => {
+                let _ = std::fs::remove_file(self.dir.join("home_bg.jpg"));
+                if let Some(b) = self.layout["bg"].as_object_mut() {
+                    b.remove("image");
+                }
+            }
+        }
+        self.layout = sanitize(&self.layout);
+        self.save();
+        true
+    }
+
+    /// Layout and to-dos after a sync (to-dos without an `id` are new).
+    pub fn sync_set(&mut self, layout: &Value, todos: &Value) {
+        let mut l = layout.clone();
+        if l["bg"].is_object() {
+            l["bg"]["image"] = self.layout["bg"]["image"].clone();
+        }
+        self.layout = sanitize(&l);
+        self.save();
+        let mut next = self.todos.iter().map(|t| t.id).max().unwrap_or(0);
+        let list: Vec<Todo> = todos
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| {
+                let text = text(&t["text"], 500);
+                if text.is_empty() {
+                    return None;
+                }
+                let id = t["id"].as_u64().map(|i| i as u32).unwrap_or_else(|| {
+                    next += 1;
+                    next
+                });
+                Some(Todo { id, text, done: t["done"] == true })
+            })
+            .take(MAX_TODOS)
+            .collect();
+        if list != self.todos {
+            self.todos = list;
+            self.save_todos();
+        }
+    }
+
     /// Back to the default page. Notes, to-dos and bookmarks are the user's data and stay.
     fn reset(&mut self) {
         self.layout = default_layout();
@@ -636,7 +704,7 @@ impl App {
     }
 
     /// Sends changed data to the open home pages; `layout` also sends the layout, except to tab `from`.
-    fn home_push(&mut self, layout: bool, from: u32) {
+    pub fn home_push(&mut self, layout: bool, from: u32) {
         let data = self.home_publish();
         if !layout && data == self.home.sent {
             return;

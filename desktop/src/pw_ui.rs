@@ -506,6 +506,7 @@ impl App {
                     self.pw_job(move |w| {
                         if let Ok(v) = w.vault() {
                             let _ = v.set_never(vault::host(&a.origin), true);
+                            crate::sync::touch();
                         }
                         w.push();
                     });
@@ -813,6 +814,7 @@ impl App {
                 self.pw_job(move |w| {
                     if let Ok(v) = w.vault() {
                         let _ = v.set_never(&host, false);
+                        crate::sync::touch();
                     }
                     w.push();
                 });

@@ -18,7 +18,9 @@
 //! - `note`: id = random sync id here, `<device>-<local id>` from Android (any id is kept as is),
 //!   data `{text, url, title, time}`, `updated` = last edit.
 //! - `tab`: id = `<device>:<tab>`, data `{url, title}`.
-//! - `setting`: id `desktop.<key>` (desktop look only), data `{value}`.
+//! - `home`, `todo`, `setting`, `site`, `extension`: items of `ferrow_core::items` (same code on
+//!   Android). `items.json` keeps their echo state; the new tab picture is a file of its own in the
+//!   sync folder (`ferrow-bg-<hash>.jpg`), downloaded to `sync/picture-in.jpg` until it is applied.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -26,6 +28,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferrow_core::drive::{self, DriveClient, DriveError, Loopback, OAuthConfig, Pkce, Tokens};
+use ferrow_core::items::{self, Item, KIND_EXTENSION, KIND_HOME, KIND_SETTING, KIND_SITE, KIND_TODO};
 use ferrow_core::sync::{self as core, KIND_HISTORY, KIND_PASSWORD, KIND_TAB, Record, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -35,9 +38,20 @@ use crate::sidebar::{Entry, Note};
 
 pub const KIND_BOOKMARK: &str = "bookmark";
 pub const KIND_NOTE: &str = "note";
-pub const KIND_SETTING: &str = "setting";
 /// How long the browser sign-in may take.
 pub const SIGNIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// Changes of stores that the window does not see (sites where passwords are never saved).
+static TOUCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A store the window cannot hash changed: sync soon.
+pub fn touch() {
+    TOUCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn touched() -> u64 {
+    TOUCH.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// One sync or sign-out at a time per profile, and never while the window writes `shadow.json`.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -150,13 +164,36 @@ pub struct Kinds {
     pub history: bool,
     pub notes: bool,
     pub tabs: bool,
+    /// Settings, site lists and extensions.
     pub settings: bool,
+    /// New tab page (layout, shortcuts, picture) and its to-dos.
+    pub home: bool,
 }
 
 impl Default for Kinds {
     fn default() -> Self {
-        Kinds { bookmarks: true, history: true, notes: true, tabs: true, settings: false }
+        Kinds { bookmarks: true, history: true, notes: true, tabs: true, settings: true, home: true }
     }
+}
+
+/// Item kinds this build applies itself; other kinds are passed on as they are.
+pub fn item_kinds(k: Kinds) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    if k.home {
+        v.extend([KIND_HOME, KIND_TODO]);
+    }
+    if k.settings {
+        v.extend([KIND_SETTING, KIND_SITE]);
+        if cfg!(not(feature = "mas")) {
+            v.push(KIND_EXTENSION);
+        }
+    }
+    v
+}
+
+/// Missing items of these are deletions (`site` only for the lists the desktop has).
+fn owned() -> Vec<String> {
+    vec![KIND_HOME.into(), KIND_TODO.into(), KIND_EXTENSION.into(), format!("{KIND_SITE}\nneverpw:")]
 }
 
 impl Kinds {
@@ -167,7 +204,8 @@ impl Kinds {
             KIND_HISTORY => self.history,
             KIND_NOTE => self.notes,
             KIND_TAB => self.tabs,
-            KIND_SETTING => self.settings,
+            KIND_SETTING | KIND_SITE | KIND_EXTENSION | items::KIND_SCRIPT => self.settings,
+            KIND_HOME | KIND_TODO => self.home,
             KIND_PASSWORD => false, // engine passwords cannot be read on desktop; never relayed
             _ => true,
         }
@@ -180,6 +218,7 @@ impl Kinds {
             "notes" => self.notes = on,
             "tabs" => self.tabs = on,
             "settings" => self.settings = on,
+            "home" => self.home = on,
             _ => return false,
         }
         true
@@ -210,6 +249,8 @@ pub struct State {
     pub email: String,
     /// The link was revoked or expired: sign in again.
     pub relink: bool,
+    /// File version; 2 = settings and the new tab page sync (on for everyone once).
+    pub v: u32,
 }
 
 impl State {
@@ -217,6 +258,13 @@ impl State {
         let mut s: State = read_json(&dir(data).join("state.json")).unwrap_or_default();
         if s.device.is_empty() || s.device.contains(':') {
             s.device = random_hex(16);
+            s.save(data);
+        }
+        if s.v < 2 {
+            // "Everything syncs": settings were off before, the new tab page did not exist.
+            s.kinds.settings = true;
+            s.kinds.home = true;
+            s.v = 2;
             s.save(data);
         }
         s
@@ -242,6 +290,9 @@ pub struct Remote {
     pub devices: Vec<Device>,
     /// `[tab id, url, title]` of other devices.
     pub tabs: Vec<(String, String, String)>,
+    /// Web Store extensions of other devices that this profile does not have: `[id, name]`.
+    #[serde(default)]
+    pub extensions: Vec<(String, String)>,
 }
 
 impl Remote {
@@ -290,6 +341,67 @@ pub fn save_removed(data: &Path, r: &Removed) {
     }
 }
 
+// ------------------------------------------------------------------ items
+
+/// Echo state of the items (`items.json`).
+pub fn load_items_state(data: &Path) -> items::State {
+    read_json::<Value>(&dir(data).join("items.json")).map(|v| items::State::from_json(&v)).unwrap_or_default()
+}
+
+pub fn save_items_state(data: &Path, st: &items::State) {
+    let _ = write_json(&dir(data).join("items.json"), &st.to_json(), false);
+}
+
+/// The picture of another device, downloaded and not applied yet.
+pub fn picture_in(data: &Path) -> PathBuf {
+    dir(data).join("picture-in.jpg")
+}
+
+/// Sync name of the local picture: the name it came with when it came from another device (it
+/// was written again here), else its own hash name.
+fn picture_name(data: &Path, jpeg: &[u8]) -> String {
+    let sha = hex_sha(jpeg);
+    match read_json::<Value>(&dir(data).join("picture.json")) {
+        Some(v) if v["sha"] == sha.as_str() && items::is_picture_name(v["name"].as_str().unwrap_or("")) => v["name"].as_str().unwrap_or("").to_string(),
+        _ => items::picture_name(jpeg),
+    }
+}
+
+/// The local picture now is the applied picture `name`.
+pub fn picture_applied(data: &Path, name: &str, jpeg: &[u8]) {
+    let _ = write_json(&dir(data).join("picture.json"), &json!({"name": name, "sha": hex_sha(jpeg)}), false);
+}
+
+fn hex_sha(b: &[u8]) -> String {
+    Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Largest picture taken from the sync folder.
+const MAX_PICTURE: usize = 12 << 20;
+
+/// Sites where passwords are never saved, as items (the password store needs no key for them).
+fn never_items(data: &Path) -> Vec<Item> {
+    if !data.join("passwords.db").is_file() {
+        return Vec::new();
+    }
+    let Ok(v) = crate::vault::Vault::open(data, crate::secure::keys(data)) else { return Vec::new() };
+    v.never().iter().map(|h| Item::new(KIND_SITE, &format!("neverpw:{h}"), json!({}))).collect()
+}
+
+fn apply_never(data: &Path, recs: &[Record]) {
+    let list: Vec<&Record> = recs.iter().filter(|r| r.kind == KIND_SITE && r.id.starts_with("neverpw:")).collect();
+    if list.is_empty() {
+        return;
+    }
+    let Ok(v) = crate::vault::Vault::open(data, crate::secure::keys(data)) else { return };
+    for r in list {
+        let host = &r.id["neverpw:".len()..];
+        if !host.is_empty() && host.len() <= 253 && !host.contains(['/', ' ']) {
+            let _ = v.set_never(host, !r.deleted);
+        }
+    }
+}
+
 // ------------------------------------------------------------------ local records
 
 /// What the window hands to a sync: copies of the stores and the synced settings.
@@ -300,8 +412,10 @@ pub struct Local {
     pub notes: Vec<Note>,
     /// This window's tabs worth syncing: (tab number, url, title).
     pub tabs: Vec<(u32, String, String)>,
-    /// `desktop.<key>` → value, and whether it is the default value.
-    pub settings: Vec<(String, Value, bool)>,
+    /// Settings and installed Web Store extensions (`ferrow_core::items`).
+    pub items: Vec<Item>,
+    /// The new tab page; `picture` holds the picture facts without `file` (added from `home_bg.jpg`).
+    pub home: Option<items::Home>,
     pub removed: Removed,
 }
 
@@ -413,19 +527,6 @@ pub fn local_records(local: &Local, shadow: &[Record], me: &str, kinds: Kinds, n
             done.insert((KIND_HISTORY.into(), r.id.clone()));
         }
     }
-    if kinds.settings {
-        for (key, value, is_default) in &local.settings {
-            let id = key.clone();
-            done.insert((KIND_SETTING.into(), id.clone()));
-            let old = sh.get(&(KIND_SETTING, id.as_str()));
-            match old {
-                Some(o) if !o.deleted && o.data.get("value") == Some(value) => out.push((*o).clone()),
-                // A default value never overrides another device's choice.
-                None if *is_default => out.push(Record::new(KIND_SETTING, &id, 0, json!({"value": value}))),
-                _ => out.push(Record::new(KIND_SETTING, &id, next(old, now), json!({"value": value}))),
-            }
-        }
-    }
     if kinds.tabs {
         let prefix = format!("{me}:");
         for (n, url, title) in &local.tabs {
@@ -442,12 +543,11 @@ pub fn local_records(local: &Local, shadow: &[Record], me: &str, kinds: Kinds, n
     // The rest of the shadow: deletions of bookmarks/notes that are gone locally, carried
     // tombstones, kinds this build does not know.
     for r in shadow {
-        if done.contains(&(r.kind.clone(), r.id.clone())) || !kinds.on(&r.kind) || r.kind == KIND_TAB || r.kind == KIND_HISTORY {
+        if done.contains(&(r.kind.clone(), r.id.clone())) || !kinds.on(&r.kind) || r.kind == KIND_TAB || r.kind == KIND_HISTORY || item_kinds(kinds).contains(&r.kind.as_str()) {
             continue;
         }
         match r.kind.as_str() {
             KIND_BOOKMARK | KIND_NOTE if !r.deleted => out.push(Record::tombstone(&r.kind, &r.id, now.max(r.updated + 1))),
-            KIND_SETTING if !r.deleted => out.push(r.clone()), // a setting this build no longer sends
             _ => out.push(r.clone()),
         }
     }
@@ -482,6 +582,13 @@ pub struct Outcome {
     pub skipped_files: usize,
     /// The removals that went into this sync (cleared from `history_removed.json` on success).
     pub removed: Removed,
+    /// Item kinds of this sync, their rows of the new shadow and the usable rows before it.
+    pub item_kinds: Vec<&'static str>,
+    pub item_shadow: Vec<Record>,
+    pub before: Vec<Record>,
+    pub items_state: items::State,
+    /// Never-save sites after the sync (applied on the worker thread).
+    pub site_items: Vec<Item>,
 }
 
 /// This computer's name ("Mac mini", "DESKTOP-1234").
@@ -548,7 +655,34 @@ pub fn run(job: Job) -> Outcome {
     let now = now_ms();
     let mut out = Outcome { removed: job.local.removed.clone(), ..Outcome::default() };
     let shadow = read_records(&d.join("shadow.json"));
-    let local = local_records(&job.local, &shadow, &job.device, job.kinds, now);
+    let mut local = local_records(&job.local, &shadow, &job.device, job.kinds, now);
+    let kinds_i = item_kinds(job.kinds);
+    let ist = load_items_state(&job.data);
+    let before: Vec<Record> = ist.usable(&shadow, &kinds_i).into_iter().cloned().collect();
+    let mut its = job.local.items.clone();
+    if job.kinds.settings {
+        its.extend(never_items(&job.data));
+    }
+    // (sync name, bytes) of the local picture.
+    let mut pic: Option<(String, Vec<u8>)> = None;
+    if let Some(h) = &job.local.home {
+        let mut h = h.clone();
+        match std::fs::read(job.data.join("home_bg.jpg")) {
+            Ok(b) if h.picture.is_object() => {
+                let name = picture_name(&job.data, &b);
+                h.picture["file"] = name.clone().into();
+                pic = Some((name, b));
+            }
+            _ => h.picture = Value::Null,
+        }
+        its.extend(items::home_items(&h, &before.iter().collect::<Vec<_>>()));
+    }
+    let installed: HashSet<String> = its.iter().filter(|i| i.kind == KIND_EXTENSION).map(|i| i.id.clone()).collect();
+    let (irecs, weak) = items::diff(&its, &owned(), &shadow, &ist, &kinds_i, now);
+    local.extend(irecs);
+    out.item_kinds = kinds_i.clone();
+    out.before = before.clone();
+    out.items_state = ist;
     let mut c = client(&job.api, job.tokens);
     let res = (|| -> Result<(Vec<Snapshot>, usize), DriveError> {
         let folder = c.find_or_create_folder(drive::FOLDER_NAME)?;
@@ -572,7 +706,49 @@ pub fn run(job: Job) -> Outcome {
                 }
             }
         }
+        items::drop_weak(&mut local, &weak, &snaps);
         let m = core::merge(&local, &snaps, &job.device, now);
+        let mut apply = m.apply_local;
+        // The new tab picture: upload ours once, fetch another device's, remove the one we replaced.
+        let is_pic = |r: &&Record| r.kind == KIND_HOME && r.id == items::HOME_PICTURE;
+        let live_file = |r: Option<&Record>| r.filter(|r| !r.deleted).and_then(|r| r.data["file"].as_str()).filter(|f| items::is_picture_name(f)).map(str::to_owned);
+        let merged = live_file(m.upload.iter().find(is_pic));
+        let mine = pic.as_ref().map(|p| p.0.clone());
+        if let Some(file) = &merged {
+            if mine.as_ref() == Some(file) {
+                if !files.iter().any(|f| &f.name == file) {
+                    c.create(&folder, file, &pic.as_ref().expect("mine").1)?;
+                }
+            } else if let Some(f) = files.iter().find(|f| &f.name == file).filter(|f| f.size.is_none_or(|s| s as usize <= MAX_PICTURE)) {
+                let b = c.download(&f.id)?;
+                if b.len() <= MAX_PICTURE {
+                    write_file(&picture_in(&job.data), &b, false).map_err(|e| DriveError::Io(e.to_string()))?;
+                    for id in [items::HOME_PICTURE, items::HOME_LAYOUT] {
+                        if !apply.iter().any(|r| r.kind == KIND_HOME && r.id == id) {
+                            apply.extend(m.upload.iter().find(|r| r.kind == KIND_HOME && r.id == id && !r.deleted).cloned());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(old) = live_file(before.iter().find(is_pic)) {
+            if merged.as_ref() != Some(&old) && mine == merged {
+                if let Some(f) = files.iter().find(|f| f.name == old) {
+                    c.delete(&f.id)?;
+                }
+            }
+        }
+        apply_never(&job.data, &apply);
+        if job.kinds.settings {
+            out.site_items = never_items(&job.data);
+        }
+        out.item_shadow = m.upload.iter().filter(|r| kinds_i.contains(&r.kind.as_str())).cloned().collect();
+        out.remote.extensions = out
+            .item_shadow
+            .iter()
+            .filter(|r| r.kind == KIND_EXTENSION && !r.deleted && !installed.contains(&r.id) && ferrow_core::crx::store_id(&r.id).as_deref() == Some(r.id.as_str()))
+            .map(|r| (r.id.clone(), s(&r.data, "name").chars().take(80).collect()))
+            .collect();
         let name = match &job.profile_suffix {
             Some(p) => format!("{} ({p})", computer_name()),
             None => computer_name(),
@@ -581,7 +757,7 @@ pub fn run(job: Job) -> Outcome {
         let bytes = core::encode(&snap, None).map_err(|e| DriveError::BadResponse(e.to_string()))?;
         c.put_device_file(&folder, &files, &job.device, &bytes)?;
         out.uploaded = m.upload.len();
-        out.apply = m.apply_local;
+        out.apply = apply;
         // Shadow = what was uploaded + other devices' tabs after this merge + kinds switched off.
         // Tabs of a device whose file is gone (signed out with "delete") are dropped.
         let present: HashSet<&str> = files.iter().filter_map(|f| drive::device_of(&f.name)).collect();
@@ -645,7 +821,7 @@ pub struct Changed {
     pub bookmarks: bool,
     pub history: bool,
     pub notes: bool,
-    /// `desktop.<key>` settings to apply: (key without prefix, value).
+    /// Settings to apply: (record id, value).
     pub settings: Vec<(String, Value)>,
 }
 
@@ -730,8 +906,8 @@ pub fn apply(stores: &mut crate::sidebar::Stores, recs: &[Record]) -> Changed {
                 ch.notes = true;
             }
             KIND_SETTING if !r.deleted => {
-                if let (Some(k), Some(v)) = (r.id.strip_prefix("desktop."), r.data.get("value")) {
-                    ch.settings.push((k.to_string(), v.clone()));
+                if let Some(v) = r.data.get("value") {
+                    ch.settings.push((r.id.clone(), v.clone()));
                 }
             }
             _ => {}
@@ -785,7 +961,7 @@ pub fn finish(api: &Api, s: SignIn) -> Result<Tokens, String> {
 /// Forgets the local sync data of an account (not the device id or the chosen kinds).
 pub fn forget_local(data: &Path, keep_tokens: bool) {
     let d = dir(data);
-    for f in ["shadow.json", "pending.json", "tabs.json", "history_removed.json", "tokens.json"] {
+    for f in ["shadow.json", "pending.json", "tabs.json", "history_removed.json", "items.json", "picture.json", "picture-in.jpg", "tokens.json"] {
         if !(keep_tokens && f == "tokens.json") {
             let _ = std::fs::remove_file(d.join(f));
         }

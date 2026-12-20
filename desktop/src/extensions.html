@@ -54,6 +54,10 @@ a{color:var(--accent)}
   </div>
   <div id="status"></div>
 </section>
+<section id="offers" hidden><h2>On your other devices</h2>
+  <p style="color:var(--muted);font-size:14px;margin-top:0">Sync found these Chrome Web Store extensions on your other devices. Add the ones you want here too.</p>
+  <div id="offerlist"></div>
+</section>
 <section><h2>Installed</h2><div id="list"></div>
   <div class="row"><button class="ghost" id="upd" onclick="send({t:'extUpdate'})">Check for updates</button><span id="updst" style="color:var(--muted);font-size:14px"></span></div>
 </section>
@@ -82,6 +86,7 @@ function fromFile(input) {
   input.value = '';
 }
 $('url').addEventListener('keydown', e => { if (e.key === 'Enter') install(); });
+document.addEventListener('click', e => { const b = e.target.closest('[data-add]'); if (b) send({t: 'extInstall', url: b.dataset.add}); });
 window.F = {
   state(s) {
     $('install').disabled = s.busy;
@@ -90,6 +95,14 @@ window.F = {
     $('upd').disabled = !!s.checking;
     $('updst').textContent = s.updateStatus || '';
     $('status').textContent = s.status || (s.supported ? '' : 'This WebView2 version has no extension support. Update Microsoft Edge WebView2 Runtime.');
+    const offers = s.offers || [];
+    $('offers').hidden = !offers.length;
+    $('offerlist').innerHTML = offers.map(o => `
+      <div class="ext">
+        <div class="ic">${esc((o.name || '?').trim()[0] || '?').toUpperCase()}</div>
+        <div class="body"><div class="name">${esc(o.name || o.id)}</div></div>
+        <div><button data-add="${esc(o.id)}"${s.busy ? ' disabled' : ''}>Add</button></div>
+      </div>`).join('');
     $('list').innerHTML = s.list.filter(e => e.folder !== 'smoke-test').map(e => `
       <div class="ext">
         <div class="ic">${esc((e.name || '?').trim()[0] || '?').toUpperCase()}</div>

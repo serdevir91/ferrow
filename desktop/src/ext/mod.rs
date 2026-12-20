@@ -723,6 +723,9 @@ impl App {
         json!({
             "list": list, "supported": mac || self.ext_list.is_some() || cfg!(not(any(windows, target_os = "macos"))), "busy": self.ext_busy, "status": self.ext_status,
             "mac": mac, "updateStatus": self.exts.update_status, "checking": self.exts.checking,
+            "offers": if self.sync.signed_in() && self.sync.state.kinds.settings {
+                self.sync.remote.extensions.iter().filter(|(id, _)| !on_disk.iter().any(|u| &u.id == id)).map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()
+            } else { Vec::new() },
         })
     }
 

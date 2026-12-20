@@ -85,17 +85,22 @@ fn unchanged_items_keep_their_record_byte_exact() {
     assert!(local_records(&clear, &shadow, me, Kinds::default(), 5_000_000).iter().any(|r| r.kind == KIND_HISTORY && r.deleted));
 
     // Kinds switched off: nothing of them.
-    let off = Kinds { bookmarks: false, history: false, notes: false, tabs: false, settings: false };
+    let off = Kinds { bookmarks: false, history: false, notes: false, tabs: false, settings: false, home: false };
     assert!(local_records(&local, &shadow, me, off, 5_000_000).is_empty());
 }
 
 #[test]
-fn settings_defaults_never_win() {
-    let l = Local { settings: vec![("desktop.theme".into(), json!("system"), true), ("desktop.accent".into(), json!("#FF4D5E"), false)], ..Local::default() };
-    let k = Kinds { settings: true, ..Kinds::default() };
-    let r = local_records(&l, &[], "d", k, 9_000);
-    assert_eq!(r.iter().find(|r| r.id == "desktop.theme").unwrap().updated, 0);
-    assert_eq!(r.iter().find(|r| r.id == "desktop.accent").unwrap().updated, 9_000);
+fn old_files_turn_settings_and_home_on_once() {
+    let d = tmp("kinds");
+    std::fs::create_dir_all(d.join("sync")).unwrap();
+    std::fs::write(d.join("sync/state.json"), r#"{"device":"abc","kinds":{"bookmarks":true,"history":false,"notes":true,"tabs":true,"settings":false}}"#).unwrap();
+    let s = State::load(&d);
+    assert!(s.kinds.settings && s.kinds.home && !s.kinds.history && s.v == 2);
+    let mut s = s;
+    s.kinds.settings = false;
+    s.save(&d);
+    assert!(!State::load(&d).kinds.settings, "the user's later choice stays");
+    assert!(Kinds::default().on(KIND_HOME) && Kinds::default().on(KIND_TODO) && Kinds::default().on(KIND_SITE));
 }
 
 #[test]
@@ -124,7 +129,7 @@ fn apply_upserts_and_deletes() {
     assert_eq!(s.history.iter().map(|e| (e.url.as_str(), e.time)).collect::<Vec<_>>(), [("https://h2.test/", 7)]);
     let n: Vec<_> = s.notes.iter().map(|n| (n.sid.as_str(), n.text.as_str(), n.time)).collect();
     assert_eq!(n, [("abc", "remote note", 8), ("0123456789abcdef-12", "android note", 6)]);
-    assert_eq!(ch.settings, vec![("theme".to_string(), json!("dark"))]);
+    assert_eq!(ch.settings, vec![("desktop.theme".to_string(), json!("dark")), ("android.x".to_string(), json!(1))]);
     // Applying the same again changes nothing in the lists.
     let before = (s.bookmarks.clone(), s.history.clone());
     apply(&mut s, &recs);
@@ -172,7 +177,8 @@ struct Profile {
     state: State,
     tokens: Tokens,
     tabs: Vec<(u32, String, String)>,
-    settings: Vec<(String, Value, bool)>,
+    settings: Vec<Item>,
+    home: items::Home,
 }
 
 impl Profile {
@@ -196,7 +202,8 @@ impl Profile {
         }
         let mut stores = Stores::load(&data);
         stores.track_removals(true);
-        Profile { state: State::load(&data), data, stores, tokens, tabs: Vec::new(), settings: Vec::new() }
+        let home = items::Home { layout: crate::home::default_layout(), default: crate::home::default_layout(), todos: json!([]), picture: Value::Null };
+        Profile { state: State::load(&data), data, stores, tokens, tabs: Vec::new(), settings: Vec::new(), home }
     }
 
     fn sync(&mut self, api: &Api) -> Outcome {
@@ -207,16 +214,40 @@ impl Profile {
             history: self.stores.history.clone(),
             notes: self.stores.notes.clone(),
             tabs: self.tabs.clone(),
-            settings: if k.settings { self.settings.clone() } else { Vec::new() },
+            items: if k.settings { self.settings.clone() } else { Vec::new() },
+            home: k.home.then(|| self.home.clone()),
             removed: self.stores.removed.clone().unwrap_or_default(),
         };
         let out = run(Job { data: self.data.clone(), api: api.clone(), tokens: self.tokens.clone(), local, kinds: k, device: self.state.device.clone(), profile_suffix: Some("Test".into()) });
         assert_eq!(out.error, None);
-        apply(&mut self.stores, &out.apply);
+        let ch = apply(&mut self.stores, &out.apply);
+        // What the window does: settings, the new tab page, then the echo state.
+        for (id, v) in ch.settings {
+            if let Some(i) = self.settings.iter_mut().find(|i| i.id == id) {
+                i.data = json!({"value": v});
+            }
+        }
+        if let Some(r) = out.apply.iter().find(|r| r.kind == KIND_HOME && r.id == items::HOME_PICTURE && !r.deleted) {
+            let b = std::fs::read(picture_in(&self.data)).unwrap();
+            std::fs::write(self.data.join("home_bg.jpg"), &b).unwrap();
+            picture_applied(&self.data, r.data["file"].as_str().unwrap(), &b);
+            self.home.picture = json!({"preview": r.data["preview"], "color": r.data["color"], "lo": r.data["lo"], "hi": r.data["hi"]});
+        }
+        let before: Vec<&Record> = out.before.iter().collect();
+        let (l, t) = items::home_apply(&self.home, &out.apply, &before, &out.item_shadow);
+        self.home.layout = l;
+        self.home.todos = t;
+        let mut its = self.settings.clone();
+        its.extend(items::home_items(&self.home, &out.item_shadow.iter().collect::<Vec<_>>()));
+        save_items_state(&self.data, &items::settle(&out.items_state, &its, &out.item_shadow, &out.apply, &out.item_kinds));
         applied(&self.data);
         self.stores.removals_synced(&out.removed);
         self.tokens = out.tokens.clone().unwrap();
         out
+    }
+
+    fn links(&self) -> Vec<String> {
+        self.home.layout["shortcuts"].as_array().unwrap().iter().map(|s| s["url"].as_str().unwrap().to_string()).collect()
     }
 
     fn bookmarks(&self) -> Vec<String> {
@@ -284,14 +315,47 @@ fn two_profiles_sync_through_fake_drive() {
     b.sync(&api);
     assert_eq!(Remote::load(&b.data).json(&b.state.device), json!([]));
 
-    // Settings only when both opt in; a default never overrides.
-    a.state.kinds.settings = true;
-    b.state.kinds.settings = true;
-    a.settings = vec![("desktop.theme".into(), json!("dark"), false)];
-    b.settings = vec![("desktop.theme".into(), json!("system"), true)];
+    // Settings: a default never overrides; then nothing is left to send.
+    a.settings = vec![Item::setting("common.theme", json!("dark"), false)];
+    b.settings = vec![Item::setting("common.theme", json!("system"), true)];
     a.sync(&api);
     let out = b.sync(&api);
-    assert!(out.apply.iter().any(|r| r.id == "desktop.theme" && r.data["value"] == "dark"));
+    assert!(out.apply.iter().any(|r| r.id == "common.theme" && r.data["value"] == "dark"));
+    assert_eq!(b.settings[0].data["value"], "dark");
+
+    // New tab page: A's own shortcut, to-do and picture reach B, which had the untouched page.
+    a.home.layout["shortcuts"].as_array_mut().unwrap().push(json!({"name": "Mine", "url": "https://mine.test/"}));
+    a.home.layout["align"] = "left".into();
+    a.home.todos = json!([{"id": 1, "text": "buy milk", "done": false}]);
+    let jpeg = b"\xFF\xD8\xFF\xDB\x00\x03\x09\xFF\xDA\x00\x02\x07\xFF\xD9";
+    std::fs::write(a.data.join("home_bg.jpg"), jpeg).unwrap();
+    a.home.picture = json!({"preview": "", "color": "#102030", "lo": 5, "hi": 250});
+    a.sync(&api);
+    let out = b.sync(&api);
+    assert!(out.apply.iter().any(|r| r.id == items::HOME_PICTURE));
+    assert_eq!(b.links().last().map(String::as_str), Some("https://mine.test/"));
+    assert_eq!(b.links().len(), 9, "the default shortcuts stay with it");
+    assert_eq!((b.home.layout["align"].as_str(), b.home.todos[0]["text"].as_str()), (Some("left"), Some("buy milk")));
+    assert_eq!(std::fs::read(b.data.join("home_bg.jpg")).unwrap(), jpeg);
+    for p in [&mut a, &mut b] {
+        let shadow = std::fs::read(p.data.join("sync/shadow.json")).unwrap();
+        let out = p.sync(&api);
+        assert!(out.apply.is_empty(), "nothing comes back");
+        assert_eq!(std::fs::read(p.data.join("sync/shadow.json")).unwrap(), shadow, "nothing changes");
+    }
+    let pictures = |c: &mut DriveClient| {
+        let f = c.find_folder(drive::FOLDER_NAME).unwrap().unwrap();
+        c.list(&f).unwrap().into_iter().filter(|f| items::is_picture_name(&f.name)).count()
+    };
+    let mut c = client(&api, b.tokens.clone());
+    assert_eq!(pictures(&mut c), 1, "uploaded once");
+    // B removes a shortcut and sets another picture: A follows, the old picture file goes.
+    b.home.layout["shortcuts"].as_array_mut().unwrap().retain(|s| s["url"] != "https://www.google.com");
+    std::fs::write(b.data.join("home_bg.jpg"), b"\xFF\xD8\xFF\xDB\x00\x03\x0A\xFF\xDA\x00\x02\x07\xFF\xD9").unwrap();
+    b.sync(&api);
+    a.sync(&api);
+    assert!(!a.links().contains(&"https://www.google.com".to_string()) && a.links().len() == 8);
+    assert_eq!(pictures(&mut c), 1, "the replaced picture was deleted");
 
     a.tabs = vec![(4, "https://open.test/".into(), "Open".into())];
     a.sync(&api);

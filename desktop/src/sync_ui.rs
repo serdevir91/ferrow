@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ferrow_core::drive::Tokens;
+use ferrow_core::items::{self, Item, KIND_HOME, KIND_TODO};
 use serde_json::{Value, json};
 
 use crate::look::{self, WebPanel};
@@ -130,8 +131,10 @@ pub enum Line {
     Sep,
 }
 
-/// The look settings that sync (`desktop.<key>`), with "is default".
-fn look_settings(l: &look::Prefs) -> Vec<(String, Value, bool)> {
+/// The settings that sync, as items: theme and accent are shared with Android (`common.*`), the
+/// rest is the desktop's own (`desktop.*`). Not synced: AI agents (a local server), the default
+/// browser question, the download folder (paths differ per computer).
+fn look_items(l: &look::Prefs) -> Vec<Item> {
     let d = look::Prefs::default();
     let side = |e: Option<crate::layout::Edge>| match e {
         Some(crate::layout::Edge::Left) => "left",
@@ -139,14 +142,19 @@ fn look_settings(l: &look::Prefs) -> Vec<(String, Value, bool)> {
         None => "off",
     };
     let tabs = |p: &look::Prefs| serde_json::to_value(p.tabs).unwrap_or(Value::Null);
-    let panels = |p: &look::Prefs| serde_json::to_value(&p.web_panels).unwrap_or(Value::Null);
+    let conn = crate::downloads::settings_state()["connections"].as_u64().unwrap_or(4);
     vec![
-        ("desktop.theme".into(), json!(l.theme), l.theme == d.theme),
-        ("desktop.accent".into(), json!(l.accent), l.accent == d.accent),
-        ("desktop.chromeBg".into(), json!(l.chrome_bg), l.chrome_bg == d.chrome_bg),
-        ("desktop.tabs".into(), tabs(l), l.tabs == d.tabs),
-        ("desktop.sidebar".into(), json!(side(l.sidebar)), l.sidebar == d.sidebar),
-        ("desktop.webPanels".into(), panels(l), l.web_panels.is_empty()),
+        Item::setting("common.theme", json!(l.theme), l.theme == d.theme),
+        Item::setting("common.accent", json!(l.accent), l.accent == d.accent),
+        Item::setting("desktop.chromeBg", json!(l.chrome_bg), l.chrome_bg == d.chrome_bg),
+        Item::setting("desktop.tabs", tabs(l), l.tabs == d.tabs),
+        Item::setting("desktop.sidebar", json!(side(l.sidebar)), l.sidebar == d.sidebar),
+        Item::setting("desktop.webPanels", serde_json::to_value(&l.web_panels).unwrap_or(Value::Null), l.web_panels.is_empty()),
+        Item::setting("desktop.glass", json!(l.glass), l.glass == d.glass),
+        Item::setting("desktop.askAi", json!(l.ask_ai), l.ask_ai == d.ask_ai),
+        Item::setting("desktop.panelWidth", json!(l.panel_width.round() as i64), l.panel_width.round() == d.panel_width.round()),
+        Item::setting("desktop.tabWidth", json!(l.tab_width.round() as i64), l.tab_width.round() == d.tab_width.round()),
+        Item::setting("desktop.connections", json!(conn), conn == 4),
     ]
 }
 
@@ -165,7 +173,7 @@ impl App {
         self.photo_fetch(false);
         let pending = sync::pending(&self.data);
         if !pending.is_empty() {
-            self.sync_apply(&pending);
+            self.sync_apply(&pending, None);
             sync::applied(&self.data);
         }
         self.sync.fp = self.sync_fingerprint();
@@ -181,10 +189,31 @@ impl App {
         for (n, u, t) in self.sync_tabs() {
             (n, u, t).hash(&mut h);
         }
-        if self.sync.state.kinds.settings {
-            serde_json::to_string(&look_settings(&self.look).iter().map(|s| &s.1).collect::<Vec<_>>()).unwrap_or_default().hash(&mut h);
+        let k = self.sync.state.kinds;
+        if k.settings {
+            for i in self.sync_items() {
+                (i.id, i.data.to_string()).hash(&mut h);
+            }
+            sync::touched().hash(&mut h);
+        }
+        if k.home {
+            self.home.layout.to_string().hash(&mut h);
+            self.home.sync_state().todos.to_string().hash(&mut h);
         }
         h.finish()
+    }
+
+    /// Settings and installed Web Store extensions as sync items.
+    fn sync_items(&self) -> Vec<Item> {
+        #[cfg_attr(feature = "mas", allow(unused_mut))]
+        let mut v = look_items(&self.look);
+        #[cfg(not(feature = "mas"))]
+        for u in ferrow_core::crx::list(&self.ext_root()) {
+            if self.exts.info(&u.id).store && ferrow_core::crx::store_id(&u.id).as_deref() == Some(u.id.as_str()) {
+                v.push(Item::new(items::KIND_EXTENSION, &u.id, json!({"name": u.name})));
+            }
+        }
+        v
     }
 
     /// This window's tabs that sync: not incognito, not the sign-in tab, http(s) only.
@@ -234,7 +263,8 @@ impl App {
             history: if kinds.history { self.stores.history.clone() } else { Vec::new() },
             notes: if kinds.notes { self.stores.notes.clone() } else { Vec::new() },
             tabs: if kinds.tabs { self.sync_tabs() } else { Vec::new() },
-            settings: if kinds.settings { look_settings(&self.look) } else { Vec::new() },
+            items: if kinds.settings { self.sync_items() } else { Vec::new() },
+            home: kinds.home.then(|| self.home.sync_state()),
             removed: self.stores.removed.clone().unwrap_or_default(),
         };
         let fp = self.sync_fingerprint();
@@ -263,24 +293,48 @@ impl App {
         self.update_account_menu();
     }
 
-    /// Applies merge results to the stores and the look; refreshes what shows them.
-    fn sync_apply(&mut self, recs: &[ferrow_core::sync::Record]) {
+    /// Applies merge results to the stores, the look and the new tab page; refreshes what shows
+    /// them. `out` = the sync they come from (`None` for results a crash left in `pending.json`).
+    fn sync_apply(&mut self, recs: &[ferrow_core::sync::Record], out: Option<&Outcome>) {
         let ch = sync::apply(&mut self.stores, recs);
         self.stores.save_synced(ch.bookmarks, ch.history, ch.notes);
         let mut look_changed = false;
-        for (k, v) in &ch.settings {
-            look_changed |= match (k.as_str(), v) {
-                ("webPanels", v) => match serde_json::from_value::<Vec<WebPanel>>(v.clone()) {
+        for (id, v) in &ch.settings {
+            let text = v.as_str().map(str::to_owned).or_else(|| v.as_bool().map(|b| b.to_string()));
+            look_changed |= match (id.as_str(), text) {
+                ("desktop.webPanels", _) => match serde_json::from_value::<Vec<WebPanel>>(v.clone()) {
                     Ok(p) if p != self.look.web_panels => {
                         self.look.web_panels = p;
                         true
                     }
                     _ => false,
                 },
-                (k @ ("theme" | "accent" | "chromeBg" | "tabs" | "sidebar"), Value::String(s)) => {
+                ("desktop.panelWidth" | "desktop.tabWidth", _) => {
                     let before = self.look.clone();
-                    self.look.set(k, s) && self.look != before
+                    if let Some(w) = v.as_f64() {
+                        if id == "desktop.panelWidth" { self.look.panel_width = w } else { self.look.tab_width = w }
+                        self.look.sanitize();
+                    }
+                    self.look != before
                 }
+                ("desktop.connections", _) => {
+                    if let Some(n) = v.as_u64().filter(|n| (1..=16).contains(n)) {
+                        crate::downloads::ipc("connections", &n.to_string());
+                    }
+                    false
+                }
+                // A phone's pure black is dark here.
+                ("common.theme" | "desktop.theme", Some(t)) => {
+                    let before = self.look.clone();
+                    self.look.set("theme", if t == "black" { "dark" } else { &t }) && self.look != before
+                }
+                (k, Some(t)) => match k.strip_prefix("common.").or_else(|| k.strip_prefix("desktop.")) {
+                    Some(key @ ("accent" | "chromeBg" | "tabs" | "sidebar" | "glass" | "askAi")) => {
+                        let before = self.look.clone();
+                        self.look.set(key, &t) && self.look != before
+                    }
+                    _ => false,
+                },
                 _ => false,
             };
         }
@@ -292,10 +346,43 @@ impl App {
             }
             self.apply_look();
         }
+        if recs.iter().any(|r| r.kind == KIND_HOME || r.kind == KIND_TODO) {
+            if let Some(r) = recs.iter().find(|r| r.kind == KIND_HOME && r.id == items::HOME_PICTURE) {
+                if r.deleted {
+                    self.home.sync_picture(None, &Value::Null);
+                } else if let Ok(b) = std::fs::read(sync::picture_in(&self.data)) {
+                    if self.home.sync_picture(Some(&b), &r.data) {
+                        if let (Some(f), Ok(now)) = (r.data["file"].as_str(), std::fs::read(self.data.join("home_bg.jpg"))) {
+                            sync::picture_applied(&self.data, f, &now);
+                        }
+                    }
+                    let _ = std::fs::remove_file(sync::picture_in(&self.data));
+                }
+            }
+            let before: Vec<&ferrow_core::sync::Record> = out.map(|o| o.before.iter().collect()).unwrap_or_default();
+            let after = out.map(|o| o.item_shadow.as_slice()).unwrap_or(recs);
+            let (layout, todos) = items::home_apply(&self.home.sync_state(), recs, &before, after);
+            self.home.sync_set(&layout, &todos);
+            self.home_push(true, 0);
+        }
         if ch.bookmarks || ch.history || ch.notes {
             self.render();
             self.render_panel();
         }
+    }
+
+    /// Notes what the stores show now for the applied item records (so it is not sent back as a change).
+    fn sync_settle(&mut self, out: &Outcome) {
+        if out.item_kinds.is_empty() {
+            return;
+        }
+        let mut its = self.sync_items();
+        if out.item_kinds.contains(&KIND_HOME) {
+            its.extend(items::home_items(&self.home.sync_state(), &out.item_shadow.iter().collect::<Vec<_>>()));
+        }
+        its.extend(out.site_items.iter().cloned());
+        let st = items::settle(&out.items_state, &its, &out.item_shadow, &out.apply, &out.item_kinds);
+        sync::save_items_state(&self.data, &st);
     }
 
     pub fn on_sync_ev(&mut self, ev: SyncEv) {
@@ -369,7 +456,8 @@ impl App {
                 match &out.error {
                     None => {
                         let changed_meanwhile = self.sync_fingerprint() != fp_start;
-                        self.sync_apply(&out.apply);
+                        self.sync_apply(&out.apply, Some(&out));
+                        self.sync_settle(&out);
                         sync::applied(&self.data);
                         self.stores.removals_synced(&out.removed);
                         self.sync.remote = out.remote;
@@ -388,6 +476,7 @@ impl App {
                         if self.look.panel == "history" {
                             self.render_panel();
                         }
+                        self.refresh_extensions();
                     }
                     Some(e) => {
                         self.sync.state.error = e.clone();
