@@ -4,7 +4,8 @@
 #     tracker (EasyPrivacy ||googletagmanager.com^) must fail, the control script must run.
 #  2. Same page with --no-adblock: the ad script and the tracker must load (proves step 1).
 #  3. A real site: page loads, something is blocked, cosmetic page_script ran.
-# Exit codes of `ferrow --smoke` (AGENTS.md): 3 nothing blocked, 4 no load, 9 incognito failed.
+# Exit codes of `ferrow --smoke` (AGENTS.md): 3 nothing blocked, 4 no load, 9 incognito failed,
+# 10 menu popup or settings window did not open.
 set -uo pipefail
 ROOT=${0:a:h:h}
 APP=${APP:-$ROOT/dist/mac/Ferrow.app}
@@ -29,6 +30,7 @@ check() { # name, pattern
 }
 run blocked --smoke http://127.0.0.1:$PORT/ || fail=1
 check blocked '\"ok\":1'; check blocked '\"ad\":0'; check blocked '\"gtm\":\"error\"'
+check blocked 'popup=1'; check blocked 'settings=1'
 run open --smoke http://127.0.0.1:$PORT/ --no-adblock; c=$?
 [[ $c == 3 ]] || { echo "  FAIL: expected exit 3 (nothing blocked) without ad blocking, got $c"; fail=1; }
 check open '\"ok\":1'; check open '\"ad\":1'; check open '\"gtm\":\"load\"'

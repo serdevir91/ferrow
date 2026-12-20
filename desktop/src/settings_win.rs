@@ -31,7 +31,7 @@ pub struct SettingsWin {
     section: String,
     /// Moved or resized since the last save.
     dirty: bool,
-    /// Times the window was shown (smoke test).
+    /// Times the page reported its first state (smoke test).
     pub shown: u32,
 }
 
@@ -220,7 +220,12 @@ impl App {
                 }
                 self.render_settings();
             }
-            "settingsShown" => self.show_settings(),
+            "settingsShown" => {
+                if let Some(s) = &mut self.settings {
+                    s.shown += 1;
+                }
+                self.show_settings();
+            }
             "winClose" => self.close_settings(),
             "winDrag" => {
                 if let Some(s) = &self.settings {
@@ -249,7 +254,6 @@ impl App {
     fn show_settings(&mut self) {
         let Some(s) = self.settings.as_mut().filter(|s| s.opening.is_some()) else { return };
         s.opening = None;
-        s.shown += 1;
         s.win.set_visible(true);
         s.win.set_focus();
         if let Some(v) = &s.view {

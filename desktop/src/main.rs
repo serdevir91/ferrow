@@ -191,6 +191,8 @@ struct Smoke {
     ext: Option<Result<String, String>>,
     ext_ran: Option<bool>,
     private_tab: Option<u32>,
+    /// Menu popup and settings window check (`ui_test.rs`).
+    ui: ui_test::UiCheck,
     loaded: bool,
 }
 
@@ -843,13 +845,15 @@ impl App {
         #[cfg(not(target_os = "macos"))]
         let extra = String::new();
         let report = format!(
-            "loaded={} blocked={} engine={} ext={} ext_ran={} incognito={} stats_total={}{extra}\n",
+            "loaded={} blocked={} engine={} ext={} ext_ran={} incognito={} popup={} settings={} stats_total={}{extra}\n",
             s.loaded as u8,
             blocked,
             blocking::info(),
             ext,
             s.ext_ran.unwrap_or(false) as u8,
             private_ok as u8,
+            s.ui.menu as u8,
+            s.ui.settings as u8,
             stats::snapshot()["total"],
         );
         let _ = std::fs::write(self.data.join("smoke.txt"), &report);
@@ -866,6 +870,8 @@ impl App {
             8
         } else if !private_ok {
             9
+        } else if cfg!(target_os = "macos") && !(s.ui.menu && s.ui.settings) {
+            10
         } else {
             0
         }
@@ -1047,7 +1053,7 @@ fn main() {
     let smoke_run = smoke_url.is_some();
     if smoke_url.is_some() {
         // The test page opens once the test extension is installed (Ev::SmokeExt).
-        app.smoke = Some(Smoke { tab: 0, started: Instant::now(), ext: None, ext_ran: None, private_tab: None, loaded: false });
+        app.smoke = Some(Smoke { tab: 0, started: Instant::now(), ext: None, ext_ran: None, private_tab: None, ui: ui_test::UiCheck::default(), loaded: false });
         smoke_install_extension(&app);
     } else {
         let session: Session = std::fs::read_to_string(data.join("session.json"))
@@ -1325,12 +1331,8 @@ fn main() {
                     if let Some(s) = app.smoke.as_mut() {
                         s.ext_ran = Some(ran);
                     }
-                    // Last check: an incognito tab must open and load.
-                    let id = app.next_id;
-                    app.open_tab(HOME, true);
-                    if let Some(s) = app.smoke.as_mut() {
-                        s.private_tab = Some(id);
-                    }
+                    // Then the menu popup and the settings window, last an incognito tab.
+                    app.smoke_ui_start();
                 }
                 Ev::Lists(changed) => {
                     // Mac: WebKit rule lists follow the new lists (recompiled on the main thread).
@@ -1432,6 +1434,7 @@ fn main() {
                             app.render_settings();
                         }
                     }
+                    app.smoke_ui_tick();
                     if app.smoke.as_ref().is_some_and(|s| s.started.elapsed() > Duration::from_secs(90)) {
                         let code = app.finish_smoke();
                         *control_flow = ControlFlow::ExitWithCode(code);
