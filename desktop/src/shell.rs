@@ -228,6 +228,7 @@ impl App {
         if let Some(v) = self.active_view() {
             let _ = v.set_bounds(to_rect(l.page));
         }
+        self.agent_relayout();
         for (slot, want, role) in [(0, l.tabs_own.then_some(l.tabs), "tabs"), (1, l.strip, "strip")] {
             let view = if slot == 0 { &mut self.views.tabs } else { &mut self.views.strip };
             match want {

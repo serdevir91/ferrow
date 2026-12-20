@@ -17,6 +17,8 @@ mod downloads;
 mod ext;
 #[cfg(target_os = "macos")]
 mod input_mac;
+#[cfg(windows)]
+mod input_win;
 #[cfg(target_os = "macos")]
 mod mac;
 mod stats;
@@ -195,6 +197,8 @@ struct App {
     update: Option<update::Release>,
     updating: bool,
     status: String,
+    /// Started with `--automation`: the session is neither opened nor saved.
+    automation: bool,
     smoke: Option<Smoke>,
     exit_code: i32,
     /// Last extension list from WebView2 (None = unknown or not supported).
@@ -205,7 +209,7 @@ struct App {
     look: look::Prefs,
     views: shell::Views,
     stores: sidebar::Stores,
-    /// Agents waiting for a page load.
+    /// Tabs AI agents work in.
     agent_waits: agent::Waits,
     /// Result line of the last "Add to Claude" button in Settings.
     agent_status: String,
@@ -381,17 +385,15 @@ impl App {
         if idx >= self.tabs.len() {
             return;
         }
-        if let Some(v) = self.tabs.get(self.active).and_then(|t| t.view.as_ref()) {
-            if self.active != idx {
-                let _ = v.set_visible(false);
-                #[cfg(windows)]
-                {
-                    use wry::WebViewExtWindows;
-                    let _ = v.set_memory_usage_level(wry::MemoryUsageLevel::Low);
-                }
+        let old = std::mem::replace(&mut self.active, idx);
+        if old != idx {
+            self.park(old);
+            #[cfg(windows)]
+            if let Some(v) = self.tabs.get(old).filter(|t| !self.leased(t.id)).and_then(|t| t.view.as_ref()) {
+                use wry::WebViewExtWindows;
+                let _ = v.set_memory_usage_level(wry::MemoryUsageLevel::Low);
             }
         }
-        self.active = idx;
         self.tabs[idx].last = Instant::now();
         if self.tabs[idx].view.is_none() {
             match self.build_view(idx) {
@@ -419,7 +421,7 @@ impl App {
     fn enforce_live_limit(&mut self) {
         // Incognito tabs are never put to sleep: reloading from the URL would lose their session.
         let mut live: Vec<usize> =
-            (0..self.tabs.len()).filter(|&i| self.tabs[i].view.is_some() && i != self.active && !self.tabs[i].private).collect();
+            (0..self.tabs.len()).filter(|&i| self.tabs[i].view.is_some() && i != self.active && !self.tabs[i].private && !self.leased(self.tabs[i].id)).collect();
         live.sort_by_key(|&i| self.tabs[i].last);
         while live.len() + 1 > MAX_LIVE {
             let i = live.remove(0);
@@ -774,7 +776,7 @@ impl App {
     }
 
     fn save_session(&self) {
-        if self.smoke.is_some() {
+        if self.smoke.is_some() || self.automation {
             return;
         }
         // Incognito tabs are never saved, nor files opened on macOS (their token ends with this run).
@@ -863,6 +865,20 @@ fn mac_probe_blocked() -> bool {
     false
 }
 
+/// Shows the window behind all others without activating Ferrow (`--automation`).
+fn show_behind(window: &Window) {
+    #[cfg(target_os = "macos")]
+    {
+        use tao::platform::macos::WindowExtMacOS;
+        // SAFETY: tao's own live NSWindow on the main thread.
+        unsafe { &*(window.ns_window() as *const objc2_app_kit::NSWindow) }.orderBack(None);
+    }
+    #[cfg(windows)]
+    win::show_behind(window);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    window.set_visible(true);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     // `--profile <id>`: that profile's data folder (default profile = the usual one).
@@ -875,6 +891,21 @@ fn main() {
     };
     if args.iter().any(|a| a == "--mcp") {
         std::process::exit(agent::stdio(&data));
+    }
+    if args.iter().any(|a| a == "--quit") {
+        std::process::exit(agent::quit(&data));
+    }
+    // `--automation`: a script starts, drives and ends this Ferrow. Behind other windows, no
+    // questions, no session (neither opened nor saved), AI agent bridge on.
+    let automation = args.iter().any(|a| a == "--automation");
+    if automation {
+        if let Some(code) = agent::automation_running(&data) {
+            std::process::exit(code);
+        }
+        if !look::Prefs::load(&data.join("ui.json")).ai_agents {
+            eprintln!("ferrow: AI agent access is turned off in this profile (Settings > AI agents)");
+            std::process::exit(agent::EXIT_AI_OFF);
+        }
     }
     let smoke_url = args.iter().position(|a| a == "--smoke").and_then(|i| args.get(i + 1)).cloned();
     // URLs and files to open: arguments that are not flags or flag values.
@@ -900,7 +931,13 @@ fn main() {
     if args.iter().any(|a| a == "--no-adblock") {
         blocking::set_enabled(false);
     }
-    let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    if automation {
+        use tao::platform::macos::EventLoopExtMacOS;
+        event_loop.set_activate_ignoring_other_apps(false);
+    }
     let proxy = event_loop.create_proxy();
     #[cfg(target_os = "macos")]
     mac::init(proxy.clone(), &data);
@@ -932,7 +969,9 @@ fn main() {
     let window = WindowBuilder::new()
         .with_title("Ferrow")
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
-        .with_min_inner_size(LogicalSize::new(480.0, 320.0));
+        .with_min_inner_size(LogicalSize::new(480.0, 320.0))
+        .with_visible(!automation)
+        .with_focused(!automation);
     // Ferrow has its own tabs: no macOS window tabs ("Show Tab Bar").
     #[cfg(target_os = "macos")]
     let window = {
@@ -969,6 +1008,7 @@ fn main() {
         update: None,
         updating: false,
         status: String::new(),
+        automation,
         smoke: None,
         exit_code: 0,
         ext_list: None,
@@ -1005,6 +1045,7 @@ fn main() {
     } else {
         let session: Session = std::fs::read_to_string(data.join("session.json"))
             .ok()
+            .filter(|_| !automation)
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         for (i, url) in session.tabs.iter().enumerate() {
@@ -1026,20 +1067,27 @@ fn main() {
         }
         app.sync_init();
         agent::ENABLED.store(app.look.ai_agents, Ordering::Relaxed);
+        agent::AUTOMATION.store(automation, Ordering::Relaxed);
+        if automation {
+            show_behind(&app.window);
+        }
         agent::start(&data, proxy.clone());
         std::thread::spawn(system::refresh_registration);
         // Tests and CI never see the default-browser question.
         // Asked by the default profile only (a new profile has a fresh ui.json).
-        if !app.look.default_asked && profiles::is_default() && std::env::var_os("FERROW_DATA").is_none() && std::env::var_os("CI").is_none() {
+        if !automation && !app.look.default_asked && profiles::is_default() && std::env::var_os("FERROW_DATA").is_none() && std::env::var_os("CI").is_none() {
             let p = proxy.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(2));
                 let _ = p.send_event(Ev::AskDefault);
             });
         }
-        // Automatic update check: soon after start, then every 12 hours.
+        // Automatic update check: soon after start, then every 12 hours (not while a script runs).
         let p = proxy.clone();
         std::thread::spawn(move || {
+            if automation {
+                return;
+            }
             std::thread::sleep(Duration::from_secs(3));
             loop {
                 if p.send_event(Ev::Update(update::newer_release(VERSION), false)).is_err() {
@@ -1120,7 +1168,6 @@ fn main() {
                         }
                         if finished {
                             downloads::page_loaded(id, &url);
-                            app.agent_waits.loaded(id);
                         }
                         if finished && !is_internal(&url) && blocking::enabled() {
                             if let (Some(engine), Some(v)) = (blocking::current(), &app.tabs[i].view) {
@@ -1160,7 +1207,12 @@ fn main() {
                 Ev::Open(url, opener) => {
                     // Links from an incognito tab stay incognito.
                     let private = app.index_of(opener).is_some_and(|i| app.tabs[i].private);
-                    app.open_tab(&url, private)
+                    // An agent's tab in the background opens its windows in the background too.
+                    if app.leased(opener) && app.index_of(opener) != Some(app.active) {
+                        let _ = app.open_behind(&url, private);
+                    } else {
+                        app.open_tab(&url, private)
+                    }
                 }
                 Ev::Download(id, url, hint) => {
                     if let Some(i) = app.index_of(id) {
@@ -1310,6 +1362,8 @@ fn main() {
                     app.render_settings();
                 }
                 Ev::External(targets, focus_only) => {
+                    // The owner opened this profile: from now on only the owner closes it.
+                    agent::AUTOMATION.store(false, Ordering::Relaxed);
                     let mut opened = false;
                     for t in &targets {
                         if let Some(u) = system::target_url(t) {
@@ -1338,6 +1392,7 @@ fn main() {
                 Ev::Tick => {
                     app.sync_tick();
                     app.ext_tick();
+                    app.agent_tick();
                     if app.profile_read.elapsed() > Duration::from_secs(5) {
                         // Another profile's settings may have renamed or recoloured this one.
                         app.refresh_profiles();

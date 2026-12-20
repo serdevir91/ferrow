@@ -2,25 +2,30 @@
 //! (`mouseDown:`, `keyDown:`, `insertText:`...), so the page sees trusted events.
 //!
 //! Nothing goes through the window server: the owner's mouse pointer does not move, no window is
-//! activated or raised, no Accessibility permission is needed. Three things make a page in the
-//! background behave like the page in front:
-//! - [`wake`]: the tab's webview is un-hidden but parked left of the window (only the active tab is
-//!   shown), so WebKit keeps it visible: timers, rendering and `requestAnimationFrame` run.
-//! - The window's `isKeyWindow` answers yes to WebKit while an agent works, otherwise WebKit drops
-//!   hover (mouse moves) in inactive windows. AppKit's own key window does not change.
+//! activated or raised, the window's keyboard focus (first responder) stays where the owner left it
+//! and no Accessibility permission is needed. A tab in the background works because its webview is
+//! un-hidden but parked left of the window (`App::agent_lease`), and because four answers given to
+//! WebKit (not to AppKit or the owner) differ while an agent works ([`wake`] until [`release`]):
+//! - `isKeyWindow` of the window is yes, otherwise WebKit drops mouse moves in inactive windows.
+//! - Occlusion detection of the webview is off, so a covered window keeps rendering.
+//! - While one mouse move is delivered, the window's hit test finds the webview and its
+//!   `visibleRect` is the whole view; WebKit ignores moves outside of them (hover).
 //! - Key events the page does not use are handed back by WebKit to `NSApp sendEvent:`, which would
-//!   beep or reach another view: [`install`] drops those (only events made here).
+//!   beep or reach another view: events made here are dropped there.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
-use block2::RcBlock;
+use block2::{Block, RcBlock};
 use objc2::ffi::{class_addMethod, class_getInstanceMethod, method_getImplementation, method_setImplementation};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{ClassType, Encoding, RefEncode, msg_send, sel};
 use objc2_app_kit::{NSEvent, NSEventType, NSView, NSWindow};
-use objc2_foundation::{NSArray, NSPoint, NSProcessInfo, NSString, NSURL};
+use objc2_foundation::{NSActivityOptions, NSArray, NSPoint, NSProcessInfo, NSRect, NSString, NSURL};
 use wry::{WebView, WebViewExtMacOS};
 
 use crate::agent::{Key, Mouse};
@@ -28,15 +33,20 @@ use crate::agent::{Key, Mouse};
 thread_local! {
     /// The window that answers "key window" to WebKit while an agent works in it.
     static ACTIVE: Cell<*const AnyObject> = const { Cell::new(std::ptr::null()) };
-    /// Key events made here that WebKit has not handed back yet (newest last).
+    /// Key events made here (newest last); WebKit hands unused ones back to the app.
     static MADE: RefCell<Vec<Retained<NSEvent>>> = const { RefCell::new(Vec::new()) };
-    /// Answer of the window's hit test while a mouse move is delivered.
+    /// The webview a mouse move is being delivered to.
     static HIT: Cell<*mut AnyObject> = const { Cell::new(std::ptr::null_mut()) };
-    static HIT_TEST: RefCell<Vec<(*const AnyClass, Option<Imp>)>> = const { RefCell::new(Vec::new()) };
+    static HIT_TEST: Cell<Option<Imp>> = const { Cell::new(None) };
     static SEND_EVENT: Cell<Option<Imp>> = const { Cell::new(None) };
+    /// Keeps macOS from slowing Ferrow down in the background (App Nap) while an agent works.
+    static AWAKE: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>> = const { RefCell::new(None) };
 }
 
 type SendFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut NSEvent);
+type HitFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSPoint) -> *mut AnyObject;
+type RectFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> NSRect;
+type BoolFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool;
 
 unsafe extern "C-unwind" fn send_event(this: *mut AnyObject, cmd: Sel, ev: *mut NSEvent) {
     if MADE.with(|m| m.borrow().iter().any(|e| std::ptr::eq(Retained::as_ptr(e), ev))) {
@@ -48,38 +58,25 @@ unsafe extern "C-unwind" fn send_event(this: *mut AnyObject, cmd: Sel, ev: *mut 
     }
 }
 
-type HitFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSPoint) -> *mut AnyObject;
-
 unsafe extern "C-unwind" fn hit_test(this: *mut AnyObject, cmd: Sel, p: NSPoint) -> *mut AnyObject {
-    if std::env::var_os("FX").is_some() && !HIT.get().is_null() { eprintln!("hitTest {:?}", (*this).class().name()); }
     if !HIT.get().is_null() {
         return HIT.get();
     }
-    let imp = HIT_TEST.with(|h| h.borrow().iter().find(|(c, _)| std::ptr::eq(*c, (*this).class())).and_then(|(_, i)| *i));
-    match imp {
-        Some(i) => std::mem::transmute::<Imp, HitFn>(i)(this, cmd, p),
+    match HIT_TEST.get() {
+        // SAFETY: the saved implementation of the same selector on the same class.
+        Some(i) => unsafe { std::mem::transmute::<Imp, HitFn>(i)(this, cmd, p) },
         None => std::ptr::null_mut(),
     }
 }
 
-unsafe extern "C-unwind" fn visible_rect(this: *mut AnyObject, _: Sel) -> objc2_foundation::NSRect {
-    if std::ptr::eq(HIT.get(), this) {
-        return msg_send![&*this, bounds];
+unsafe extern "C-unwind" fn visible_rect(this: *mut AnyObject, _: Sel) -> NSRect {
+    // SAFETY: NSView property reads on the live view the runtime called this for.
+    unsafe {
+        if std::ptr::eq(HIT.get(), this) {
+            return msg_send![&*this, bounds];
+        }
+        msg_send![super(&*this, wry::WryWebView::class().superclass().unwrap_or(NSView::class())), visibleRect]
     }
-    msg_send![super(&*this, AnyClass::get(c"WKWebView").unwrap()), visibleRect]
-}
-
-unsafe fn hook_hit(o: &AnyObject) {
-    let c: &AnyClass = o.class();
-    let m = class_getInstanceMethod(c, sel!(hitTest:));
-    if m.is_null() { return; }
-    let old = method_getImplementation(m);
-    HIT_TEST.with(|h| h.borrow_mut().push((c, old)));
-    let f: HitFn = hit_test;
-    if !class_addMethod(c as *const _ as *mut _, sel!(hitTest:), std::mem::transmute::<HitFn, Imp>(f), c"@@:{CGPoint=dd}".as_ptr()).as_bool() {
-        method_setImplementation(m as *mut _, std::mem::transmute::<HitFn, Imp>(f));
-    }
-    eprintln!("hooked {:?}", c.name());
 }
 
 unsafe extern "C-unwind" fn is_key_window(this: *mut AnyObject, _: Sel) -> Bool {
@@ -87,18 +84,19 @@ unsafe extern "C-unwind" fn is_key_window(this: *mut AnyObject, _: Sel) -> Bool 
         return Bool::YES;
     }
     // SAFETY: NSWindow's own implementation on a live window.
-    unsafe { msg_send![super(&*this, AnyClass::get(c"NSWindow").unwrap()), isKeyWindow] }
+    unsafe { msg_send![super(&*this, NSWindow::class()), isKeyWindow] }
 }
 
-/// Hooks `NSApp sendEvent:` and the window class' `isKeyWindow` (once).
+/// Puts the four hooks in place (once): `NSApp sendEvent:`, `hitTest:` of the content view's class,
+/// and overrides of `visibleRect` (wry's webview class) and `isKeyWindow` (tao's window class).
 fn install(window: &NSWindow) {
     if SEND_EVENT.get().is_some() {
         return;
     }
-    // SAFETY: main thread; replaces one method on the app's class with the same signature and adds
-    // an override to tao's own window class.
+    // SAFETY: main thread; every replacement has the signature of the method it replaces, and the
+    // overrides are added to classes tao and wry define for this app.
     unsafe {
-        let app: *mut AnyObject = msg_send![AnyClass::get(c"NSApplication").unwrap(), sharedApplication];
+        let app: *mut AnyObject = msg_send![objc2_app_kit::NSApplication::class(), sharedApplication];
         if let Some(app) = app.as_ref() {
             let m = class_getInstanceMethod(app.class(), sel!(sendEvent:));
             if !m.is_null() {
@@ -106,15 +104,21 @@ fn install(window: &NSWindow) {
                 method_setImplementation(m as *mut _, std::mem::transmute::<SendFn, Imp>(send_event));
             }
         }
-        let f: unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> objc2_foundation::NSRect = visible_rect;
-        eprintln!("vr {:?}", class_addMethod(wry::WryWebView::class() as *const _ as *mut _, sel!(visibleRect), std::mem::transmute::<_, Imp>(f), c"{CGRect={CGPoint=dd}{CGSize=dd}}@:".as_ptr()));
-        let w: &AnyObject = window;
         if let Some(cv) = window.contentView() {
-            hook_hit(&cv);
-            if let Some(f) = cv.superview() { hook_hit(&f); }
+            let o: &AnyObject = &cv;
+            let c = o.class();
+            let m = class_getInstanceMethod(c, sel!(hitTest:));
+            if !m.is_null() {
+                HIT_TEST.set(method_getImplementation(m));
+                let f = std::mem::transmute::<HitFn, Imp>(hit_test);
+                if !class_addMethod(c as *const _ as *mut _, sel!(hitTest:), f, c"@@:{CGPoint=dd}".as_ptr()).as_bool() {
+                    method_setImplementation(m as *mut _, f);
+                }
+            }
         }
-        let f: unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool = is_key_window;
-        class_addMethod(w.class() as *const _ as *mut _, sel!(isKeyWindow), std::mem::transmute::<_, Imp>(f), c"B@:".as_ptr());
+        class_addMethod(wry::WryWebView::class() as *const _ as *mut _, sel!(visibleRect), std::mem::transmute::<RectFn, Imp>(visible_rect), c"{CGRect={CGPoint=dd}{CGSize=dd}}@:".as_ptr());
+        let w: &AnyObject = window;
+        class_addMethod(w.class() as *const _ as *mut _, sel!(isKeyWindow), std::mem::transmute::<BoolFn, Imp>(is_key_window), c"B@:".as_ptr());
     }
 }
 
@@ -122,39 +126,55 @@ fn now() -> f64 {
     NSProcessInfo::processInfo().systemUptime()
 }
 
-/// Makes WebKit treat the page as the one in front (see the module doc). Call before input.
+fn occlusion(v: &WebView, on: bool) {
+    #[cfg(not(feature = "mas"))]
+    // SAFETY: WKWebView SPI taking one BOOL, only when this WebKit has it.
+    unsafe {
+        let wk = v.webview();
+        if msg_send![&*wk, respondsToSelector: sel!(_setWindowOcclusionDetectionEnabled:)] {
+            let _: () = msg_send![&*wk, _setWindowOcclusionDetectionEnabled: on];
+        }
+    }
+    #[cfg(feature = "mas")]
+    let _ = (v, on);
+}
+
+/// Makes WebKit treat the page as the one in front (see the module doc), until [`release`].
 pub fn wake(v: &WebView) {
     let (wk, window) = (v.webview(), v.ns_window());
     install(&window);
-    let before = window.isKeyWindow();
+    AWAKE.with(|a| {
+        a.borrow_mut().get_or_insert_with(|| {
+            NSProcessInfo::processInfo().beginActivityWithOptions_reason(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, &NSString::from_str("AI agent"))
+        });
+    });
     ACTIVE.set(Retained::as_ptr(&window) as *const AnyObject);
-    // SAFETY: plain NSView/WKWebView messages on the main thread.
+    occlusion(v, false);
+    // SAFETY: NSView callback; WebKit reads the window's state again here.
     unsafe {
-        if !before {
-            // Not the window the owner types in: the page may have its keyboard focus.
-            let _: bool = msg_send![&*window, makeFirstResponder: &*wk];
-        }
-        #[cfg(not(feature = "mas"))]
-        {
-            let s = sel!(_setWindowOcclusionDetectionEnabled:);
-            if msg_send![&*wk, respondsToSelector: s] {
-                let _: () = msg_send![&*wk, _setWindowOcclusionDetectionEnabled: false];
-            }
-        }
-        // WebKit re-reads window and focus state here.
         let _: () = msg_send![&*wk, viewDidMoveToWindow];
-        match std::env::var("WK").as_deref() {
-            Ok("note") => {
-                let nc: Retained<AnyObject> = msg_send![AnyClass::get(c"NSNotificationCenter").unwrap(), defaultCenter];
-                let _: () = msg_send![&*nc, postNotificationName: &*NSString::from_str("NSWindowDidBecomeKeyNotification"), object: &*window];
-            }
-            Ok("hide") => { wk.setHidden(true); wk.setHidden(false); }
-            Ok("fr") => { let _: bool = msg_send![&*window, makeFirstResponder: &*wk]; }
-            _ => {}
-        }
     }
 }
 
+/// No agent uses this webview any more.
+pub fn release(v: &WebView) {
+    occlusion(v, true);
+}
+
+/// No agent works in the window any more; `views` re-read the window's real state.
+pub fn release_all<'a>(views: impl Iterator<Item = &'a WebView>) {
+    ACTIVE.set(std::ptr::null());
+    if let Some(t) = AWAKE.with(|a| a.borrow_mut().take()) {
+        // SAFETY: the token `beginActivityWithOptions:reason:` returned.
+        unsafe { NSProcessInfo::processInfo().endActivity(&t) };
+    }
+    for v in views {
+        // SAFETY: see `wake`.
+        unsafe {
+            let _: () = msg_send![&*v.webview(), viewDidMoveToWindow];
+        }
+    }
+}
 /// Window point of a page point (CSS px of the top frame's viewport).
 fn point(v: &WebView, x: f64, y: f64) -> NSPoint {
     let wk = v.webview();
@@ -179,37 +199,22 @@ pub fn mouse(v: &WebView, kind: Mouse, x: f64, y: f64, clicks: u32) -> Result<()
             timestamp: now(), windowNumber: window.windowNumber(), context: std::ptr::null::<AnyObject>(), eventNumber: 0isize, clickCount: clicks as isize, pressure: pressure];
         let ev = ev.ok_or("no mouse event")?;
         match kind {
-            // Mouse moves reach newer WebKit through the owner of its tracking area, not the view.
+            // Mouse moves reach newer WebKit through the owner of its tracking area (option bit 2 =
+            // mouse moved), not through the view.
             Mouse::Move => {
                 let areas: Retained<NSArray<AnyObject>> = msg_send![&*wk, trackingAreas];
-                let mut sent = false;
+                let owner = areas.iter().find_map(|a| {
+                    let (owner, opts): (*mut AnyObject, usize) = (msg_send![&*a, owner], msg_send![&*a, options]);
+                    (opts & 2 != 0 && !owner.is_null()).then_some(owner)
+                });
                 HIT.set(&*wk as *const _ as *mut AnyObject);
-                if std::env::var_os("FX").is_some() {
-                    let fr: *const AnyObject = msg_send![&*window, firstResponder];
-                    let vr = wk.visibleRect();
-                    eprintln!("MOVE fr={} key={} vis={:?} areas={}", std::ptr::eq(fr as *const u8, &*wk as *const _ as *const u8), window.isKeyWindow(), vr, areas.len());
-                }
-                for a in areas.iter() {
-                    let owner: *mut AnyObject = msg_send![&*a, owner];
-                    let opts: usize = msg_send![&*a, options];
-                    if let Some(o) = owner.as_ref() {
-                        if std::env::var_os("FXA").is_some() { eprintln!("area {:?} opts {opts:x} view={}", o.class().name(), std::ptr::eq(owner as *const u8, &*wk as *const _ as *const u8)); }
-                        if opts & 2 != 0 && !sent {
-                            sent = true;
-                            if std::env::var("MV").is_ok_and(|v| v.contains('e')) {
-                                let en: Option<Retained<NSEvent>> = msg_send![NSEvent::class(), enterExitEventWithType: NSEventType::MouseEntered, location: point(v, x, y), modifierFlags: 0usize,
-                                    timestamp: now(), windowNumber: window.windowNumber(), context: std::ptr::null::<AnyObject>(), eventNumber: 0isize, trackingNumber: 0isize, userData: std::ptr::null_mut::<std::ffi::c_void>()];
-                                let _: () = msg_send![o, mouseEntered: &*en.unwrap()];
-                            }
-                            let _: () = msg_send![o, mouseMoved: &*ev];
-                            if std::env::var("MV").is_ok_and(|v| v.contains('v')) {
-                                let _: () = msg_send![&*wk, mouseMoved: &*ev];
-                            }
-                        }
+                match owner {
+                    Some(o) => {
+                        let _: () = msg_send![&*o, mouseMoved: &*ev];
                     }
-                }
-                if !sent {
-                    let _: () = msg_send![&*wk, mouseMoved: &*ev];
+                    None => {
+                        let _: () = msg_send![&*wk, mouseMoved: &*ev];
+                    }
                 }
                 HIT.set(std::ptr::null_mut());
             }
@@ -252,7 +257,13 @@ pub fn wheel(v: &WebView, x: f64, y: f64, dx: f64, dy: f64) -> Result<(), String
         }
         // An NSEvent made from a CGEvent has no window: its location is the flipped CG location.
         let screens: Retained<NSArray<AnyObject>> = msg_send![AnyClass::get(c"NSScreen").unwrap(), screens];
-        let h = screens.firstObject().map(|s| { let f: objc2_foundation::NSRect = msg_send![&*s, frame]; f.size.height }).unwrap_or(0.0);
+        let h = screens
+            .firstObject()
+            .map(|s| {
+                let f: NSRect = msg_send![&*s, frame];
+                f.size.height
+            })
+            .unwrap_or(0.0);
         CGEventSetLocation(cg, NSPoint::new(p.x, h - p.y));
         let ev: Option<Retained<NSEvent>> = msg_send![NSEvent::class(), eventWithCGEvent: cg];
         CFRelease(cg);
@@ -262,7 +273,8 @@ pub fn wheel(v: &WebView, x: f64, y: f64, dx: f64, dy: f64) -> Result<(), String
     Ok(())
 }
 
-/// Text at the caret or over the selection, like a paste: trusted `beforeinput`/`input` events.
+/// Text at the caret or over the selection, like an input method does it: trusted
+/// `beforeinput`/`input` events. The clipboard is not used.
 pub fn text(v: &WebView, s: &str) -> Result<(), String> {
     let wk = v.webview();
     let range = objc2_foundation::NSRange { location: isize::MAX as usize, length: 0 };
@@ -286,6 +298,7 @@ pub fn key(v: &WebView, k: &Key) -> Result<(), String> {
     if (123..=126).contains(&code) {
         flags |= (1 << 21) | (1 << 23); // arrow keys: numeric pad + function
     }
+    let chars = if k.shift && code == 48 { "\u{19}".into() } else { chars }; // Shift+Tab = back tab
     let chars = NSString::from_str(&if k.shift && chars.chars().count() == 1 { chars.to_uppercase() } else { chars });
     for t in [NSEventType::KeyDown, NSEventType::KeyUp] {
         // SAFETY: documented NSEvent factory; the event goes to the view's own handler.
@@ -360,5 +373,167 @@ fn key_code(key: &str) -> Option<(u16, String)> {
     let code = ROWS.iter().find(|(k, _)| *k == low).map(|(_, n)| *n)?;
     Some((code, c.to_string()))
 }
-#[allow(dead_code)]
-fn unused(_: RcBlock<dyn Fn()>, _: PathBuf, _: &NSURL) {}
+
+// ---------------------------------------------------------------- file dialogs
+
+/// The panel's answer: file URLs, or nil = cancelled.
+type PanelBlock = Block<dyn Fn(*const NSArray<NSURL>)>;
+type PanelFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject, *mut AnyObject, *mut PanelBlock);
+pub type Done = Box<dyn FnOnce(Result<(), String>)>;
+
+/// A file dialog the page asked for and the agent has not answered yet.
+struct Open {
+    handler: Option<RcBlock<dyn Fn(*const NSArray<NSURL>)>>,
+    multiple: bool,
+    since: Instant,
+}
+
+impl Open {
+    fn answer(mut self, paths: &[PathBuf]) {
+        if let Some(h) = self.handler.take() {
+            let urls: Vec<_> = paths.iter().map(|p| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()))).collect();
+            let a = NSArray::from_retained_slice(&urls);
+            h.call((if paths.is_empty() { std::ptr::null() } else { Retained::as_ptr(&a) },));
+        }
+    }
+}
+
+impl Drop for Open {
+    /// WebKit needs exactly one answer per dialog.
+    fn drop(&mut self) {
+        if let Some(h) = self.handler.take() {
+            h.call((std::ptr::null(),));
+        }
+    }
+}
+
+#[derive(Default)]
+struct Watch {
+    until: Option<Instant>,
+    /// Files for the dialog the agent itself is about to open.
+    armed: Option<(Vec<PathBuf>, Done)>,
+    open: Option<Open>,
+}
+
+thread_local! {
+    /// Per webview (address of the WKWebView).
+    static FILES: RefCell<HashMap<usize, Watch>> = RefCell::new(HashMap::new());
+    static PANEL: Cell<Option<Imp>> = const { Cell::new(None) };
+}
+
+fn id(v: &WebView) -> usize {
+    &*v.webview() as *const _ as *const u8 as usize
+}
+
+unsafe extern "C-unwind" fn run_panel(this: *mut AnyObject, cmd: Sel, wk: *mut AnyObject, params: *mut AnyObject, frame: *mut AnyObject, handler: *mut PanelBlock) {
+    // SAFETY: WebKit passes a live WKOpenPanelParameters.
+    let multiple: bool = unsafe { msg_send![&*params, allowsMultipleSelection] };
+    let automation = crate::agent::AUTOMATION.load(Ordering::Relaxed);
+    enum Do {
+        Owner,
+        Keep,
+        Answer(Vec<PathBuf>, Done),
+    }
+    let act = FILES.with(|f| {
+        let mut f = f.borrow_mut();
+        let w = f.entry(wk as usize).or_default();
+        match w.armed.take() {
+            Some((p, done)) => Do::Answer(p, done),
+            None if automation || w.until.is_some_and(|t| t > Instant::now()) => Do::Keep,
+            None => Do::Owner,
+        }
+    });
+    if let Do::Owner = act {
+        if let Some(i) = PANEL.get() {
+            // SAFETY: wry's own implementation, same arguments.
+            unsafe { std::mem::transmute::<Imp, PanelFn>(i)(this, cmd, wk, params, frame, handler) };
+        }
+        return;
+    }
+    // SAFETY: a live block from WebKit; `copy` keeps it until it was answered.
+    let open = Open { handler: unsafe { RcBlock::copy(handler) }, multiple, since: Instant::now() };
+    match act {
+        Do::Answer(p, done) if multiple || p.len() == 1 => {
+            open.answer(&p);
+            done(Ok(()));
+        }
+        Do::Answer(_, done) => done(Err("This file field takes one file only.".into())),
+        _ => {
+            let old = FILES.with(|f| f.borrow_mut().entry(wk as usize).or_default().open.replace(open));
+            drop(old);
+        }
+    }
+}
+
+/// wry shows a modal NSOpenPanel for every file field; dialogs an agent caused go to the agent.
+fn hook_panel(v: &WebView) {
+    if PANEL.get().is_some() {
+        return;
+    }
+    // SAFETY: replaces one method of wry's own UI delegate class with the same signature.
+    unsafe {
+        let d: *mut AnyObject = msg_send![&*v.webview(), UIDelegate];
+        let Some(d) = d.as_ref() else { return };
+        let m = class_getInstanceMethod(d.class(), sel!(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:));
+        if !m.is_null() {
+            PANEL.set(method_getImplementation(m));
+            method_setImplementation(m as *mut _, std::mem::transmute::<PanelFn, Imp>(run_panel));
+        }
+    }
+}
+
+/// The agent acts in the page now: a file dialog that opens in the next seconds is the agent's, no
+/// panel appears (`files_answer`).
+pub fn files_watch(v: &WebView) {
+    hook_panel(v);
+    FILES.with(|f| f.borrow_mut().entry(id(v)).or_default().until = Some(Instant::now() + Duration::from_secs(10)));
+}
+
+/// Puts files into the field the page script found (`__ferrowHook.inp`) through WebKit's own file
+/// dialog path, so the page gets real files of any size.
+pub fn files_put(v: &WebView, paths: Vec<PathBuf>, done: Done) {
+    hook_panel(v);
+    FILES.with(|f| f.borrow_mut().entry(id(v)).or_default().armed = Some((paths, done)));
+    let _ = v.evaluate_script("window.__ferrowHook.inp.click()");
+}
+
+/// Answers the open file dialog (no paths = cancel). `Ok(false)` = none is open.
+pub fn files_answer(v: &WebView, paths: &[PathBuf]) -> Result<bool, String> {
+    let open = FILES.with(|f| f.borrow_mut().get_mut(&id(v)).and_then(|w| w.open.take()));
+    let Some(open) = open else { return Ok(false) };
+    if paths.len() > 1 && !open.multiple {
+        FILES.with(|f| f.borrow_mut().entry(id(v)).or_default().open = Some(open));
+        return Err("This file dialog takes one file only.".into());
+    }
+    open.answer(paths);
+    Ok(true)
+}
+
+/// A file dialog waits for the agent; `Some(true)` = it takes several files.
+pub fn files_pending(v: &WebView) -> Option<bool> {
+    FILES.with(|f| f.borrow().get(&id(v)).and_then(|w| w.open.as_ref()).map(|o| o.multiple))
+}
+
+/// Every second: forgotten dialogs are cancelled, closed tabs dropped.
+pub fn files_tick<'a>(views: impl Iterator<Item = &'a WebView>) {
+    if FILES.with(|f| f.borrow().is_empty()) {
+        return;
+    }
+    let live: Vec<usize> = views.map(id).collect();
+    let old: Vec<Watch> = FILES.with(|f| {
+        let mut f = f.borrow_mut();
+        let gone: Vec<usize> = f
+            .iter()
+            .filter(|(k, w)| !live.contains(k) || w.open.as_ref().map_or(w.armed.is_none() && w.until.is_none_or(|t| t < Instant::now()), |o| o.since.elapsed() > Duration::from_secs(300)))
+            .map(|(k, _)| *k)
+            .collect();
+        gone.iter().filter_map(|k| f.remove(k)).collect()
+    });
+    drop(old); // outside of the borrow: answering may run page code
+}
+
+/// The armed files were not asked for in time.
+pub fn files_disarm(v: &WebView) {
+    let old = FILES.with(|f| f.borrow_mut().get_mut(&id(v)).and_then(|w| w.armed.take()));
+    drop(old);
+}
