@@ -39,7 +39,8 @@ object Stats {
         }
     }
 
-    fun today(): Int {
+    /** Number of the day (days since 1970), not a count. */
+    private fun today(): Int {
         val c = Calendar.getInstance()
         return ((c.timeInMillis + c.get(Calendar.ZONE_OFFSET) + c.get(Calendar.DST_OFFSET)) / 86_400_000L).toInt()
     }

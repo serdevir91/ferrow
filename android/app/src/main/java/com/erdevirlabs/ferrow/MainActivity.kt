@@ -996,7 +996,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             !adblock -> "Ad blocker is off"
             web && off -> "Ad blocker off on this site"
             web -> "${Sheet.fmt(tab.blocked.get().toLong())} ads and trackers blocked on this page"
-            else -> "${Sheet.fmt(Stats.today().toLong())} ads and trackers blocked today"
+            else -> "${Sheet.fmt(Stats.snapshot().today)} ads and trackers blocked today"
         }
         sh.body.addView(ui.row(
             ImageView(this).apply { setImageResource(R.drawable.ic_shield); imageTintList = ColorStateList.valueOf(if (off) pal.dim else pal.onAccent)
