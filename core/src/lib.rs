@@ -8,3 +8,9 @@ pub mod lists;
 /// WebKit content-blocker rules (Ferrow for Mac).
 #[cfg(feature = "content-blocking")]
 pub mod webkit;
+/// Cross-device sync: snapshot format and merge.
+#[cfg(feature = "sync")]
+pub mod sync;
+/// Google OAuth + Drive v3 client for sync (desktop).
+#[cfg(feature = "sync-drive")]
+pub mod drive;

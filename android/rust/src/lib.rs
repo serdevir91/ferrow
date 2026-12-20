@@ -4,8 +4,9 @@ use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use ferrow_core::blocker::{guess_type, Blocker};
-use jni::objects::{JClass, JObjectArray, JString};
-use jni::sys::{jboolean, jint, jstring, JNI_TRUE};
+use ferrow_core::sync;
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring, JNI_TRUE};
 use jni::JNIEnv;
 
 static BLOCKER: RwLock<Option<Arc<Blocker>>> = RwLock::new(None);
@@ -133,4 +134,78 @@ pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_pageScript(
     let url = jstr(&mut env, &url);
     let js = current().map(|b| b.page_script(&url)).unwrap_or_default();
     out(&mut env, &js)
+}
+
+/// Nullable/empty passphrase = none.
+fn passphrase(env: &mut JNIEnv, p: &JString) -> Option<String> {
+    Some(jstr(env, p)).filter(|s| !s.is_empty())
+}
+
+fn bytes(env: &JNIEnv, a: &JByteArray) -> Option<Vec<u8>> {
+    if a.is_null() {
+        return None;
+    }
+    env.convert_byte_array(a).ok()
+}
+
+/// Sync merge (`ferrow_core::sync::merge_json`): `local` = JSON record array, `remotes` = raw sync
+/// files of the other devices. Returns `{"apply_local","upload","devices","errors"}` or `{"error"}`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_syncMerge(
+    mut env: JNIEnv,
+    _: JClass,
+    local: JString,
+    remotes: JObjectArray,
+    me: JString,
+    now: jlong,
+    pass: JString,
+) -> jstring {
+    let local = jstr(&mut env, &local);
+    let me = jstr(&mut env, &me);
+    let pass = passphrase(&mut env, &pass);
+    let n = if remotes.is_null() { 0 } else { env.get_array_length(&remotes).unwrap_or(0) };
+    let mut files = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        if let Ok(obj) = env.get_object_array_element(&remotes, i) {
+            let a = JByteArray::from(obj);
+            // A null entry still takes its index, so error indexes match the Kotlin array.
+            files.push(bytes(&env, &a).unwrap_or_default());
+            let _ = env.delete_local_ref(a);
+        }
+    }
+    let r = sync::merge_json(&local, &files, &me, now, pass.as_deref());
+    out(&mut env, &r)
+}
+
+/// Sync file bytes for this device's snapshot JSON (`{"device","name","platform","written","records"}`).
+/// Passwords are encrypted with the passphrase, or left out without one. null on bad input.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_syncEncode(
+    mut env: JNIEnv,
+    _: JClass,
+    snapshot: JString,
+    pass: JString,
+) -> jbyteArray {
+    let snapshot = jstr(&mut env, &snapshot);
+    let pass = passphrase(&mut env, &pass);
+    match sync::encode_json(&snapshot, pass.as_deref()) {
+        Ok(b) => env.byte_array_from_slice(&b).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut()),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// One sync file to snapshot JSON (passwords decrypted with the passphrase), or `{"error"}`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_syncDecode(
+    mut env: JNIEnv,
+    _: JClass,
+    file: JByteArray,
+    pass: JString,
+) -> jstring {
+    let pass = passphrase(&mut env, &pass);
+    let r = match bytes(&env, &file) {
+        Some(b) => sync::decode_json(&b, pass.as_deref()),
+        None => r#"{"error":"corrupt","message":"no data"}"#.to_owned(),
+    };
+    out(&mut env, &r)
 }

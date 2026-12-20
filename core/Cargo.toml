@@ -14,12 +14,21 @@ miniz_oxide = "0.8"
 sha2 = "0.10"
 # Desktop download engine (download.rs). Off for the Android library, which has its own engine.
 ureq = { version = "3", optional = true }
+# Sync engine (sync.rs): gzip snapshots, AES-256-GCM password records with a PBKDF2 passphrase key.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"], optional = true }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"], optional = true }
+getrandom = { version = "0.2", optional = true }
 
 [features]
 default = ["download"]
 download = ["dep:ureq"]
 # WebKit content-blocker conversion (macOS desktop only).
 content-blocking = ["adblock/content-blocking"]
+# Cross-device sync engine: snapshot format + merge (pure Rust, Android-safe).
+sync = ["dep:flate2", "dep:aes-gcm", "dep:pbkdf2", "dep:getrandom"]
+# Google OAuth (PKCE + loopback) and Drive v3 client for sync (desktop only).
+sync-drive = ["sync", "dep:ureq"]
 
 [[bin]]
 # Command-line downloader used by the resume tests (tests/download_it.rs).

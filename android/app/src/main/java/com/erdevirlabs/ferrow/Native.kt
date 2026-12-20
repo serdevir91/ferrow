@@ -26,4 +26,22 @@ object Native {
 
     /** JavaScript applying cosmetic (element hiding) rules for a page; empty when none apply. */
     external fun pageScript(url: String): String
+
+    /**
+     * Sync merge. [localJson] = JSON array of records (kind, id, updated ms, deleted, data) of this device,
+     * [remotes] = the other devices' sync files as downloaded, [me] = this device id, [now] = ms,
+     * [passphrase] = sync passphrase (null or "" = none). Returns JSON
+     * {"apply_local":[records],"upload":[records],"devices":[...],"errors":[{index,error,message}]}
+     * or {"error","message"} for bad input. See docs/ARCHITECTURE.md "Sync engine".
+     */
+    external fun syncMerge(localJson: String, remotes: Array<ByteArray>, me: String, now: Long, passphrase: String?): String
+
+    /**
+     * Sync file bytes for this device's snapshot JSON {"device","name","platform","written","records"}.
+     * Password records are encrypted with [passphrase], or left out when it is null or "". null on bad input.
+     */
+    external fun syncEncode(snapshotJson: String, passphrase: String?): ByteArray?
+
+    /** One sync file to snapshot JSON (passwords decrypted with [passphrase]), or {"error","message"}. */
+    external fun syncDecode(file: ByteArray, passphrase: String?): String
 }
