@@ -285,6 +285,35 @@ pub fn reply(rid: u64, res: Result<Value, String>) {
 // ---------------------------------------------------------------- setup
 
 pub fn init(proxy: EventLoopProxy<Ev>, host: Window, popup: Window, options: Window) {
+    // A mouse click in any other window, of Ferrow or another app, closes the popup (Chrome
+    // behaviour). Not focus loss: closing the toolbar menu gives the key window back to the
+    // browser window right after the popup opened, and a click in the browser window does not
+    // always take key status from the popup.
+    {
+        use objc2_app_kit::{NSEvent, NSEventMask, NSWindow};
+        use tao::platform::macos::WindowExtMacOS;
+        let num = unsafe { &*(popup.ns_window() as *const NSWindow) }.windowNumber();
+        let p = proxy.clone();
+        let block = RcBlock::new(move |e: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+            if unsafe { e.as_ref() }.windowNumber() != num && POPUP_OPEN.with(|o| o.get()) {
+                let _ = p.send_event(Ev::Ext(ExtEv::ClosePopup));
+            }
+            e.as_ptr()
+        });
+        let mask = NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown;
+        if let Some(m) = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) } {
+            std::mem::forget(m);
+        }
+        let p = proxy.clone();
+        let outside = RcBlock::new(move |_e: std::ptr::NonNull<NSEvent>| {
+            if POPUP_OPEN.with(|o| o.get()) {
+                let _ = p.send_event(Ev::Ext(ExtEv::ClosePopup));
+            }
+        });
+        if let Some(m) = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &outside) {
+            std::mem::forget(m);
+        }
+    }
     RT.with(|r| {
         let mut r = r.borrow_mut();
         r.proxy = Some(proxy);
@@ -726,8 +755,12 @@ pub fn open_page(id: &str, kind: PageKind, path: &str, anchor: Option<(i32, i32)
         let win = if kind == PageKind::Popup { r.popup_win.as_ref() } else { r.options_win.as_ref() }.ok_or("no window")?;
         if kind == PageKind::Popup {
             win.set_inner_size(tao::dpi::LogicalSize::new(360.0, 240.0));
+            POPUP_OPEN.with(|o| o.set(true));
             if let Some((x, y)) = anchor {
                 win.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
+                POPUP_AT.with(|p| p.set(Some((x + (360.0 * win.scale_factor()).round() as i32, y))));
+            } else {
+                POPUP_AT.with(|p| p.set(None));
             }
         } else {
             win.set_title(&format!("{} - Options", l.name()));
@@ -743,17 +776,29 @@ pub fn open_page(id: &str, kind: PageKind, path: &str, anchor: Option<(i32, i32)
     Ok(())
 }
 
+thread_local! {
+    /// Popup anchor: right edge and top (physical px) under the toolbar button.
+    static POPUP_AT: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+    static POPUP_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Popup content size (CSS px) from the page: Chrome's 25x25 .. 800x600.
 pub fn popup_size(w: f64, h: f64) {
     RT.with(|r| {
         if let Some(win) = r.borrow().popup_win.as_ref() {
-            win.set_inner_size(tao::dpi::LogicalSize::new(w.clamp(25.0, 800.0), h.clamp(25.0, 600.0)));
+            // The right edge stays under the toolbar button (the popup grows to the left).
+            let (w, h) = (w.clamp(25.0, 800.0), h.clamp(25.0, 600.0));
+            if let Some((right, y)) = POPUP_AT.with(|p| p.get()) {
+                win.set_outer_position(tao::dpi::PhysicalPosition::new(right - (w * win.scale_factor()).round() as i32, y));
+            }
+            win.set_inner_size(tao::dpi::LogicalSize::new(w, h));
         }
     });
 }
 
 /// Closes the popup; returns the extension whose popup it was.
 pub fn close_popup() -> Option<String> {
+    POPUP_OPEN.with(|o| o.set(false));
     let id = RT.with(|r| r.borrow().pages.keys().find(|(_, k)| *k == PageKind::Popup).map(|(e, _)| e.clone()));
     if let Some(id) = &id {
         stop_page(id, PageKind::Popup);

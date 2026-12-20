@@ -35,6 +35,6 @@ ferrow-core = { path = "../core", features = ["content-blocking"] }
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSError", "NSArray", "NSData", "NSDictionary", "NSProcessInfo", "NSFileManager", "NSObject", "NSURLRequest"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSButton", "NSControl", "NSView"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSButton", "NSControl", "NSView", "NSEvent", "block2"] }
 objc2-web-kit = { version = "0.3", features = ["block2", "objc2-app-kit", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebView", "WKSnapshotConfiguration", "WKContentWorld", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandlerWithReply", "WKSecurityOrigin", "WKUserScript"] }
 muda = { version = "0.22", default-features = false }

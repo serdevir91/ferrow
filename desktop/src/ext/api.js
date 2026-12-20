@@ -458,7 +458,12 @@
       const report = () => {
         const d = document.documentElement, b = document.body;
         if (!d) return;
-        const w = Math.max(d.scrollWidth, b ? b.scrollWidth : 0), h = Math.max(d.scrollHeight, b ? b.scrollHeight : 0);
+        // Preferred width like Chrome (shrink to fit), not the window's current width.
+        const old = d.style.width;
+        d.style.width = 'max-content';
+        const w = Math.ceil(d.getBoundingClientRect().width);
+        d.style.width = old;
+        const h = Math.max(d.scrollHeight, b ? b.scrollHeight : 0);
         post({ t: 'size', w, h }).catch(() => {});
       };
       G.addEventListener('load', () => { report(); setTimeout(report, 150); setTimeout(report, 600); });

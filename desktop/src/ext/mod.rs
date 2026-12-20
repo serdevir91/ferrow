@@ -45,6 +45,9 @@ pub enum ExtEv {
     /// declarativeNetRequest rules converted off the main thread: (id, hash, chunks, skipped).
     #[cfg(target_os = "macos")]
     Rules(String, String, Vec<String>, usize),
+    /// A click outside the popup window (macOS): close the popup, like Chrome.
+    #[cfg(target_os = "macos")]
+    ClosePopup,
     /// Windows: turn an extension back on after an update (reloads its folder).
     #[cfg(windows)]
     Reenable(String),
@@ -336,6 +339,10 @@ impl App {
             ExtEv::Fetch(rid, res) => rt_mac::reply(rid, res),
             #[cfg(target_os = "macos")]
             ExtEv::Rules(id, hash, chunks, skipped) => self.ext_rules_ready(id, hash, chunks, skipped),
+            #[cfg(target_os = "macos")]
+            ExtEv::ClosePopup => {
+                rt_mac::close_popup();
+            }
             #[cfg(windows)]
             ExtEv::Reenable(wid) => {
                 let p = self.proxy.clone();
@@ -749,7 +756,7 @@ pub fn window_event(id: tao::window::WindowId, event: &tao::event::WindowEvent) 
     {
         let Some(kind) = rt_mac::window_kind(id) else { return false };
         match (kind, event) {
-            (rt_mac::PageKind::Popup, WindowEvent::Focused(false) | WindowEvent::CloseRequested) => {
+            (rt_mac::PageKind::Popup, WindowEvent::CloseRequested) => {
                 rt_mac::close_popup();
             }
             (rt_mac::PageKind::Options, WindowEvent::CloseRequested) => {
