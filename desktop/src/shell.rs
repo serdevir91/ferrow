@@ -551,6 +551,12 @@ impl App {
                 let _ = v.set_visible(false);
             }
         }
+        for i in 0..self.tabs.len() {
+            let t = &self.tabs[i];
+            if t.id != id && !t.locked && !t.private && !self.sync_private_tab(t.id) {
+                self.home.remember_closed(&t.url, &t.title);
+            }
+        }
         self.tabs.retain(|t| t.id == id || t.locked);
         self.active = usize::MAX;
         let i = self.index_of(id).unwrap_or(0);
