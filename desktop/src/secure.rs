@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
 
-use crate::vault::{Key, KeyError, KeyStore, Secret};
+use crate::vault::{Key, KeyError, KeyStore};
 
 /// A test run with its own data folder.
 pub fn testing() -> bool {
@@ -122,7 +122,7 @@ pub fn clear_clipboard(window: &tao::window::Window, mark: i64) {
 /// The password a Chromium browser keeps in the Keychain ("Chrome Safe Storage"). macOS shows its
 /// own dialog, so this is called only after the user pressed Import. Blocks until it is answered.
 #[cfg(all(target_os = "macos", not(feature = "mas")))]
-pub fn safe_storage(service: &str, account: &str) -> Result<Secret, KeyError> {
+pub fn safe_storage(service: &str, account: &str) -> Result<crate::vault::Secret, KeyError> {
     mac::find_password(service, account, &[]).and_then(|b| String::from_utf8(b.to_vec()).map(Zeroizing::new).map_err(|_| KeyError::Other("unexpected key format".into())))
 }
 
