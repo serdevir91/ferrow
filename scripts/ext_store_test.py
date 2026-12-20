@@ -101,7 +101,19 @@ def run(f, port: int, shot) -> int:
         shot("store-no-button")
         return 11
     shot("store")
-    f.click(text="Add to Ferrow")
+    # The store re-renders its header while it loads (React), which can drop Ferrow's button for
+    # up to 250 ms until store.js puts it back: retry the click for a while.
+    t = time.time()
+    while True:
+        try:
+            f.click(text="Add to Ferrow")
+            break
+        except FerrowError as e:
+            if time.time() - t > 20:
+                print("Add to Ferrow button not clickable:", e)
+                shot("store-no-click")
+                return 11
+            time.sleep(0.5)
     t = time.time()
     while time.time() - t < 120 and not manifest.exists():
         time.sleep(1)
