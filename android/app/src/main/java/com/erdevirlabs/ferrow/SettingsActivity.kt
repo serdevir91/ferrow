@@ -76,11 +76,13 @@ open class SettingsActivity : Activity() {
         action("Address bar buttons", p.rowButtons.joinToString(" · ") { it.label } + if (p.bottomBar) "\nButtons also in the bottom toolbar are hidden here" else "") { editButtons(true) }
         action("Bottom toolbar buttons", p.barButtons.joinToString(" · ") { it.label }) { editButtons(false) }
         toggle("Ad blocker count in the address bar", "The menu always shows it", { p.shieldInAddress }) { p.shieldInAddress = it }
-        toggle("Ferrow video player", "Full-screen videos open in Ferrow's player, with quality and subtitle choices when the video has them", { p.videoPlayer }) { p.videoPlayer = it }
         toggle("Open PDFs in Ferrow", "PDF links open in Ferrow's viewer (zoom, search, download). Off: they download", { p.pdfViewer }) { p.pdfViewer = it }
         toggle("Block tap-to-ad pop-ups", "Pop-ups and redirects to ad sites from a tap anywhere on the page", { p.blockTapAds }) { p.blockTapAds = it }
         toggle("Edge swipes: left back, right forward", "Gesture navigation on Android 14 or newer. Off: both edges go back", { p.edgeForward }) { p.edgeForward = it }
         toggle("Swipe toolbar to switch tabs", "Swipe left or right on the toolbar; swipe toward the page opens the tab manager", { p.swipeTabs }) { p.swipeTabs = it }
+
+        section("Video")
+        toggle("Use Ferrow video player", "Full-screen videos open in Ferrow's player (gestures, speed, quality and subtitles). Off: videos stay in the site's own full screen", { p.videoPlayer }) { p.videoPlayer = it }
 
         section("Tabs")
         toggle("Open new tabs next to the current tab", null, { p.newTabNext }) { p.newTabNext = it }
