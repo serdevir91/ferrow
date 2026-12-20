@@ -120,7 +120,7 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
             orientation = LinearLayout.VERTICAL
             setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0)
             addView(input, LinearLayout.LayoutParams(-1, -2))
-            addView(ui.text("Colour", 13f, pal.dim).apply { setPadding(0, ui.dp(14), 0, ui.dp(8)) })
+            addView(ui.text("Color", 13f, pal.dim).apply { setPadding(0, ui.dp(14), 0, ui.dp(8)) })
             addView(colors, LinearLayout.LayoutParams(-1, -2))
         }
         ui.dialog().setTitle(if (info == null) "New profile" else "Rename profile").setView(box)
@@ -128,6 +128,12 @@ class ProfilesUi(private val act: Activity, private val ui: Ui, private val onCo
                 val name = input.text.toString().trim().take(30).ifEmpty { if (info == null) "Profile" else info.name }
                 if (info != null) {
                     Profiles.rename(act, info.slot, name, chosen)
+                    if (chosen != info.color) {
+                        // The window colour follows the profile colour (another running profile keeps its own until it is reopened).
+                        if (info.slot == Profile.slot) { Prefs(act).accent = chosen; onCopied() }
+                        else if (!Profile.running(act, info.slot)) act.getSharedPreferences(Profile.name("ferrow", info.slot), android.content.Context.MODE_PRIVATE)
+                            .edit().putString("accent", chosen).commit()
+                    }
                     Profile.label(act)
                     notice("Profile renamed")
                     return@setPositiveButton

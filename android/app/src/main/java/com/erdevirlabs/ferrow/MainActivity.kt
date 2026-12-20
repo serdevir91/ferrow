@@ -2250,7 +2250,10 @@ open class MainActivity : Activity(), TabHost, PanelHost {
     private fun switchProfile() {
         switcher.hide()
         val other = if (incognito) MainActivity::class.java else IncognitoActivity::class.java
-        startActivity(Intent(this, other).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        val i = Intent(this, other).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        // From another profile: incognito lives in the default profile's task (see openIncognito).
+        if (!Profile.isDefault) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(i)
     }
 
     /** Closes every incognito tab; [IncognitoActivity] then deletes its cookies and data and ends its process. */
