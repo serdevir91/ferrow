@@ -550,6 +550,7 @@ pub fn build_menu() {
             &sep(),
             &item("adblock", "Turn Ad Blocking On/Off", None),
             &item("stats", "Blocking Statistics", Some("Cmd+Shift+B")),
+            &item("downloads", "Downloads", Some("Cmd+J")),
             &sep(),
             &PredefinedMenuItem::fullscreen(None),
         ],
@@ -690,6 +691,7 @@ impl App {
             }
             "adblock" => self.toggle_adblock(),
             "stats" => self.open_page(STATS),
+            "downloads" => self.toggle_downloads(),
             "next_tab" | "next_tab2" => self.key("tab"),
             "prev_tab" | "prev_tab2" => self.key("stab"),
             "help" => self.new_tab("https://github.com/serdevir91/ferrow"),

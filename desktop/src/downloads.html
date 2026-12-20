@@ -2,204 +2,446 @@
 <html lang="en"><head><meta charset="utf-8"><title>Downloads</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--soft:#38bdf822;--line:#e3ded6;--track:#ece7df;--bad:#d9534f;--ok:#2e9d62}
+:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--on-accent:#0b1220;--soft:#38bdf822;--line:#e3ded6;--track:#ece7df;--bad:#cf4a46;--ok:#2e9d62;--e:var(--ease,cubic-bezier(.22,1,.36,1))}
 @media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34;--track:#262a30;--bad:#f07a76;--ok:#4caf7a}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px "Segoe UI",system-ui,sans-serif;padding:40px 16px}
-main{max-width:760px;margin:0 auto}
-header{display:flex;align-items:center;gap:14px;margin-bottom:18px}
-header .ic{width:48px;height:48px;border-radius:12px;background:linear-gradient(135deg,#38bdf8,#3b82f6);display:grid;place-items:center;flex:none}
-header h1{font-size:26px;margin:0}
-header p{margin:2px 0 0;color:var(--muted);font-size:14px}
-header .grow{flex:1}
-button{font:inherit;border:0;border-radius:10px;padding:7px 14px;background:var(--accent);color:var(--on-accent,#111);font-weight:600;cursor:pointer}
-button.ghost{background:transparent;border:1px solid var(--line);color:var(--fg);font-weight:500}
-button.ghost:hover{background:var(--soft)}
-button.danger{color:var(--bad)}
-section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin-bottom:14px}
-.empty{color:var(--muted);text-align:center;padding:36px 0}
-.item{display:flex;gap:14px;padding:14px 0;border-top:1px solid var(--line)}
-.item:first-child{border-top:0;padding-top:4px}
-.item:last-child{padding-bottom:4px}
-.file{width:40px;height:40px;border-radius:10px;background:var(--soft);color:var(--accent);display:grid;place-items:center;font-size:11px;font-weight:700;flex:none;text-transform:uppercase;overflow:hidden}
-.body{flex:1;min-width:0}
-.name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.name.gone{text-decoration:line-through;color:var(--muted)}
-.meta{color:var(--muted);font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.meta .err{color:var(--bad)}
-.meta .okc{color:var(--ok)}
-.bar{height:6px;border-radius:3px;background:var(--track);margin:8px 0 2px;overflow:hidden}
-.bar i{display:block;height:100%;border-radius:3px;background:var(--accent);transition:width .4s}
-.bar.paused i{background:var(--muted)}
-.bar.unknown i{width:30%!important;animation:slide 1.2s linear infinite}
-@keyframes slide{from{margin-left:-30%}to{margin-left:100%}}
-.acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.acts button{padding:5px 11px;font-size:13px}
-.details{margin-top:10px;font-size:13px;color:var(--muted);display:grid;grid-template-columns:auto 1fr;gap:3px 12px}
-.details b{font-weight:500;color:var(--fg);word-break:break-all;user-select:text}
-.tag{display:inline-block;font-size:11px;padding:1px 6px;border-radius:6px;background:#a78bfa33;color:#8b6fe0;margin-left:6px;vertical-align:1px}
-h2{font-size:15px;margin:0 0 12px}
-.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
-.row label{min-width:190px}
-.row:last-child{margin-bottom:0}
-select,input[type=text]{font:inherit;border:1px solid var(--line);border-radius:10px;padding:7px 10px;background:var(--bg);color:var(--fg)}
-input[type=text]{flex:1;min-width:200px}
-#note{color:var(--muted);font-size:14px;min-height:1.2em;margin-top:8px}
+html,body{margin:0}
+body{background:var(--bg);color:var(--fg);font:13px "Segoe UI",-apple-system,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+svg{flex:none}
+.hide{display:none!important}
+
+/* Header (both modes). */
+.top{display:flex;align-items:center;gap:4px}
+.top .ttl{flex:1;min-width:0}
+.top h1{margin:0;font-weight:600}
+.top small{display:block;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .3s}
+.top small.live{color:var(--accent)}
+.ib{width:28px;height:28px;border:0;border-radius:7px;background:transparent;color:var(--muted);display:grid;place-items:center;padding:0;flex:none;transition:background-color .18s,color .18s,transform .18s,opacity .2s}
+.ib:hover{background:var(--soft);color:var(--fg)}
+.ib:active{transform:scale(.92)}
+.ib:disabled{opacity:.35;pointer-events:none}
+.search{position:relative}
+.search svg{position:absolute;left:9px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+.search input{width:100%;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px 7px 30px;outline:none;transition:border-color .2s,box-shadow .2s}
+.search input:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+
+/* Rows. */
+#list{position:relative}
+.row{position:relative;display:flex;align-items:center;gap:10px;padding:8px;border-radius:8px;overflow:hidden;animation:rowIn .38s var(--e) both;transition:background-color .2s,height .28s var(--e),opacity .22s,transform .28s var(--e),padding .28s var(--e)}
+.row:hover,.row:focus-within{background:var(--soft)}
+.row.out{opacity:0;transform:translateX(14px);padding-top:0;padding-bottom:0}
+@keyframes rowIn{from{opacity:0;transform:translateY(-6px)}}
+.fi{position:relative;width:32px;height:32px;border-radius:8px;display:grid;place-items:center;flex:none;color:var(--h,var(--accent));background:color-mix(in srgb,var(--h,var(--accent)) 15%,transparent);transition:color .3s,background-color .3s}
+.fi .ok{position:absolute;right:-3px;bottom:-3px;width:14px;height:14px;border-radius:50%;background:var(--ok);color:#fff;display:grid;place-items:center;box-shadow:0 0 0 2px var(--card);transform:scale(0);transition:transform .35s cubic-bezier(.34,1.45,.64,1)}
+.row.done .fi .ok{transform:scale(1)}
+.row.gone .fi,.row.cancelled .fi,.row.failed .fi{filter:grayscale(1);opacity:.7}
+.bd{flex:1;min-width:0}
+.nm{display:flex;align-items:center;gap:6px;min-width:0}
+.nm span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.row.gone .nm span,.row.cancelled .nm span{color:var(--muted)}
+.row.gone .nm span{text-decoration:line-through}
+.tag{flex:none;font-size:10px;font-weight:600;padding:1px 5px;border-radius:5px;background:#a78bfa33;color:#8b6fe0}
+.mt{color:var(--muted);font-size:11.5px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.mt b{font-weight:600;color:var(--fg)}
+.mt .err{color:var(--bad);font-weight:500}
+.mt .live{color:var(--accent);font-weight:500}
+.bar{height:4px;border-radius:2px;background:var(--track);overflow:hidden;margin-top:5px;max-height:4px;transition:max-height .3s var(--e),margin .3s var(--e),opacity .3s}
+.bar i{display:block;height:100%;width:0;border-radius:2px;background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 65%,transparent),var(--accent));transition:width .55s var(--e),background .3s}
+.bar.paused i{background:color-mix(in srgb,var(--muted) 70%,transparent)}
+.bar.unknown i{width:32%!important;animation:slide 1.3s ease-in-out infinite}
+.bar.off{max-height:0;margin-top:0;opacity:0}
+@keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(320%)}}
+
+/* Row actions: over the right end of the row (panel), always shown (full view). */
+.acts{display:flex;gap:2px;flex:none}
+body.panel .acts{position:absolute;right:6px;top:50%;transform:translate(6px,-50%);opacity:0;pointer-events:none;padding-left:18px;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--accent) 14%,var(--card)) 18px);transition:opacity .18s,transform .22s var(--e)}
+body.panel .row:hover .acts,body.panel .row:focus-within .acts{opacity:1;transform:translate(0,-50%);pointer-events:auto}
+.acts .ib{width:26px;height:26px;background:var(--card);box-shadow:0 0 0 1px var(--line)}
+.acts .ib:hover{color:var(--accent)}
+.acts .ib.x:hover{color:var(--bad)}
+.acts .ib.on{color:var(--ok)}
+body.full .acts .ib{background:transparent;box-shadow:none;color:var(--muted)}
+body.full .row:hover .acts .ib{box-shadow:0 0 0 1px var(--line);background:var(--card)}
+.empty{color:var(--muted);text-align:center;padding:40px 18px;line-height:1.5}
+.empty svg{display:block;margin:0 auto 10px;color:color-mix(in srgb,var(--muted) 60%,transparent)}
+#note{color:var(--muted);font-size:12px;display:flex;gap:6px;align-items:center}
+#note:empty{display:none}
+#toast{position:fixed;left:50%;bottom:14px;transform:translate(-50%,8px);background:var(--fg);color:var(--card);padding:6px 12px;border-radius:8px;font-size:12px;opacity:0;pointer-events:none;transition:opacity .2s,transform .25s var(--e);z-index:5}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+
+/* Side panel mode. */
+body.panel{background:var(--card);height:100vh;display:flex;flex-direction:column;overflow:hidden}
+body.panel .top{padding:10px 8px 6px 12px;flex:none}
+body.panel .top h1{font-size:15px}
+body.panel .search{margin:2px 10px 6px;flex:none}
+body.panel #note{margin:0 12px 6px}
+body.panel main{flex:1;min-height:0;display:flex;flex-direction:column}
+body.panel .list-wrap{flex:1;min-height:0;overflow-y:auto;padding:0 6px 10px;scrollbar-width:thin}
+body.panel .full-only{display:none!important}
+
+/* Full view. */
+body.full{padding:40px 16px;min-height:100vh;font-size:14px}
+body.full main{max-width:760px;margin:0 auto}
+body.full .panel-only{display:none!important}
+body.full .top{gap:6px;margin-bottom:16px}
+body.full .top .ic{width:48px;height:48px;border-radius:10px;background:linear-gradient(135deg,#38bdf8,#3b82f6);color:#fff;display:grid;place-items:center;flex:none;margin-right:8px}
+body.full .top h1{font-size:26px}
+body.full .top small{font-size:14px;margin-top:2px}
+body.full .ib{width:34px;height:34px}
+body.full .search{margin-bottom:12px}
+body.full .search input{padding:9px 12px 9px 32px;background:var(--card)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;margin-bottom:14px}
+body.full .row{padding:10px;gap:12px}
+body.full .fi{width:40px;height:40px;border-radius:10px}
+body.full .mt{font-size:12.5px}
+body.full .bar{height:6px;max-height:6px;border-radius:3px}
+.det{grid-column:1/-1;font-size:12.5px;color:var(--muted);display:grid;grid-template-columns:auto 1fr;gap:3px 12px;padding:4px 10px 12px 62px;animation:rowIn .3s var(--e) both}
+.det b{font-weight:500;color:var(--fg);word-break:break-all;user-select:text}
+.det button{font-size:12px;border:1px solid var(--line);background:transparent;border-radius:7px;padding:3px 9px}
+.det button.danger{color:var(--bad)}
+.det button:hover{background:var(--soft)}
+.ib.chev svg{transition:transform .25s var(--e)}
+.ib.chev.open svg{transform:rotate(180deg)}
+h2{font-size:15px;margin:6px 8px 12px}
+.set{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 8px 10px}
+.set label{min-width:190px}
+select,.set input{font:inherit;border:1px solid var(--line);border-radius:8px;padding:7px 10px;background:var(--bg);color:var(--fg)}
+.set input{flex:1;min-width:200px}
+.btn{font:inherit;border:0;border-radius:8px;padding:7px 14px;background:var(--accent);color:var(--on-accent);font-weight:600}
+.btn.ghost{background:transparent;border:1px solid var(--line);color:var(--fg);font-weight:500}
+.btn.ghost:hover{background:var(--soft)}
+body.full #note{margin:0 8px 6px}
+@media (prefers-reduced-motion:reduce){*{animation-duration:1ms!important;transition-duration:1ms!important}}
 </style></head>
-<body><main>
-<header>
-  <div class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="#fff"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg></div>
-  <div class="grow"><h1>Downloads</h1><p id="summary">No downloads yet</p></div>
-  <button class="ghost" id="clear">Clear finished</button>
+<body>
+<main>
+<header class="top">
+  <div class="ic full-only"><svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg></div>
+  <div class="ttl"><h1>Downloads</h1><small id="summary">&nbsp;</small></div>
+  <button class="ib" id="openDir" title="Open downloads folder"></button>
+  <button class="ib" id="clear" title="Clear finished"></button>
+  <button class="ib panel-only" id="full" title="Open full view"></button>
+  <button class="ib panel-only" id="close" title="Close panel (Ctrl+J)"></button>
 </header>
-<section id="list"><div class="empty">Files you download appear here. Unfinished downloads continue after a restart.</div></section>
-<section>
+<div class="search"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg><input id="q" placeholder="Search downloads" spellcheck="false"></div>
+<div id="note"></div>
+<div class="list-wrap"><div id="list"></div><div class="empty hide" id="empty"></div></div>
+<section class="card full-only" id="settings">
   <h2>Settings</h2>
-  <div class="row">
-    <label for="conn">Connections per download</label>
-    <select id="conn"><option>1</option><option>2</option><option>4</option><option>8</option></select>
-  </div>
-  <div class="row">
-    <label for="dir">Download folder</label>
-    <input type="text" id="dir" spellcheck="false">
-  </div>
-  <div class="row">
-    <label></label>
-    <button id="saveDir">Save folder</button>
-    <button class="ghost" id="defDir">Use system Downloads</button>
-    <button class="ghost" id="openDir">Open folder</button>
-  </div>
-  <div id="note"></div>
+  <div class="set"><label for="conn">Connections per download</label>
+    <select id="conn"><option>1</option><option>2</option><option>4</option><option>8</option></select></div>
+  <div class="set"><label for="dir">Download folder</label><input type="text" id="dir" spellcheck="false"></div>
+  <div class="set"><label></label>
+    <button class="btn" id="saveDir">Save folder</button>
+    <button class="btn ghost" id="defDir">Use system Downloads</button></div>
 </section>
 </main>
+<div id="toast"></div>
 <script>
+const PANEL = /[?&]panel/.test(location.search);
+document.body.className = PANEL ? 'panel' : 'full';
+if (!PANEL) { // full view: the list sits in a card
+  const w = document.querySelector('.list-wrap'); w.classList.add('card');
+}
 const $ = id => document.getElementById(id);
 const send = (k, data) => window.ipc.postMessage(JSON.stringify({t: 'dl', k, data: String(data ?? '')}));
-const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const open = new Set();
-let sure = ''; // id whose "Delete file" was clicked once
-let last = null;
-
-function size(b) {
-  if (b < 0) return '?';
-  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let i = 0;
-  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
-  return (i ? b.toFixed(b < 10 ? 1 : 0) : b) + ' ' + u[i];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const svg = (d, s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor"><path d="${d}"/></svg>`;
+const I = {
+  pause: 'M6 19h4V5H6v14zm8-14v14h4V5h-4z',
+  resume: 'M8 5v14l11-7z',
+  x: 'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
+  retry: 'M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z',
+  open: 'M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z',
+  folder: 'M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z',
+  link: 'M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z',
+  sweep: 'M15 16h4v2h-4zm0-8h7v2h-7zm0 4h6v2h-6zM3 18c0 1.1.9 2 2 2h6c1.1 0 2-.9 2-2V8H3v10zM14 5h-3l-1-1H6L5 5H2v2h12z',
+  expand: 'M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z',
+  check: 'M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z',
+  chev: 'M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z',
+  dl: 'M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z',
+};
+// File type icons: [extensions, hue, icon].
+const TYPES = [
+  [/^(zip|rar|7z|tar|gz|tgz|bz2|xz|zst|cab|iso)$/, '#f59e0b', 'M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 6h-2v2h2v2h-2v2h-2v-2h2v-2h-2v-2h2v-2h-2V8h2v2h2v2z'],
+  [/^(png|jpe?g|gif|webp|svg|bmp|heic|avif|ico|tiff?)$/, '#10b981', 'M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z'],
+  [/^(mp4|mkv|mov|webm|avi|m4v|wmv|flv|m3u8|ts)$/, '#ec4899', 'M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z'],
+  [/^(mp3|wav|flac|m4a|ogg|aac|opus|wma)$/, '#8b5cf6', 'M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z'],
+  [/^(pdf|docx?|txt|rtf|odt|md|xlsx?|csv|pptx?|epub|pages|numbers|key)$/, '#3b82f6', 'M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z'],
+  [/^(exe|msi|msix|dmg|pkg|apk|aab|appimage|deb|rpm|app|crx|xpi)$/, '#64748b', 'M20 2H4c-1 0-2 .9-2 2v3.01c0 .72.43 1.34 1 1.69V20c0 1.1 1.1 2 2 2h14c.9 0 2-.9 2-2V8.7c.57-.35 1-.97 1-1.69V4c0-1.1-1-2-2-2zm-5 12H9v-2h6v2zm5-7H4V4l16-.02V7z'],
+  [/^(js|json|html?|css|py|rs|sh|xml|kt|java|c|cpp|h|ts|go|rb|php|yml|yaml|toml)$/, '#14b8a6', 'M9.4 16.6 4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0 4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4z'],
+];
+const FILE = 'M6 2c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6H6zm7 7V3.5L18.5 9H13z';
+function fileType(name) {
+  const m = /\.([a-z0-9]{1,9})$/i.exec(name || '');
+  const ext = m ? m[1].toLowerCase() : '';
+  for (const [re, hue, d] of TYPES) if (re.test(ext)) return {ext, hue, d};
+  return {ext, hue: '', d: FILE};
 }
-function dur(s) {
+
+$('openDir').innerHTML = svg(I.folder, 17);
+$('clear').innerHTML = svg(I.sweep, 17);
+$('full').innerHTML = svg(I.expand, 16);
+$('close').innerHTML = svg(I.x, 17);
+$('close').title = `Close panel (${/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+'}J)`;
+
+// ---- formatting
+const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
+function unit(b) { let i = 0; while (b >= 1024 && i < UNITS.length - 1) { b /= 1024; i++; } return [b, i]; }
+function num(b, i) { return i ? b.toFixed(b < 10 ? 1 : 0) : String(Math.round(b)); }
+function size(b) { if (b < 0) return '?'; const [v, i] = unit(b); return num(v, i) + ' ' + UNITS[i]; }
+function pair(done, total) {
+  if (total <= 0) return size(done);
+  const [t, ti] = unit(total), [d, di] = unit(done);
+  return di === ti ? `${num(d, di)} / ${num(t, ti)} ${UNITS[ti]}` : `${size(done)} / ${size(total)}`;
+}
+function left(s) {
   if (s < 0) return '';
-  if (s < 60) return s + ' s left';
+  if (s < 60) return Math.max(1, s) + ' s left';
   if (s < 3600) return Math.round(s / 60) + ' min left';
   return Math.floor(s / 3600) + ' h ' + Math.round(s % 3600 / 60) + ' min left';
 }
-function ext(n) { const m = /\.([a-z0-9]{1,4})$/i.exec(n); return m ? m[1] : 'file'; }
-function when(ms) { return ms ? new Date(ms).toLocaleString() : ''; }
+function when(ms) {
+  if (!ms) return '';
+  const d = new Date(ms), now = new Date();
+  return d.toDateString() === now.toDateString() ? d.toLocaleTimeString(undefined, {hour: '2-digit', minute: '2-digit'})
+    : d.toLocaleDateString(undefined, {month: 'short', day: 'numeric'});
+}
+function short(e) {
+  let r = String(e || 'Unknown error').split('\n')[0].replace(/^(error|io error|http error):\s*/i, '');
+  return r.length > 60 ? r.slice(0, 58) + '…' : r;
+}
+const sep = ' · ';
 
-function line(d) {
-  const of = d.total > 0 ? `${size(d.done)} of ${size(d.total)}` : size(d.done);
+function meta(d) {
+  const of = pair(d.done, d.total);
   switch (d.status) {
-    case 'running': return [of, d.speed > 0 ? size(d.speed) + '/s' : 'Connecting…', dur(d.eta)].filter(Boolean).join(' · ');
-    case 'queued': return `Waiting · ${of}`;
-    case 'paused': return `Paused · ${of}` + (d.resumable || d.done === 0 ? '' : ' · will start again (server cannot resume)');
-    case 'failed': return `<span class="err">Failed: ${esc(d.error || 'unknown error')}</span> · ${of}`;
-    case 'done': return d.exists ? `<span class="okc">Done</span> · ${size(d.total)} · ${esc(d.host)}` : 'File deleted or moved';
+    case 'running': {
+      if (!d.done && !d.speed) return 'Starting…';
+      const pct = d.total > 0 ? `<b>${Math.floor(d.done * 100 / d.total)}%</b>` : '';
+      return [pct, of, d.speed > 0 ? `<span class="live">${size(d.speed)}/s</span>` : '', left(d.eta), d.parts > 1 ? `${d.parts} parts` : ''].filter(Boolean).join(sep);
+    }
+    case 'queued': return 'Waiting' + sep + of;
+    case 'paused': return 'Paused' + sep + of + (d.resumable || !d.done ? '' : sep + 'restarts from the beginning');
+    case 'failed': return `<span class="err">Failed</span>${sep}<span title="${esc(d.error)}">${esc(short(d.error))}</span>`;
+    case 'cancelled': return 'Cancelled' + sep + esc(d.host);
+    case 'done': return d.exists ? [size(d.total), esc(d.host), when(d.finished)].filter(Boolean).join(sep)
+      : 'Deleted or moved' + sep + esc(d.host);
   }
   return '';
 }
 
-function actions(d) {
-  const b = (k, label, cls = 'ghost') => `<button class="${cls}" data-k="${k}" data-id="${d.id}">${label}</button>`;
+function acts(d) {
+  const b = (k, icon, title, cls = '') => `<button class="ib ${cls}" data-k="${k}" title="${title}">${svg(icon, 15)}</button>`;
+  const copy = b('copy', I.link, 'Copy link');
+  let h = '';
   switch (d.status) {
-    case 'running': case 'queued': return b('pause', 'Pause') + b('cancel', 'Cancel', 'ghost danger');
-    case 'paused': return b('resume', 'Resume', '') + b('cancel', 'Cancel', 'ghost danger');
-    case 'failed': return b('retry', 'Retry', '') + b('cancel', 'Remove', 'ghost danger');
-    case 'done': return (d.exists ? b('open', 'Open', '') + b('reveal', 'Show in folder') : '') + b('remove', 'Remove from list') + (d.exists ? b('delete', sure === d.id ? 'Click again to delete' : 'Delete file', 'ghost danger') : '');
+    case 'running': case 'queued': h = b('pause', I.pause, 'Pause') + copy + b('cancel', I.x, 'Cancel', 'x'); break;
+    case 'paused': h = b('resume', I.resume, 'Resume') + copy + b('cancel', I.x, 'Cancel', 'x'); break;
+    case 'failed': case 'cancelled': h = b('retry', I.retry, 'Retry') + copy + b('remove', I.x, 'Remove from list', 'x'); break;
+    case 'done': h = (d.exists ? b('open', I.open, 'Open') + b('reveal', I.folder, 'Show in folder') : '') + copy + b('remove', I.x, 'Remove from list', 'x'); break;
   }
-  return '';
+  if (!PANEL) h += `<button class="ib chev${open.has(d.id) ? ' open' : ''}" data-k="details" title="Details">${svg(I.chev, 17)}</button>`;
+  return h;
 }
 
 function details(d) {
-  const sha = d.sha256 ? `<b>${d.sha256}</b>` : (d.status === 'done' && d.exists ? `<span><button class="ghost" data-k="hash" data-id="${d.id}">Compute</button></span>` : '<span>—</span>');
-  return `<div class="details">
-    <span>Address</span><b>${esc(d.url)}</b>
+  const sha = d.sha256 ? `<b>${esc(d.sha256)}</b>` : (d.status === 'done' && d.exists ? `<span><button data-k="hash">Compute</button></span>` : '<span>—</span>');
+  const del = d.status === 'done' && d.exists ? `<span></span><span><button class="danger" data-k="delete">${sure === d.id ? 'Click again to delete the file' : 'Delete file'}</button></span>` : '';
+  return `<span>Address</span><b>${esc(d.url)}</b>
     <span>Saved to</span><b>${esc(d.path || '—')}</b>
-    <span>Started</span><b>${esc(when(d.created))}</b>
-    ${d.finished ? `<span>Finished</span><b>${esc(when(d.finished))}</b>` : ''}
+    <span>Started</span><b>${esc(new Date(d.created).toLocaleString())}</b>
+    ${d.finished ? `<span>${d.status === 'cancelled' ? 'Cancelled' : 'Finished'}</span><b>${esc(new Date(d.finished).toLocaleString())}</b>` : ''}
     <span>Resume</span><b>${d.resumable ? 'Supported (Range)' : 'Not supported by the server'}</b>
-    ${d.status === 'running' ? `<span>Connections</span><b>${d.connections}</b>` : ''}
-    <span>SHA-256</span>${sha}
-  </div>`;
+    ${d.status === 'running' ? `<span>Connections</span><b>${d.parts}</b>` : ''}
+    <span>SHA-256</span>${sha}${del}`;
+}
+
+// ---- keyed rendering: rows are updated in place, never rebuilt per push
+const rows = new Map(); // id -> {el, d, keys}
+const open = new Set(); // ids with details shown (full view)
+let sure = ''; // id whose "Delete file" was clicked once
+let last = null, firstPaint = true;
+
+function makeRow(d) {
+  const el = document.createElement('div');
+  el.className = 'row';
+  el.innerHTML = `<div class="fi"></div><div class="bd"><div class="nm"><span></span></div><div class="mt"></div><div class="bar off"><i></i></div></div><div class="acts"></div>`;
+  return {el, keys: {}};
+}
+
+function setIf(r, key, val, fn) { if (r.keys[key] !== val) { r.keys[key] = val; fn(val); } }
+
+function update(r, d) {
+  const el = r.el, q = s => el.querySelector(s);
+  r.d = d;
+  el.dataset.id = d.id;
+  setIf(r, 'cls', `${d.status}${d.status === 'done' && !d.exists ? ' gone' : ''}`, v => { el.className = 'row ' + v + (el.classList.contains('out') ? ' out' : ''); });
+  setIf(r, 'name', d.name + (d.incognito ? '|i' : ''), () => {
+    const t = fileType(d.name);
+    const fi = q('.fi');
+    fi.style.setProperty('--h', t.hue || 'var(--accent)');
+    fi.title = t.ext ? t.ext.toUpperCase() + ' file' : 'File';
+    fi.innerHTML = svg(t.d, PANEL ? 18 : 22) + `<span class="ok">${svg(I.check, 10)}</span>`;
+    q('.nm').innerHTML = `<span title="${esc(d.name)}">${esc(d.name)}</span>${d.incognito ? '<span class="tag">Incognito</span>' : ''}`;
+  });
+  setIf(r, 'meta', meta(d), v => { q('.mt').innerHTML = v; });
+  const showBar = d.status === 'running' || d.status === 'queued' || d.status === 'paused';
+  const unknown = d.status === 'running' && d.total <= 0;
+  setIf(r, 'bar', `${showBar}|${unknown}|${d.status}`, () => {
+    q('.bar').className = 'bar' + (showBar ? '' : ' off') + (unknown ? ' unknown' : '') + (d.status !== 'running' ? ' paused' : '');
+  });
+  const pct = d.status === 'done' ? 100 : d.total > 0 ? Math.min(100, d.done * 100 / d.total) : 0;
+  setIf(r, 'pct', pct.toFixed(1), v => { q('.bar i').style.width = v + '%'; });
+  setIf(r, 'acts', `${d.status}|${d.exists}|${open.has(d.id)}`, () => { q('.acts').innerHTML = acts(d); });
+  if (!PANEL) {
+    let det = el.nextElementSibling && el.nextElementSibling.classList.contains('det') ? el.nextElementSibling : null;
+    if (open.has(d.id)) {
+      if (!det) { det = document.createElement('div'); det.className = 'det'; el.after(det); }
+      setIf(r, 'det', details(d), v => { det.innerHTML = v; });
+    } else if (det) { det.remove(); r.keys.det = null; }
+  }
+}
+
+function drop(r) {
+  const el = r.el;
+  if (el.nextElementSibling && el.nextElementSibling.classList.contains('det')) el.nextElementSibling.remove();
+  el.style.height = el.offsetHeight + 'px';
+  el.getBoundingClientRect();
+  el.classList.add('out');
+  el.style.height = '0px';
+  setTimeout(() => el.remove(), 320);
+}
+
+function matches(d, q) {
+  return !q || (d.name + ' ' + d.host + ' ' + d.url).toLowerCase().includes(q);
 }
 
 function render(s) {
-  if (!s.ready) return;
-  const items = s.items;
-  const active = items.filter(d => d.status === 'running' || d.status === 'queued');
-  const speed = active.reduce((a, d) => a + d.speed, 0);
-  $('summary').textContent = !items.length ? 'No downloads yet'
-    : active.length ? `${active.length} active · ${size(speed)}/s` : `${items.length} download${items.length > 1 ? 's' : ''}`;
-  $('clear').style.display = items.some(d => d.status === 'done') ? '' : 'none';
-  if (!items.length) {
-    $('list').innerHTML = '<div class="empty">Files you download appear here. Unfinished downloads continue after a restart.</div>';
-  } else {
-    $('list').innerHTML = items.map(d => {
-      const pct = d.total > 0 ? Math.min(100, d.done * 100 / d.total) : 0;
-      const showBar = d.status !== 'done' && d.status !== 'failed';
-      const barCls = d.status === 'paused' || d.status === 'queued' ? 'paused' : (d.total <= 0 ? 'unknown' : '');
-      return `<div class="item">
-        <div class="file">${esc(ext(d.name))}</div>
-        <div class="body">
-          <div class="name${d.status === 'done' && !d.exists ? ' gone' : ''}" title="${esc(d.name)}">${esc(d.name)}${d.incognito ? '<span class="tag">Incognito</span>' : ''}</div>
-          <div class="meta">${line(d)}</div>
-          ${showBar ? `<div class="bar ${barCls}"><i style="width:${pct.toFixed(1)}%"></i></div>` : ''}
-          <div class="acts">${actions(d)}<button class="ghost" data-k="details" data-id="${d.id}">${open.has(d.id) ? 'Hide details' : 'Details'}</button></div>
-          ${open.has(d.id) ? details(d) : ''}
-        </div>
-      </div>`;
-    }).join('');
+  if (!s || !s.ready) return;
+  last = s;
+  const items = s.items || [];
+  const q = $('q').value.trim().toLowerCase();
+  const list = $('list');
+  const seen = new Set();
+  let prev = null, i = 0;
+  for (const d of items) {
+    seen.add(d.id);
+    let r = rows.get(d.id);
+    // A cancelled download keeps its row (engine id "5" becomes "c5").
+    if (!r && d.id[0] === 'c' && rows.has(d.id.slice(1))) {
+      r = rows.get(d.id.slice(1));
+      rows.delete(d.id.slice(1));
+      rows.set(d.id, r);
+      if (open.delete(d.id.slice(1))) open.add(d.id);
+    }
+    if (!r) {
+      r = makeRow(d);
+      if (firstPaint) r.el.style.animationDelay = Math.min(i, 10) * 25 + 'ms';
+      rows.set(d.id, r);
+    }
+    update(r, d);
+    r.el.classList.toggle('hide', !matches(d, q));
+    let want = prev ? prev.nextElementSibling : list.firstElementChild;
+    while (want && want.classList.contains('det')) want = want.nextElementSibling;
+    if (r.el !== want) list.insertBefore(r.el, want);
+    const det = r.el.nextElementSibling;
+    prev = det && det.classList.contains('det') ? det : r.el;
+    i++;
   }
-  $('conn').value = String(s.connections);
-  if (document.activeElement !== $('dir') && $('dir').dataset.v !== s.dir) { $('dir').value = s.dir; $('dir').dataset.v = s.dir; }
-  $('note').textContent = s.note || '';
+  for (const [id, r] of rows) if (!seen.has(id)) { rows.delete(id); open.delete(id); drop(r); }
+  firstPaint = false;
+
+  const shown = items.filter(d => matches(d, q)).length;
+  $('empty').classList.toggle('hide', shown > 0);
+  $('empty').innerHTML = items.length ? 'No downloads match your search.'
+    : `${svg(I.dl, 34)}Files you download appear here.<br>Unfinished downloads continue after a restart.`;
+  const active = items.filter(d => d.status === 'running' || d.status === 'queued');
+  const speed = active.reduce((a, d) => a + (d.status === 'running' ? d.speed : 0), 0);
+  const sum = $('summary');
+  sum.textContent = active.length ? `${active.length} active` + (speed ? `${sep}${size(speed)}/s` : '')
+    : items.length ? `${items.length} file${items.length > 1 ? 's' : ''}` : 'Nothing downloaded yet';
+  sum.classList.toggle('live', active.length > 0);
+  $('clear').disabled = !items.some(d => d.status === 'done' || d.status === 'cancelled');
+  if (!PANEL) {
+    $('conn').value = String(s.connections);
+    if (document.activeElement !== $('dir') && $('dir').dataset.v !== s.dir) { $('dir').value = s.dir; $('dir').dataset.v = s.dir; }
+  }
+  $('note').innerHTML = s.note ? `<span>${esc(s.note)}</span><button class="ib" data-note title="Dismiss">${svg(I.x, 13)}</button>` : '';
 }
 
-async function refresh() {
-  try {
-    const r = await fetch('state.json', {cache: 'no-store'});
-    last = await r.json();
-    render(last);
-  } catch (e) { /* the shell may also push state through F.state */ }
-}
+window.F = { state: render };
 
-window.F = { state(s) { last = s; render(s); } };
+// ---- actions
+let toastT = 0;
+function toast(t) {
+  const e = $('toast');
+  e.textContent = t;
+  e.classList.add('show');
+  clearTimeout(toastT);
+  toastT = setTimeout(() => e.classList.remove('show'), 1400);
+}
+function copy(text) {
+  const t = document.createElement('textarea');
+  t.value = text;
+  t.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  document.body.appendChild(t);
+  t.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { /* fall back below */ }
+  t.remove();
+  if (!ok && navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+  toast('Link copied');
+}
 
 document.addEventListener('click', e => {
+  if (e.target.closest('[data-note]')) { send('note'); return; }
   const b = e.target.closest('button[data-k]');
   if (!b) return;
-  const {k, id} = b.dataset;
+  const row = b.closest('.row') || (b.closest('.det') && b.closest('.det').previousElementSibling);
+  const id = row ? row.dataset.id : '';
+  const r = rows.get(id);
+  const k = b.dataset.k;
+  if (k === 'copy') { if (r) copy(r.d.url); return; }
   if (k === 'details') {
     open.has(id) ? open.delete(id) : open.add(id);
-    if (last) render(last);
+    if (r) update(r, r.d);
     return;
   }
   if (k === 'delete' && sure !== id) {
     sure = id;
-    if (last) render(last);
-    setTimeout(() => { if (sure === id) { sure = ''; if (last) render(last); } }, 4000);
+    if (r) update(r, r.d);
+    setTimeout(() => { if (sure === id) { sure = ''; if (r) update(r, r.d); } }, 4000);
     return;
   }
   sure = '';
   send(k, id);
-  setTimeout(refresh, 150);
 });
-$('clear').onclick = () => { send('clear'); setTimeout(refresh, 150); };
-$('conn').onchange = () => { send('connections', $('conn').value); setTimeout(refresh, 150); };
-$('saveDir').onclick = () => { send('folder', $('dir').value); $('dir').dataset.v = ''; setTimeout(refresh, 150); };
-$('dir').addEventListener('keydown', e => { if (e.key === 'Enter') $('saveDir').click(); });
-$('defDir').onclick = () => { send('folderDefault'); $('dir').dataset.v = ''; $('dir').blur(); setTimeout(refresh, 150); };
+$('list').addEventListener('dblclick', e => {
+  const row = e.target.closest('.row');
+  if (!row || e.target.closest('button')) return;
+  const r = rows.get(row.dataset.id);
+  if (r && r.d.status === 'done' && r.d.exists) send('open', r.d.id);
+});
 $('openDir').onclick = () => send('openFolder');
-refresh();
-setInterval(refresh, 1000);
+$('clear').onclick = () => send('clear');
+$('full').onclick = () => send('fullView');
+$('close').onclick = () => send('panelClose');
+$('q').addEventListener('input', () => render(last));
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if ($('q').value) { $('q').value = ''; render(last); }
+  else if (PANEL) send('panelClose');
+});
+if (!PANEL) {
+  $('conn').onchange = () => send('connections', $('conn').value);
+  $('saveDir').onclick = () => { send('folder', $('dir').value); $('dir').dataset.v = ''; };
+  $('dir').addEventListener('keydown', e => { if (e.key === 'Enter') $('saveDir').click(); });
+  $('defDir').onclick = () => { send('folderDefault'); $('dir').dataset.v = ''; $('dir').blur(); };
+}
+// First paint from the state file, then pushes only.
+fetch('state.json', {cache: 'no-store'}).then(r => r.json()).then(s => { if (!last) render(s); }).catch(() => {});
+send('ready');
 </script>
 </body></html>

@@ -346,10 +346,56 @@ document.addEventListener('keydown', e => {
   else if (c && e.key === 't') k = 't';
   else if (c && e.key === 'w') k = 'w';
   else if (c && e.key === 'l') k = 'l';
+  else if (c && !e.shiftKey && e.key === 'j') k = 'j';
   else if (c && e.key === 'Tab') k = e.shiftKey ? 'stab' : 'tab';
   else if (e.key === 'F5' || (c && e.key === 'r')) k = 'r';
   if (k) { e.preventDefault(); send({t: 'key', k}); }
 });
 send({t: 'ready', data: navigator.userAgent});
+</script>
+<style>
+/* Downloads ring around the toolbar button (dl_panel.rs pushes F.dl about 4 times a second). */
+#dl .ring{display:none!important}
+#dl .dlr{position:absolute;left:2px;top:2px;width:30px;height:30px;transform:rotate(-90deg);pointer-events:none;opacity:0;transition:opacity .35s ease}
+#dl.busy{color:var(--accent)}
+#dl.busy .badge{top:auto;bottom:-1px;right:-3px}
+#dl.one .badge{display:none!important}
+#dl.busy .dlr{opacity:1}
+#dl .dlr circle{fill:none;stroke-width:2.2;stroke-linecap:round}
+#dl .dlr .t{stroke:color-mix(in srgb,var(--muted) 30%,transparent)}
+#dl .dlr .p{stroke:var(--accent);stroke-dasharray:81.68;stroke-dashoffset:81.68;transition:stroke-dashoffset .7s cubic-bezier(.22,1,.36,1)}
+#dl.unknown .dlr{animation:dlspin 1.2s linear infinite}
+@keyframes dlspin{from{transform:rotate(-90deg)}to{transform:rotate(270deg)}}
+#dl.pop>svg:first-child{animation:dlpop .65s cubic-bezier(.34,1.45,.64,1)}
+@keyframes dlpop{35%{transform:translateY(3px) scale(.84)}}
+</style>
+<script>
+(() => {
+  const b = document.getElementById('dl'), C = 81.68;
+  b.insertAdjacentHTML('beforeend', '<svg class="dlr" viewBox="0 0 30 30"><circle class="t" cx="15" cy="15" r="13"/><circle class="p" cx="15" cy="15" r="13"/></svg>');
+  const p = b.querySelector('.dlr .p');
+  let n = 0, t = 0;
+  F.dl = d => {
+    const a = d.active || 0;
+    if (a > n) { b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop'); } // a new download
+    b.classList.toggle('one', a === 1); // one download: the ring alone, no count
+    if (a) {
+      clearTimeout(t);
+      b.classList.add('busy');
+      b.classList.toggle('unknown', d.progress < 0);
+      p.style.strokeDashoffset = (C * (1 - (d.progress < 0 ? .25 : Math.min(1, d.progress)))).toFixed(2);
+    } else if (n) {
+      b.classList.remove('unknown');
+      p.style.strokeDashoffset = '0'; // close the ring, then fade it out
+      t = setTimeout(() => {
+        b.classList.remove('busy');
+        t = setTimeout(() => { p.style.transition = 'none'; p.style.strokeDashoffset = C; p.getBoundingClientRect(); p.style.transition = ''; }, 400);
+      }, 900);
+    }
+    n = a;
+  };
+  const render = F.render;
+  F.render = s => { render(s); if (s && s.downloads) F.dl(s.downloads); };
+})();
 </script>
 </body></html>

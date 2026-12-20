@@ -93,8 +93,11 @@ pub struct Input {
     pub tabs: TabSide,
     /// Sidebar strip edge, `None` = sidebar off.
     pub sidebar: Option<Edge>,
-    /// Open panel width in logical px; `None` = no panel open. Needs the sidebar.
+    /// Open panel width in logical px; `None` = no panel open. Needs the sidebar or `dock`.
     pub panel: Option<f64>,
+    /// Edge of a panel shown without the sidebar strip (the downloads panel while the sidebar is
+    /// off). Ignored while the sidebar is on (the panel sits next to the strip then).
+    pub dock: Option<Edge>,
     /// Vertical tab list width in logical px (only for left/right tabs).
     pub tab_width: f64,
 }
@@ -162,7 +165,7 @@ pub fn compute(i: &Input) -> Layout {
 
     let vtab_w = if i.tabs.vertical() { px(i.tab_width.clamp(VTABS_MIN, VTABS_MAX), s) } else { 0 };
 
-    let panel = match (i.sidebar, i.panel) {
+    let panel = match (i.sidebar.or(i.dock), i.panel) {
         (Some(edge), Some(pw)) => {
             let room = rx - lx - vtab_w.min(px(VTABS_MIN, s)) - page_min;
             let want = px(pw.clamp(PANEL_MIN, PANEL_MAX), s);
@@ -218,7 +221,7 @@ mod tests {
     use super::*;
 
     fn input(w: u32, h: u32, scale: f64, tabs: TabSide, sidebar: Option<Edge>, panel: Option<f64>) -> Input {
-        Input { width: w, height: h, scale, tabs, sidebar, panel, tab_width: VTABS }
+        Input { width: w, height: h, scale, tabs, sidebar, panel, dock: None, tab_width: VTABS }
     }
 
     /// The rects are pairwise disjoint, lie inside the window and cover it exactly.
@@ -249,6 +252,16 @@ mod tests {
                         assert_eq!(l.strip.is_some(), sidebar.is_some(), "{what}");
                         if sidebar.is_none() {
                             assert!(l.panel.is_none(), "{what}: panel without sidebar");
+                        }
+                        // Docked panel (no strip): same tiling rules, the sidebar wins when on.
+                        for dock in [Edge::Left, Edge::Right] {
+                            let l2 = compute(&Input { dock: Some(dock), ..input(w, h, s, tabs, sidebar, panel) });
+                            let what = format!("{what} dock={dock:?}");
+                            assert_tiles(&l2, w, h, &what);
+                            assert_eq!(l2.strip.is_some(), sidebar.is_some(), "{what}");
+                            if sidebar.is_some() {
+                                assert_eq!(l2, l, "{what}: dock must not change a layout with sidebar");
+                            }
                         }
                     }
                 }
@@ -312,6 +325,17 @@ mod tests {
         // A tiny window drops the panel instead of squeezing the page to nothing.
         let l = compute(&input(480, 320, 1.0, TabSide::Left, Some(Edge::Right), Some(400.0)));
         assert!(l.page.w >= 1);
+    }
+
+    #[test]
+    fn docked_panel_without_strip() {
+        let l = compute(&Input { dock: Some(Edge::Right), ..input(1280, 820, 1.0, TabSide::Top, None, Some(340.0)) });
+        assert_eq!(l.strip, None);
+        assert_eq!(l.panel, Some(Px { x: 940, y: 88, w: 340, h: 732 }));
+        assert_eq!(l.page, Px { x: 0, y: 88, w: 940, h: 732 });
+        // No panel width = nothing docked.
+        let l = compute(&Input { dock: Some(Edge::Left), ..input(1280, 820, 1.0, TabSide::Left, None, None) });
+        assert_eq!(l.panel, None);
     }
 
     #[test]
