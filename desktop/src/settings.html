@@ -119,7 +119,7 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
     <label><input type="checkbox" value="panels">Web panels</label>
   </div>
   <div class="row"><select id="psrc"></select><button class="ghost" id="pcopy">Copy into this profile</button></div>
-  <p class="hint">Saved passwords cannot be copied: they are kept inside the system web engine (WebView2 on Windows, WebKit on macOS) of each profile.</p>
+  <p class="hint">Saved passwords stay in their own profile. To move them, export them there and import the file here.</p>
   <div id="pstatus"></div>
 </section>
 <section id="sync">
@@ -145,7 +145,17 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
   </div>
   <div id="syncline"></div>
   <div class="errcard" id="syncerr" style="display:none"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg><span id="syncerrtext"></span><button class="small" id="syncretry">Try again</button></div>
-  <p class="hint">Passwords sync on Android only: on Windows and macOS they are kept inside the system web engine, which Ferrow cannot read.</p>
+  <p class="hint">Passwords do not sync on Windows and macOS yet. They stay on this computer.</p>
+</section>
+<section id="passwords">
+  <h2>Passwords</h2>
+  <p>Saved on this computer for this profile, encrypted. Ferrow offers to save them when you sign in to a site and fills them when you pick one.</p>
+  <button onclick="send('openPasswords')">Open passwords</button>
+</section>
+<section id="import">
+  <h2>Import</h2>
+  <p>Bring bookmarks, history and passwords from another browser on this computer, from exported files or from a Ferrow backup made on Android.</p>
+  <button onclick="send('openImport')">Import data…</button>
 </section>
 <section>
   <h2>Web panels</h2>
@@ -189,10 +199,6 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
     <tr><td><kbd>Ctrl</kbd>+<kbd>Tab</kbd></td><td>Next tab (Shift: previous)</td></tr>
     <tr><td><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>Back / forward</td></tr>
   </table>
-</section>
-<section>
-  <h2>Passwords</h2>
-  <p>Ferrow for Windows uses the WebView2 (Microsoft Edge) password and form autofill on this PC. Google Password Manager sync is not available on Windows; import your passwords from a Google Password Manager CSV export in a later version.</p>
 </section>
 </main>
 <script>

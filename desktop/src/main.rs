@@ -27,6 +27,8 @@ mod secure;
 mod import;
 #[cfg(not(feature = "mas"))]
 mod browsers;
+mod pw_js;
+mod pw_ui;
 #[cfg(windows)]
 mod win;
 
@@ -81,6 +83,8 @@ enum Ev {
     Open(String, u32),
     /// A tab started a download: (tab id, url, file name the webview suggested).
     Download(u32, String, String),
+    /// Passwords and import (`pw_ui.rs`).
+    Pw(pw_ui::PwEv),
     /// Downloads changed (`downloads::poll`): new page state JSON, toolbar badge changed.
     Downloads(Option<String>, bool),
     /// An extension package was downloaded and unpacked (or failed).
@@ -256,6 +260,9 @@ fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]
             None => Response::builder().status(404).header("Content-Type", "text/plain").body(Cow::Borrowed(&b"This file is no longer open. Open it again from your files."[..])).unwrap(),
         };
     }
+    if let Some(r) = pw_ui::serve(&uri) {
+        return r;
+    }
     if uri.contains("downloads") {
         // The page reads its state once, then gets pushes (`dl_panel.rs`); actions go over IPC.
         let (ctype, body) = if uri.contains("state.json") {
@@ -323,6 +330,10 @@ impl App {
         };
         #[cfg(target_os = "macos")]
         let builder = ext::rt_mac::tab_builder(mac::tab_builder(builder));
+        let builder = match pw_ui::page_script(private) {
+            Some(js) => builder.with_initialization_script_for_main_only(js, true),
+            None => builder,
+        };
         let view = builder
             .with_bounds(bounds)
             .with_custom_protocol("ferrow".into(), serve)
@@ -488,6 +499,7 @@ impl App {
             "adblock": blocking::enabled(), "update": self.update.as_ref().map(|r| r.tag.clone()), "updating": self.updating,
             "downloads": downloads::badge(), "agent": agent::active(), "profile": self.profile_chip(),
         });
+        state["pw"] = self.pw_chip();
         self.extend_state(&mut state);
         self.send_chrome(&format!("window.F&&F.render({state})"));
         // Non-default profiles: "<page> - Ferrow (<profile>)"; CI looks for "Ferrow" in the title.
@@ -672,6 +684,7 @@ impl App {
                     self.ext_store_add(id);
                 }
             }
+            "pwMenu" => self.pw_menu(),
             "settings" => self.open_settings(),
             "adblock" => self.toggle_adblock(),
             "openUpdate" => {
@@ -702,6 +715,9 @@ impl App {
         if m.t == "key" {
             self.key(&m.k);
             return;
+        }
+        if matches!(m.t.as_str(), "pw" | "pwPage" | "import") {
+            return self.on_pw_msg(tab, m, uri);
         }
         #[cfg(target_os = "macos")]
         if m.t == "req" {
@@ -734,6 +750,8 @@ impl App {
             "openExtensions" => self.open_page(EXTENSIONS),
             "look" | "webPanelAdd" | "webPanelRemove" => self.on_look_msg(&m),
             "openDownloads" => self.open_page(DOWNLOADS),
+            "openPasswords" => self.open_page(pw_ui::PASSWORDS),
+            "openImport" => self.open_page(pw_ui::IMPORT),
             "profile" => self.on_profile_msg(&m),
             "sync" => self.on_sync_msg(&m),
             "dl" => self.on_dl_msg(&m),
@@ -1027,6 +1045,7 @@ fn main() {
                 app.new_tab(&u);
             }
         }
+        pw_ui::init(&app);
         app.sync_init();
         agent::ENABLED.store(app.look.ai_agents, Ordering::Relaxed);
         agent::start(&data, proxy.clone());
@@ -1085,6 +1104,8 @@ fn main() {
             Event::LoopDestroyed if !smoke_run => {
                 app.save_session();
                 stats::save();
+                app.stores.flush(true);
+                app.pw_quit();
                 agent::shutdown(&app.data);
             }
             #[cfg(target_os = "macos")]
@@ -1101,6 +1122,7 @@ fn main() {
                 app.save_session();
                 stats::save();
                 app.stores.flush(true);
+                app.pw_quit();
                 downloads::shutdown();
                 if app.smoke.is_none() {
                     agent::shutdown(&app.data);
@@ -1116,6 +1138,7 @@ fn main() {
                 Ev::Load(id, finished, url) => {
                     if let Some(i) = app.index_of(id) {
                         app.tabs[i].url = logical_url(&url);
+                        app.pw_load(id, finished);
                         // Mac counts blocked requests per page (Windows resets at NavigationStarting).
                         #[cfg(target_os = "macos")]
                         if !finished {
@@ -1172,6 +1195,7 @@ fn main() {
                         app.render();
                     }
                 }
+                Ev::Pw(ev) => app.on_pw_ev(ev),
                 Ev::Downloads(state, badge) => {
                     if let Some(s) = state {
                         app.push_downloads(&s);

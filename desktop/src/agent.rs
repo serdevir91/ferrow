@@ -788,7 +788,7 @@ fn run_tool(proxy: &EventLoopProxy<Ev>, name: &str, a: &Value) -> Value {
             }
             "evaluate" => {
                 let script = a["script"].as_str().ok_or("script is required")?;
-                let v = eval(proxy, tab, script.to_string())?;
+                let v = eval(proxy, tab, format!("{}{script}", crate::pw_js::TOUCHED))?;
                 text_result(&serde_json::to_string_pretty(&v["value"]).unwrap_or_default(), false)
             }
             _ => return Err(format!("Unknown tool: {name}")),
@@ -842,6 +842,9 @@ fn mime_of(name: &str) -> &'static str {
 fn agent_url(u: &str) -> Result<String, String> {
     let t = u.trim();
     let url = if t.contains("://") || t.starts_with("about:") { t.to_string() } else { format!("https://{t}") };
+    if is_internal(&url.to_ascii_lowercase()) {
+        return Err("Ferrow's own pages are not available to AI agents.".into());
+    }
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") || lower == "about:blank" {
         Ok(url)
@@ -850,10 +853,13 @@ fn agent_url(u: &str) -> Result<String, String> {
     }
 }
 
+/// Refusal for a page that holds a saved password (`pw_ui.rs`).
+const FILLED: &str = "The user filled a saved password into this page: AI agents cannot look at it until it loads again (reload or navigate).";
+
 /// Wraps a function body: the page answers `{value}` or `{error}` as a JSON string.
 fn wrap(body: &str) -> String {
     format!(
-        "(function(){{try{{var __v=(function(){{\n{body}\n}}).call(window);if(__v&&__v.error)return JSON.stringify({{error:String(__v.error)}});return JSON.stringify({{value:__v===undefined?null:__v}})}}catch(e){{return JSON.stringify({{error:String(e&&e.message||e)}})}}}})()"
+        "(function(){{try{{if(window.__ferrowFilled)return JSON.stringify({{error:{FILLED:?}}});var __v=(function(){{\n{body}\n}}).call(window);if(__v&&__v.error)return JSON.stringify({{error:String(__v.error)}});return JSON.stringify({{value:__v===undefined?null:__v}})}}catch(e){{return JSON.stringify({{error:String(e&&e.message||e)}})}}}})()"
     )
 }
 
@@ -1036,11 +1042,22 @@ impl App {
     /// The tab's webview for page access (scripts, screenshots): not on Ferrow's own pages.
     fn agent_page(&mut self, id: Option<u32>) -> Result<usize, String> {
         let i = self.agent_tab(id)?;
-        if is_internal(&self.tabs[i].url) {
+        // What the webview really shows counts, also while the tab's own record is behind.
+        let live = self.tabs[i].view.as_ref().and_then(|v| v.url().ok()).is_some_and(|u| is_internal(&u));
+        if live || is_internal(&self.tabs[i].url) {
             return Err("This is one of Ferrow's own pages (new tab, settings ...): AI agents cannot read or use it. Open a web page first.".into());
         }
         if self.tabs[i].view.is_none() {
             self.switch_to(i);
+        }
+        Ok(i)
+    }
+
+    /// [`Self::agent_page`] for reading: not after the user filled a saved password into the page.
+    fn agent_look(&mut self, id: Option<u32>) -> Result<usize, String> {
+        let i = self.agent_page(id)?;
+        if self.pw_filled(self.tabs[i].id) {
+            return Err(FILLED.into());
         }
         Ok(i)
     }
@@ -1103,7 +1120,7 @@ impl App {
                 }
                 json!(true)
             }),
-            Cmd::Eval(id, body) => match self.agent_page(id) {
+            Cmd::Eval(id, body) => match self.agent_look(id) {
                 Ok(i) => match &self.tabs[i].view {
                     Some(v) => {
                         let t = tx.clone();
@@ -1120,7 +1137,7 @@ impl App {
                 },
                 Err(e) => Err(e),
             },
-            Cmd::Screenshot(id) => match self.agent_page(id) {
+            Cmd::Screenshot(id) => match self.agent_look(id) {
                 Ok(i) => {
                     if i != self.active {
                         self.switch_to(i);

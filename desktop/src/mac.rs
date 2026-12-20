@@ -521,6 +521,8 @@ pub fn build_menu() {
             &item("close_tab", "Close Tab", Some("Cmd+W")),
             &item("close_window", "Close Window", Some("Cmd+Shift+W")),
             &item("reopen", "Reopen Closed Tab", Some("Cmd+Shift+T")),
+            &sep(),
+            &item("import", "Import from Another Browser…", None),
         ],
     );
     let edit = Submenu::with_items(
@@ -557,6 +559,7 @@ pub fn build_menu() {
             &item("adblock", "Turn Ad Blocking On/Off", None),
             &item("stats", "Blocking Statistics", Some("Cmd+Shift+B")),
             &item("downloads", "Downloads", Some("Cmd+J")),
+            &item("passwords", "Passwords", None),
             &sep(),
             &PredefinedMenuItem::fullscreen(None),
         ],
@@ -803,6 +806,8 @@ impl App {
             "adblock" => self.toggle_adblock(),
             "stats" => self.open_page(STATS),
             "downloads" => self.toggle_downloads(),
+            "passwords" => self.open_page(crate::pw_ui::PASSWORDS),
+            "import" => self.open_page(crate::pw_ui::IMPORT),
             "next_tab" | "next_tab2" => self.key("tab"),
             "prev_tab" | "prev_tab2" => self.key("stab"),
             "help" => self.new_tab("https://github.com/serdevir91/ferrow"),
