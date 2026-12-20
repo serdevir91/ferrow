@@ -43,8 +43,8 @@ data class SyncShadow(val kind: String, val id: String, val updated: Long, val d
 
 /** The stores of one profile. */
 interface SyncLocal {
-    /** Current rows of [kinds]. Passwords need [pwKey] (ids and fingerprints). */
-    fun items(kinds: Set<String>, me: String, pwKey: ByteArray?): List<SyncItem>
+    /** Current rows of [kinds]; history only with `last` >= [historySince]. Passwords need [pwKey] (ids and fingerprints). */
+    fun items(kinds: Set<String>, me: String, pwKey: ByteArray?, historySince: Long): List<SyncItem>
     /** Upserts or deletes ([SyncRecord.deleted]) the records in the stores; returns key -> local key of each written row. */
     fun apply(records: List<SyncRecord>, pwKey: ByteArray?): Map<String, String>
 }
@@ -116,7 +116,7 @@ class SyncRun(
         val kinds = cfg.kinds.filter { it in SyncKinds.KNOWN && (it != SyncKinds.PASSWORD || pass != null) }.toSet()
         val pwKey = pass?.let { SyncIds.key(it) }
         val old = shadow.load()
-        val items = local.items(kinds, cfg.me, pwKey)
+        val items = local.items(kinds, cfg.me, pwKey, SyncEngine.historyCutoff(now))
         val records = SyncEngine.localRecords(items, old, kinds, cfg.me, now)
 
         val localJson = JSONArray().apply { records.forEach { put(it.json()) } }.toString()
@@ -166,6 +166,9 @@ object SyncEngine {
         SyncKinds.TAB to listOf("url", "title"),
     )
 
+    /** History older than this is neither read nor deleted (same 90 days as the core). */
+    fun historyCutoff(now: Long) = now - 90L * 24 * 60 * 60 * 1000
+
     /** True when [owner]'s tab id. */
     fun isMyTab(id: String, me: String) = id.startsWith("$me:")
 
@@ -199,6 +202,8 @@ object SyncEngine {
                 s.kind !in kinds -> {}
                 s.kind == SyncKinds.TAB && !isMyTab(s.id, me) -> if (!s.deleted) out.add(SyncRecord(s.kind, s.id, s.updated, false, parse(s.data)))
                 s.deleted -> out.add(SyncRecord(s.kind, s.id, s.updated, true, null))
+                // Aged out of the 90-day window (not deleted): drop it, a tombstone would delete it elsewhere.
+                s.kind == SyncKinds.HISTORY && historyLast(s) < historyCutoff(now) -> {}
                 else -> out.add(SyncRecord(s.kind, s.id, maxOf(now, s.updated + 1), true, null))
             }
         }
@@ -233,6 +238,8 @@ object SyncEngine {
         }
         return out.values.toList()
     }
+
+    private fun historyLast(s: SyncShadow): Long = (parse(s.data) as? JSONObject)?.optLong("last", s.updated) ?: s.updated
 
     /** Whether the store row still equals the shadow record (only keys the record has are compared). */
     fun unchanged(it: SyncItem, s: SyncShadow): Boolean {

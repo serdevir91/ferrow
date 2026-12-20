@@ -137,10 +137,10 @@ class Store private constructor(ctx: Context, name: String) : SQLiteOpenHelper(c
     fun deleteHistory(url: String) { writableDatabase.delete("history", "url=?", arrayOf(url)); Sync.touch() }
     fun clearHistory() { writableDatabase.delete("history", null, null); Sync.touch() }
 
-    /** History visited since [since], newest first, at most [limit] rows (sync). */
-    fun historyForSync(since: Long, limit: Int): List<Visit> {
+    /** History visited since [since], newest first (sync; the core caps the count). */
+    fun historyForSync(since: Long): List<Visit> {
         val out = ArrayList<Visit>()
-        readableDatabase.rawQuery("SELECT url,title,visits,last FROM history WHERE last>=? ORDER BY last DESC LIMIT $limit", arrayOf(since.toString())).use { c ->
+        readableDatabase.rawQuery("SELECT url,title,visits,last FROM history WHERE last>=? ORDER BY last DESC", arrayOf(since.toString())).use { c ->
             while (c.moveToNext()) out.add(Visit(c.getString(0), c.getString(1) ?: "", c.getInt(2), c.getLong(3)))
         }
         return out

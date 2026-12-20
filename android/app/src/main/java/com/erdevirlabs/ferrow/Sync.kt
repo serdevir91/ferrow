@@ -180,6 +180,7 @@ object Sync {
                 val email = account()
                 prefs().edit().remove("account").remove("lastSync").remove("error").remove("devices").remove("uploadHash").commit()
                 enabled = false
+                main.post { main.removeCallbacks(soon); main.removeCallbacks(periodic); firstChange = 0 }
                 ShadowDb.get(app).replace(emptyList())
                 cacheDir().deleteRecursively()
                 cancelJob(app, Profile.slot)
@@ -362,6 +363,24 @@ class ShadowDb private constructor(ctx: Context, name: String) : SQLiteOpenHelpe
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {}
 
+    override fun onOpen(db: SQLiteDatabase) {
+        // Notes from other devices: sync id -> local note id. Survives sign-out and the Notes switch
+        // (the shadow does not), so a note never comes back as a second copy; only Profile.wipe drops it.
+        if (!db.isReadOnly) db.execSQL("CREATE TABLE IF NOT EXISTS noteids(sid TEXT PRIMARY KEY, lid TEXT NOT NULL)")
+    }
+
+    /** Sync id -> local note id of notes that came from other devices. */
+    fun noteIds(): Map<String, String> {
+        val out = HashMap<String, String>()
+        writableDatabase.rawQuery("SELECT sid,lid FROM noteids", null).use { c -> while (c.moveToNext()) out[c.getString(0)] = c.getString(1) }
+        return out
+    }
+
+    fun setNoteId(sid: String, lid: String?) {
+        if (lid == null) writableDatabase.delete("noteids", "sid=?", arrayOf(sid))
+        else writableDatabase.insertWithOnConflict("noteids", null, ContentValues().apply { put("sid", sid); put("lid", lid) }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
     private fun rows(sql: String, args: Array<String>?): List<SyncShadow> {
         val out = ArrayList<SyncShadow>()
         readableDatabase.rawQuery(sql, args).use { c ->
@@ -373,9 +392,6 @@ class ShadowDb private constructor(ctx: Context, name: String) : SQLiteOpenHelpe
     override fun load(): Map<String, SyncShadow> = rows("SELECT kind,id,updated,deleted,data,lid,fp FROM shadow", null).associateBy { it.key }
 
     fun tabs(): List<SyncShadow> = rows("SELECT kind,id,updated,deleted,data,lid,fp FROM shadow WHERE kind='tab' AND deleted=0 ORDER BY id", null)
-
-    /** Note sync id -> local note id and back. */
-    fun notes(): List<SyncShadow> = rows("SELECT kind,id,updated,deleted,data,lid,fp FROM shadow WHERE kind='note'", null)
 
     override fun replace(rows: Collection<SyncShadow>) {
         val db = writableDatabase
@@ -427,14 +443,14 @@ class FileCache(private val dir: File) : SyncCache {
 class AndroidLocal(private val ctx: Context, private val shadow: ShadowDb) : SyncLocal {
     private val store = Store.get(ctx)
 
-    override fun items(kinds: Set<String>, me: String, pwKey: ByteArray?): List<SyncItem> {
+    override fun items(kinds: Set<String>, me: String, pwKey: ByteArray?, historySince: Long): List<SyncItem> {
         val out = ArrayList<SyncItem>()
         if (SyncKinds.BOOKMARK in kinds) for (b in store.allBookmarks())
             out.add(SyncItem(SyncKinds.BOOKMARK, b.url, b.url, JSONObject().put("url", b.url).put("title", b.title).put("created", b.time), b.time, 0))
-        if (SyncKinds.HISTORY in kinds) for (h in store.historyForSync(System.currentTimeMillis() - 90L * 86_400_000L, 50_000))
+        if (SyncKinds.HISTORY in kinds) for (h in store.historyForSync(historySince))
             out.add(SyncItem(SyncKinds.HISTORY, h.url, h.url, JSONObject().put("url", h.url).put("title", h.title).put("visits", h.visits).put("last", h.last), h.last, h.last))
         if (SyncKinds.NOTE in kinds) {
-            val ids = shadow.notes().filter { it.lid.isNotEmpty() }.associate { it.lid to it.id }
+            val ids = shadow.noteIds().entries.associate { (sid, lid) -> lid to sid }
             for (n in Notes.list(ctx)) {
                 val lid = n.id.toString()
                 out.add(SyncItem(SyncKinds.NOTE, ids[lid] ?: "$me-$lid", lid,
@@ -487,18 +503,23 @@ class AndroidLocal(private val ctx: Context, private val shadow: ShadowDb) : Syn
     }
 
     private fun applyNotes(recs: List<SyncRecord>, lids: MutableMap<String, String>) {
-        val byId = shadow.notes().filter { it.lid.isNotEmpty() }.associate { it.id to it.lid }
+        val byId = shadow.noteIds()
         val list = Notes.list(ctx).toMutableList()
         val me = Sync.device()
         for (r in recs) {
             val lid = byId[r.id]?.toLongOrNull() ?: r.id.removePrefix("$me-").takeIf { r.id.startsWith("$me-") }?.toLongOrNull()
-            if (r.deleted) { if (lid != null) list.removeAll { it.id == lid }; continue }
+            if (r.deleted) {
+                if (lid != null) list.removeAll { it.id == lid }
+                shadow.setNoteId(r.id, null)
+                continue
+            }
             val d = r.data as? JSONObject ?: JSONObject()
             val id = lid ?: newNoteId(r.id, list)
             val n = Notes.Note(id, d.optString("text"), d.optString("url"), d.optString("title"), d.optLong("time", r.updated))
             val i = list.indexOfFirst { it.id == id }
             if (i >= 0) list[i] = n else list.add(n)
             lids[r.key] = id.toString()
+            if (!r.id.startsWith("$me-")) shadow.setNoteId(r.id, id.toString())
         }
         Notes.write(ctx, list.sortedByDescending { it.time }, touch = false)
     }

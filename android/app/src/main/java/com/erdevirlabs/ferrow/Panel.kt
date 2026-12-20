@@ -127,7 +127,7 @@ class Panel(private val ui: Ui, private val host: PanelHost) {
     private fun notes() {
         sheet.item(R.drawable.ic_add, "New note", if (host.currentUrl.startsWith("http")) "Can include a link to this page" else null, parent = content) { editNote(null) }
         val list = Notes.list(ctx)
-        if (list.isEmpty()) empty("Notes stay on this device. Write down ideas, codes or links.")
+        if (list.isEmpty()) empty("Write down ideas, codes or links. With Sync on, notes also reach your other devices.")
         list.forEach { n ->
             val first = n.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "(empty)"
             val sub = listOfNotNull(DateUtils.getRelativeTimeSpanString(n.time).toString(), n.url.takeIf { it.isNotEmpty() }?.let { Prefs.host(it) }).joinToString(" · ")

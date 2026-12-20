@@ -29,16 +29,18 @@ class MemDevice(val me: String, val name: String = me) : SyncLocal, SyncShadowSt
     var passphrase: String? = null
     var lastUpload: String? = null
     var nextNote = 1L
+    /** Like ShadowDb.noteids: sync id -> local id of notes from other devices, kept across sign-out. */
+    val noteIds = HashMap<String, String>()
 
     override fun load() = shadowRows
     override fun replace(rows: Collection<SyncShadow>) { shadowRows = rows.associateBy { it.key } }
 
-    override fun items(kinds: Set<String>, me: String, pwKey: ByteArray?): List<SyncItem> {
+    override fun items(kinds: Set<String>, me: String, pwKey: ByteArray?, historySince: Long): List<SyncItem> {
         val out = ArrayList<SyncItem>()
         if (SyncKinds.BOOKMARK in kinds) bookmarks.forEach { (u, v) -> out.add(SyncItem(SyncKinds.BOOKMARK, u, u, JSONObject().put("url", u).put("title", v.first).put("created", v.second), v.second, 0)) }
-        if (SyncKinds.HISTORY in kinds) history.forEach { (u, v) -> out.add(SyncItem(SyncKinds.HISTORY, u, u, JSONObject().put("url", u).put("title", v.first).put("visits", v.second).put("last", v.third), v.third, v.third)) }
+        if (SyncKinds.HISTORY in kinds) history.filter { it.value.third >= historySince }.forEach { (u, v) -> out.add(SyncItem(SyncKinds.HISTORY, u, u, JSONObject().put("url", u).put("title", v.first).put("visits", v.second).put("last", v.third), v.third, v.third)) }
         if (SyncKinds.NOTE in kinds) {
-            val ids = shadowRows.values.filter { it.kind == SyncKinds.NOTE && it.lid.isNotEmpty() }.associate { it.lid to it.id }
+            val ids = noteIds.entries.associate { (sid, lid) -> lid to sid }
             notes.forEach { (id, n) -> out.add(SyncItem(SyncKinds.NOTE, ids[id.toString()] ?: "$me-$id", id.toString(), JSONObject().put("text", n.text).put("url", "").put("title", "").put("time", n.time), n.time, n.time)) }
         }
         if (SyncKinds.PASSWORD in kinds && pwKey != null) logins.forEach { (k, l) ->
@@ -51,7 +53,6 @@ class MemDevice(val me: String, val name: String = me) : SyncLocal, SyncShadowSt
 
     override fun apply(records: List<SyncRecord>, pwKey: ByteArray?): Map<String, String> {
         val lids = HashMap<String, String>()
-        val noteIds = shadowRows.values.filter { it.kind == SyncKinds.NOTE && it.lid.isNotEmpty() }.associate { it.id to it.lid }
         for (r in records) {
             val d = r.data as? JSONObject
             when (r.kind) {
@@ -59,10 +60,11 @@ class MemDevice(val me: String, val name: String = me) : SyncLocal, SyncShadowSt
                 SyncKinds.HISTORY -> if (r.deleted) history.remove(r.id) else history[r.id] = Triple(d!!.optString("title"), d.optInt("visits", 1), d.optLong("last"))
                 SyncKinds.NOTE -> {
                     val lid = noteIds[r.id]?.toLong() ?: r.id.removePrefix("$me-").takeIf { r.id.startsWith("$me-") }?.toLong()
-                    if (r.deleted) { lid?.let { notes.remove(it) } } else {
+                    if (r.deleted) { lid?.let { notes.remove(it) }; noteIds.remove(r.id) } else {
                         val id = lid ?: (1000 + nextNote++)
                         notes[id] = Note(d!!.optString("text"), d.optLong("time"))
                         lids[r.key] = id.toString()
+                        if (!r.id.startsWith("$me-")) noteIds[r.id] = id.toString()
                     }
                 }
                 SyncKinds.PASSWORD -> {
@@ -255,6 +257,46 @@ class SyncCycleTest {
         val rec = (0 until snap.getJSONArray("records").length()).map { snap.getJSONArray("records").getJSONObject(it) }.first { it.getString("id") == "https://w.test/" }
         assertEquals("W renamed", rec.getJSONObject("data").getString("title"))
         assertEquals("Work", rec.getJSONObject("data").getString("folder"))
+    }
+
+    @Test fun historyThatAgesOutIsNotDeletedElsewhere() {
+        need()
+        val d = drive()
+        d.findFolder()?.let { d.delete(it) }
+        val day = 86_400_000L
+        var t = 1_800_000_000_000L
+        val a = MemDevice("aaaa")
+        val b = MemDevice("bbbb")
+        a.history["https://old.test/"] = Triple("Old", 1, t)
+        a.sync(d, t)
+        b.sync(d, ++t)
+        assertEquals("Old", b.history["https://old.test/"]?.first)
+        // 91 days later: the entry left both windows; neither side may send a tombstone for it.
+        t += 91 * day
+        a.sync(d, t)
+        b.sync(d, ++t)
+        assertTrue(a.shadowRows.values.none { it.kind == SyncKinds.HISTORY })
+        assertEquals("Old", b.history["https://old.test/"]?.first)
+        assertEquals("Old", a.history["https://old.test/"]?.first)
+    }
+
+    @Test fun noteFromAnotherDeviceIsNotDuplicatedAfterSignOut() {
+        need()
+        val d = drive()
+        d.findFolder()?.let { d.delete(it) }
+        var t = 1_800_000_000_000L
+        val a = MemDevice("aaaa")
+        val b = MemDevice("bbbb")
+        a.notes[5] = MemDevice.Note("one note", t)
+        a.sync(d, t)
+        b.sync(d, ++t)
+        assertEquals(1, b.notes.size)
+        b.shadowRows = emptyMap(); b.lastUpload = null // sign out + sign in again
+        b.sync(d, ++t)
+        a.sync(d, ++t)
+        b.sync(d, ++t)
+        assertEquals(1, a.notes.size)
+        assertEquals(1, b.notes.size)
     }
 
     @Test fun expiredTokenIsRefreshedOnce() {
