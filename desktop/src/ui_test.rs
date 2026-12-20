@@ -1,4 +1,4 @@
-//! Scripted UI messages for screenshots and frame captures (`scripts/panel_frames.py`).
+//! Scripted UI messages for screenshots and frame captures.
 //!
 //! `FERROW_UI_SCRIPT=<file>` is read only together with `FERROW_DATA` (a test data folder), so a
 //! normal start never looks at it. Each line of the file is `<ms after start> <target> <json>`;

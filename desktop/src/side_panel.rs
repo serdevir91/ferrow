@@ -3,7 +3,7 @@
 //! (docked right, `Views::dock`, not saved). One panel at a time: opening another replaces it,
 //! its button again closes it.
 //!
-//! Adding a panel (the AI chat, say): a new [`Kind`] with its `key`, `url` and `full_page`, the
+//! Adding a panel (the AI chat, say): a new [`Kind`] with its `key`, `url` and full page (`open_side`), the
 //! page in `serve()`, and its pushes in [`App::fill_panel`]. Opening, closing, motion, resizing
 //! and the narrow-window fallback come with the slot.
 //!
