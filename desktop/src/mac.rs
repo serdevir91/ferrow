@@ -450,6 +450,11 @@ pub fn white_base(view: &WebView, on: bool) {
 pub fn attach_rules(view: &WebView) {
     let manager = view.manager();
     unsafe { manager.removeAllContentRuleLists() };
+    add_rules(&manager);
+}
+
+/// The compiled rule lists for a script controller without any.
+pub fn add_rules(manager: &objc2_web_kit::WKUserContentController) {
     // Extensions' declarativeNetRequest rules apply whether Ferrow's ad blocking is on or not.
     for l in crate::ext::rt_mac::rule_lists() {
         unsafe { manager.addContentRuleList(&l) };
@@ -950,7 +955,7 @@ fn stat_kind(kind: &str) -> usize {
     }
 }
 
-fn host(url: &str) -> &str {
+pub fn host(url: &str) -> &str {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     let h = rest.split(['/', '?', '#']).next().unwrap_or_default();
     h.rsplit_once('@').map(|(_, h)| h).unwrap_or(h).split(':').next().unwrap_or_default()

@@ -22,6 +22,7 @@
 <div id="src" draggable="true" style="width:80px">Card</div><div id="dst" style="width:200px;height:40px;border:1px solid #888">Drop card here</div>
 <div id="list" style="height:60px;width:200px;overflow:auto"><div style="height:1000px">Long list</div></div>
 <div id="late"></div><button id="hidb" style="display:none">Hidden</button>
+<button id="pop">Continue with popup</button>
 <div class="row">Alpha <button>Open</button></div><div class="row">Beta <button>Open</button></div>
 <script>
 function out(t){document.getElementById('out').textContent=t}
@@ -37,6 +38,9 @@ only('ti','keydown',function(e){out('key '+(e.metaKey||e.ctrlKey?'mod+':'')+e.ke
 var model='',ed=document.getElementById('ed');function show(){ed.textContent=model;var r=document.createRange();r.selectNodeContents(ed);r.collapse(false);var s=getSelection();s.removeAllRanges();s.addRange(r)}
 ed.addEventListener('beforeinput',function(e){e.preventDefault();if(!e.isTrusted)return;var all=String(getSelection())===model;if(e.inputType==='insertText')model=(all?'':model)+(e.data||'');else if(e.inputType.indexOf('delete')===0)model=all?'':model.slice(0,-1);show()});
 only('pick','click',function(){var i=document.createElement('input');i.type='file';i.accept='video/*';i.onchange=function(){out('picked '+i.files[0].name+':'+i.files[0].size)};i.oncancel=function(){out('pick cancelled')};i.click()});
+// A sign-in popup: it answers through window.opener and closes itself.
+document.getElementById('pop').onclick=function(){var w=window.open('popup.html','signin','width=420,height=360');var t=setInterval(function(){if(w&&w.closed){clearInterval(t);out(document.getElementById('out').textContent+' closed')}},100)};
+addEventListener('message',function(e){if(e.origin===location.origin&&e.data&&e.data.token)out('popup token '+e.data.token)});
 only('sw','click',function(e){e.target.setAttribute('aria-checked',e.target.getAttribute('aria-checked')!=='true')});
 document.getElementById('sel').onchange=function(e){out('colour '+e.target.value)};
 var kn=document.getElementById('knob'),dr=null;kn.onmousedown=function(e){if(e.isTrusted)dr=e.clientX;e.preventDefault()};onmousemove=function(e){if(dr!=null&&e.isTrusted)kn.style.left=Math.max(0,Math.min(280,e.clientX-dr))+'px'};onmouseup=function(){if(dr!=null)out('knob '+Math.round(parseFloat(kn.style.left)));dr=null};

@@ -43,6 +43,7 @@ mod secure;
 mod import;
 #[cfg(not(feature = "mas"))]
 mod browsers;
+mod page_popup;
 mod pw_js;
 mod pw_ui;
 #[cfg(windows)]
@@ -60,10 +61,10 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
 use wry::http::{Request, Response};
-use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
+use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 #[cfg(not(feature = "mas"))]
-const VERSION: &str = "0.0.23-beta";
+const VERSION: &str = "0.0.24-beta";
 /// The App Store has its own version numbers (no "beta"): scripts/build_mas.sh sets it.
 #[cfg(feature = "mas")]
 const VERSION: &str = env!("FERROW_MAS_VERSION");
@@ -101,6 +102,8 @@ enum Ev {
     Title(u32, String),
     /// A page asked for a new window: (url, opener tab id).
     Open(String, u32),
+    /// A popup window of a page was closed (`page_popup.rs`).
+    PopupClosed,
     /// A tab started a download: (tab id, url, file name the webview suggested).
     Download(u32, String, String),
     /// Passwords and import (`pw_ui.rs`).
@@ -460,10 +463,7 @@ impl App {
             .with_document_title_changed_handler(move |t| {
                 let _ = p3.send_event(Ev::Title(id, t));
             })
-            .with_new_window_req_handler(move |url, _| {
-                let _ = p4.send_event(Ev::Open(url, id));
-                NewWindowResponse::Deny
-            })
+            .with_new_window_req_handler(move |url, f| page_popup::request(&p4, id, url, &f))
             .with_download_started_handler(move |url, path| {
                 // http(s) goes to Ferrow's engine (cookies are read in the event loop, not here).
                 downloads::intercept(&url, path, |hint| {
@@ -600,6 +600,7 @@ impl App {
     }
 
     fn render(&self) {
+        page_popup::FRONT.store(self.tabs.get(self.active).map_or(u32::MAX, |t| t.id), std::sync::atomic::Ordering::Relaxed);
         let tabs: Vec<_> = self
             .tabs
             .iter()
@@ -1056,6 +1057,16 @@ fn show_behind(window: &Window) {
     window.set_visible(true);
 }
 
+fn import_logins(data: &std::path::Path, file: &std::path::Path) -> Result<String, String> {
+    let d = import::read_file(file, &data.join("import-tmp"), None).map_err(|e| match e {
+        import::FileError::Other(e) => e,
+        _ => "only CSV files work here".to_string(),
+    })?;
+    let mut v = vault::Vault::open(data, secure::keys(data))?;
+    let n = v.import(&d.logins)?;
+    Ok(format!("added {}, updated {}, already there {}, kept {}, skipped {}", n.added, n.updated, n.present, n.kept, n.skipped + d.skipped))
+}
+
 fn main() {
     #[cfg_attr(not(feature = "mas"), allow(unused_mut))]
     let mut args: Vec<String> = std::env::args().collect();
@@ -1076,6 +1087,19 @@ fn main() {
     }
     if args.iter().any(|a| a == "--quit") {
         std::process::exit(agent::quit(&data));
+    }
+    // `--import-logins <file.csv>`: adds another browser's password export to this profile. Prints counts only.
+    if let Some(f) = args.iter().position(|a| a == "--import-logins").and_then(|i| args.get(i + 1)) {
+        std::process::exit(match import_logins(&data, std::path::Path::new(f)) {
+            Ok(n) => {
+                println!("{n}");
+                0
+            }
+            Err(e) => {
+                eprintln!("ferrow: {e}");
+                1
+            }
+        });
     }
     // `--automation`: a script starts, drives and ends this Ferrow. Behind other windows, no
     // questions, no session (neither opened nor saved), AI agent bridge on.
@@ -1431,6 +1455,7 @@ fn main() {
                         app.render();
                     }
                 }
+                Ev::PopupClosed => page_popup::sweep(),
                 Ev::Open(url, opener) => {
                     // Links from an incognito tab stay incognito.
                     let private = app.index_of(opener).is_some_and(|i| app.tabs[i].private);

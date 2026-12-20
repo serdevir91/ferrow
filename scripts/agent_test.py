@@ -333,6 +333,13 @@ def main() -> int:
         pass
 
     native(tool, out, check, f1, f3)
+    if a.cold:  # with --automation popups are background tabs
+        tool("click", text="Continue with popup")
+        for _ in range(100):
+            if "closed" in out():
+                break
+            time.sleep(0.1)
+        check("popup token abc123 closed" in out(), f"a sign-in popup answers through window.opener and closes: {out()}")
     frames(tool, check, base)
     print("--- the same in a background tab")
     other = tool("open_tab", url=base + "frame.html")
