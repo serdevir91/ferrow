@@ -25,6 +25,24 @@ object SyncKinds {
     const val TAB = "tab"
     val KNOWN = setOf(BOOKMARK, HISTORY, NOTE, PASSWORD, TAB)
 
+    // Items (`ferrow_core::items`, docs/ARCHITECTURE.md "Sync items"); the toggles are HOME_PAGE and SETTINGS.
+    const val HOME = "home"
+    const val TODO = "todo"
+    const val SETTING = "setting"
+    const val SITE = "site"
+    const val SCRIPT = "script"
+    const val EXTENSION = "extension"
+    /** Toggle (not a record kind): new tab page and to-dos. */
+    const val HOME_PAGE = "homepage"
+    /** Toggle: settings, site lists, scripts, extensions. */
+    const val SETTINGS = "settings"
+    /** Missing items of these are deletions; the rest of the shadow is passed on. */
+    val OWNED = listOf(HOME, TODO, SCRIPT, EXTENSION, "$SITE\nallow:", "$SITE\nneverpw:", "$SITE\nlist:")
+
+    /** Item kinds of the enabled toggles. */
+    fun items(toggles: Set<String>): List<String> =
+        (if (HOME_PAGE in toggles) listOf(HOME, TODO) else emptyList()) + (if (SETTINGS in toggles) listOf(SETTING, SITE, SCRIPT, EXTENSION) else emptyList())
+
     fun key(kind: String, id: String) = "$kind\u0000$id"
 }
 
@@ -47,6 +65,18 @@ interface SyncLocal {
     fun items(kinds: Set<String>, me: String, pwKey: ByteArray?, historySince: Long): List<SyncItem>
     /** Upserts or deletes ([SyncRecord.deleted]) the records in the stores; returns key -> local key of each written row. */
     fun apply(records: List<SyncRecord>, pwKey: ByteArray?): Map<String, String>
+
+    /** Item stores of [kinds]: {"items":[{kind,id,data,default}], "home":{layout,default,todos,picture}} (home only with "home"). */
+    fun itemsOf(kinds: List<String>): JSONObject = JSONObject()
+    /** Applies item records; [home] = {"layout","todos"} worked out by the core when home or to-do records came. */
+    fun applyItems(records: List<SyncRecord>, home: JSONObject?) {}
+    /** The new tab picture file's bytes, or null. */
+    fun picture(): ByteArray? = null
+    /** Another device's picture, applied with the next [applyItems]. */
+    fun pictureIn(bytes: ByteArray) {}
+    /** Echo state of the items (`items::State` JSON). */
+    fun itemState(): String = "{}"
+    fun saveItemState(s: String) {}
 }
 
 interface SyncShadowStore {
@@ -102,7 +132,17 @@ class SyncRun(
     private val cfg: SyncConfig,
     private val merge: (String, Array<ByteArray>, String, Long, String?) -> String = Native::syncMerge,
     private val encode: (String, String?) -> ByteArray? = Native::syncEncode,
+    private val items: (String) -> String = Native::syncItems,
 ) {
+    private fun call(req: JSONObject): JSONObject {
+        val o = JSONObject(items(req.toString()))
+        if (o.has("error")) throw IllegalStateException("sync items: ${o.optString("error")}")
+        return o
+    }
+
+    private fun rows(list: Collection<SyncShadow>) = JSONArray().apply { list.forEach { put(SyncRecord(it.kind, it.id, it.updated, it.deleted, if (it.deleted) null else SyncEngine.parse(it.data)).json()) } }
+    private fun recs(list: Collection<SyncRecord>) = JSONArray().apply { list.forEach { put(it.json()) } }
+
     fun run(now: Long, lastUpload: String?): SyncResult {
         val folder = drive.findOrCreateFolder()
         val files = drive.list(folder)
@@ -117,14 +157,33 @@ class SyncRun(
         val pwKey = pass?.let { SyncIds.key(it) }
         val old = shadow.load()
         val items = local.items(kinds, cfg.me, pwKey, SyncEngine.historyCutoff(now))
-        val records = SyncEngine.localRecords(items, old, kinds, cfg.me, now)
-
-        val localJson = JSONArray().apply { records.forEach { put(it.json()) } }.toString()
+        // Item kinds: the core diffs them (same code as the desktop); the old rules never see them.
+        val ik = SyncKinds.items(cfg.kinds)
+        val itemRows = old.values.filter { it.kind in ik }
+        val records = SyncEngine.localRecords(items, old.filterValues { it.kind !in ik }, kinds, cfg.me, now)
+        val state = try { JSONObject(local.itemState()) } catch (e: Exception) { JSONObject() }
+        var home: JSONObject? = null
+        var pic: Pair<String, ByteArray>? = null
+        val localArr = JSONArray().apply { records.forEach { put(it.json()) } }
+        if (ik.isNotEmpty()) {
+            val src = local.itemsOf(ik)
+            home = src.optJSONObject("home")
+            if (home != null) {
+                val b = if (home.opt("picture") is JSONObject) local.picture() else null
+                if (b != null) { pic = pictureName(b) to b; home.getJSONObject("picture").put("file", pic.first) } else home.put("picture", JSONObject.NULL)
+            }
+            val req = JSONObject().put("op", "diff").put("kinds", JSONArray(ik)).put("state", state).put("home", home ?: JSONObject.NULL)
+                .put("items", src.optJSONArray("items") ?: JSONArray()).put("shadow", rows(itemRows)).put("owned", JSONArray(SyncKinds.OWNED)).put("now", now)
+            val out = call(req).getJSONArray("records")
+            for (i in 0 until out.length()) localArr.put(out.get(i))
+        }
+        val localJson = localArr.toString()
         val out = JSONObject(merge(localJson, remotes.toTypedArray(), cfg.me, now, pass))
         if (out.has("error") && !out.has("upload")) throw IllegalStateException("sync merge: ${out.optString("message")}")
         val allowed = { r: SyncRecord -> r.kind !in SyncKinds.KNOWN || r.kind in kinds }
-        val apply = out.getJSONArray("apply_local").records().filter(allowed)
+        val apply = out.getJSONArray("apply_local").records().filter(allowed).toMutableList()
         val upload = out.getJSONArray("upload").records().filter(allowed)
+        if (ik.isNotEmpty()) pictures(apply, upload, itemRows, state, ik, pic, folder, files)
         val errors = LinkedHashMap<String, String>()
         out.optJSONArray("errors")?.let { a ->
             for (i in 0 until a.length()) {
@@ -134,7 +193,21 @@ class SyncRun(
             }
         }
 
-        val lids = if (apply.isEmpty()) emptyMap() else local.apply(apply, pwKey)
+        val lids = if (apply.isEmpty()) emptyMap() else local.apply(apply.filter { it.kind !in ik }, pwKey)
+        if (ik.isNotEmpty()) {
+            val itemApply = apply.filter { it.kind in ik }
+            val after = recs(upload.filter { it.kind in ik })
+            if (itemApply.isNotEmpty()) {
+                val h = if (home != null && itemApply.any { it.kind == SyncKinds.HOME || it.kind == SyncKinds.TODO })
+                    call(JSONObject().put("op", "apply").put("kinds", JSONArray(ik)).put("state", state).put("home", home).put("shadow", after)
+                        .put("before", rows(itemRows)).put("records", recs(itemApply))) else null
+                local.applyItems(itemApply, h)
+            }
+            val now2 = local.itemsOf(ik)
+            val st = call(JSONObject().put("op", "settle").put("kinds", JSONArray(ik)).put("state", state).put("home", now2.optJSONObject("home") ?: JSONObject.NULL)
+                .put("items", now2.optJSONArray("items") ?: JSONArray()).put("shadow", after).put("records", recs(itemApply)))
+            local.saveItemState(st.getJSONObject("state").toString())
+        }
         // Shadow first (the stores already changed), then the upload: a failed upload is simply retried next time.
         val byKey = items.associateBy { SyncKinds.key(it.kind, it.id) }
         shadow.replace(SyncEngine.newShadow(upload, apply, old, byKey, lids, kinds, cfg.me, pwKey))
@@ -154,6 +227,44 @@ class SyncRun(
     }
 
     private fun JSONArray.records(): List<SyncRecord> = (0 until length()).map { SyncRecord.of(getJSONObject(it)) }
+
+    private fun live(r: SyncRecord?): String? = (r?.takeIf { !it.deleted }?.data as? JSONObject)?.optString("file")?.takeIf { isPictureName(it) }
+
+    /**
+     * The new tab picture lies next to the sync files: ours is uploaded once, another device's is downloaded
+     * and applied together with the layout, the one we replaced is deleted.
+     */
+    private fun pictures(apply: MutableList<SyncRecord>, upload: List<SyncRecord>, before: List<SyncShadow>, state: JSONObject,
+                         ik: List<String>, pic: Pair<String, ByteArray>?, folder: String, files: List<SyncDrive.File>) {
+        if (SyncKinds.HOME !in ik) return
+        fun isPic(kind: String, id: String) = kind == SyncKinds.HOME && id == PICTURE
+        val merged = live(upload.firstOrNull { isPic(it.kind, it.id) })
+        val mine = pic?.first
+        if (merged != null) {
+            if (merged == mine) {
+                if (files.none { it.name == merged }) drive.create(folder, merged, pic.second)
+            } else files.firstOrNull { it.name == merged && it.size <= MAX_PICTURE }?.let { f ->
+                val b = drive.download(f.id)
+                if (b.size <= MAX_PICTURE) {
+                    local.pictureIn(b)
+                    for (id in listOf(PICTURE, "layout")) if (apply.none { it.kind == SyncKinds.HOME && it.id == id })
+                        upload.firstOrNull { it.kind == SyncKinds.HOME && it.id == id && !it.deleted }?.let { apply.add(it) }
+                }
+            }
+        }
+        val adopted = state.optJSONArray("adopted")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
+        val old = before.firstOrNull { isPic(it.kind, it.id) && it.kind in adopted }?.let { live(SyncRecord(it.kind, it.id, it.updated, it.deleted, SyncEngine.parse(it.data))) }
+        if (old != null && old != merged && mine == merged) files.firstOrNull { it.name == old }?.let { f -> try { drive.delete(f.id) } catch (e: DriveException) { if (e.status != 404) throw e } }
+    }
+
+    companion object {
+        const val PICTURE = "picture"
+        const val MAX_PICTURE = 12L shl 20
+
+        /** Same as `ferrow_core::items::picture_name`. */
+        fun pictureName(jpeg: ByteArray) = "ferrow-bg-" + java.security.MessageDigest.getInstance("SHA-256").digest(jpeg).take(8).joinToString("") { "%02x".format(it) } + ".jpg"
+        fun isPictureName(n: String) = Regex("ferrow-bg-[0-9a-f]{16}\\.jpg").matches(n)
+    }
 }
 
 object SyncEngine {

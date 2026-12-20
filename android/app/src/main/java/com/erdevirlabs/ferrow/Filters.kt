@@ -68,7 +68,7 @@ object Filters {
 
     /** User rules in uBlock Origin / EasyList syntax ("My filters"). */
     fun myFilters(ctx: Context): String = File(dir(ctx), MY).takeIf { it.isFile }?.readText() ?: ""
-    fun setMyFilters(ctx: Context, text: String) { File(dir(ctx), MY).writeText(text); rebuild(ctx) }
+    fun setMyFilters(ctx: Context, text: String) { File(dir(ctx), MY).writeText(text); rebuild(ctx); Sync.touch() }
 
     /** Filter lists the user added by URL. */
     fun customLists(ctx: Context): List<String> =
@@ -81,6 +81,7 @@ object Filters {
             if (err == null) {
                 File(dir(ctx), CUSTOM).writeText((customLists(ctx) + url).distinct().joinToString("\n"))
                 build(ctx)
+                Sync.touch()
             }
             done(err)
         }
@@ -90,6 +91,7 @@ object Filters {
         File(dir(ctx), CUSTOM).writeText(customLists(ctx).filter { it != url }.joinToString("\n"))
         File(dir(ctx), customName(url)).delete()
         rebuild(ctx)
+        Sync.touch()
     }
 
     private fun customName(url: String) = "custom-" + Integer.toHexString(url.hashCode()) + ".txt"

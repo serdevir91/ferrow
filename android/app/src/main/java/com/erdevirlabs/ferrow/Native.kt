@@ -36,6 +36,9 @@ object Native {
      */
     external fun syncMerge(localJson: String, remotes: Array<ByteArray>, me: String, now: Long, passphrase: String?): String
 
+    /** Sync items (new tab page, settings, lists): `ferrow_core::items::items_json`. */
+    external fun syncItems(json: String): String
+
     /**
      * Sync file bytes for this device's snapshot JSON {"device","name","platform","written","records"}.
      * Password records are encrypted with [passphrase], or left out when it is null or "". null on bad input.

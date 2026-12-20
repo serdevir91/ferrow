@@ -45,7 +45,7 @@ open class SyncActivity : Activity() {
         rows = Rows(ui, screen.list)
         if (!Sync.available) { rows.note("Sync is not available in incognito."); return }
         if (!Sync.signedIn) {
-            rows.free(ui.emptyState(R.drawable.ic_sync, "The same Ferrow everywhere", "Bookmarks, history, open tabs, notes and passwords on all your phones and computers.").apply { setPadding(ui.dp(20), ui.dp(20), ui.dp(20), ui.dp(12)) })
+            rows.free(ui.emptyState(R.drawable.ic_sync, "The same Ferrow everywhere", "Bookmarks, history, open tabs, notes, the new tab page, settings and passwords on all your phones and computers.").apply { setPadding(ui.dp(20), ui.dp(20), ui.dp(20), ui.dp(12)) })
             rows.button("Sign in with Google") { signIn() }
             section("Where it is stored")
             rows.item("Your own Google Drive", "In a folder named \"Ferrow Sync\". Ferrow only sees the files it made there.", ui.tile(R.drawable.ic_lock, Screen.GREEN))
@@ -86,6 +86,8 @@ open class SyncActivity : Activity() {
                 SyncKinds.PASSWORD -> if (Sync.hasPassphrase()) "End-to-end encrypted with your sync passphrase" else "Needs a sync passphrase (below)"
                 SyncKinds.TAB -> "Your other devices can open this device's tabs"
                 SyncKinds.HISTORY -> "Last 90 days"
+                SyncKinds.HOME_PAGE -> "Shortcuts, widgets, background picture and to-dos"
+                SyncKinds.SETTINGS -> "Look and browsing settings, site lists, user scripts (arrive turned off) and Chrome Web Store extensions (offered on the Extensions screen)"
                 else -> null
             }
             toggle(label, sub, k in kinds) { on ->

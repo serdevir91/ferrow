@@ -32,6 +32,32 @@ class MemDevice(val me: String, val name: String = me) : SyncLocal, SyncShadowSt
     /** Like ShadowDb.noteids: sync id -> local id of notes from other devices, kept across sign-out. */
     val noteIds = HashMap<String, String>()
 
+    // Item stores (new tab page, settings): the same core calls as AndroidLocal, prefs in a map.
+    var layout: JSONObject = HomeModel.default()
+    var todos = JSONArray()
+    val prefs = HashMap<String, Any?>()
+    var items = "{}"
+
+    override fun itemsOf(kinds: List<String>): JSONObject {
+        val out = JSONArray()
+        val o = JSONObject().put("items", out)
+        if (SyncKinds.SETTING in kinds) SyncPrefs.items(prefs, out)
+        if (SyncKinds.HOME in kinds) o.put("home", JSONObject().put("layout", JSONObject(layout.toString())).put("default", HomeModel.default())
+            .put("todos", JSONArray(todos.toString())).put("picture", JSONObject.NULL))
+        return o
+    }
+
+    override fun applyItems(records: List<SyncRecord>, home: JSONObject?) {
+        val ed = MapEditor(prefs)
+        records.filter { it.kind == SyncKinds.SETTING && !it.deleted }.forEach { SyncPrefs.apply(ed, it.id, (it.data as? JSONObject)?.opt("value")) }
+        if (home != null) { layout = HomeModel.sanitize(home.getJSONObject("layout")); todos = home.getJSONArray("todos") }
+    }
+
+    override fun itemState() = items
+    override fun saveItemState(s: String) { items = s }
+
+    fun links() = HomeModel.objects(layout.opt("shortcuts")).map { it.getString("url") }
+
     override fun load() = shadowRows
     override fun replace(rows: Collection<SyncShadow>) { shadowRows = rows.associateBy { it.key } }
 
@@ -86,6 +112,57 @@ class MemDevice(val me: String, val name: String = me) : SyncLocal, SyncShadowSt
     /** Other devices' tabs from the shadow: device -> urls. */
     fun remoteTabs(): Map<String, List<String>> = shadowRows.values.filter { it.kind == SyncKinds.TAB && !SyncEngine.isMyTab(it.id, me) }
         .groupBy({ it.id.substringBefore(':') }, { JSONObject(it.data).getString("url") })
+}
+
+/** SharedPreferences.Editor over a map (JVM tests have no Android prefs). */
+class MapEditor(private val m: MutableMap<String, Any?>) : android.content.SharedPreferences.Editor {
+    override fun putString(k: String, v: String?) = apply { m[k] = v }
+    override fun putStringSet(k: String, v: MutableSet<String>?) = apply { m[k] = v }
+    override fun putInt(k: String, v: Int) = apply { m[k] = v }
+    override fun putLong(k: String, v: Long) = apply { m[k] = v }
+    override fun putFloat(k: String, v: Float) = apply { m[k] = v }
+    override fun putBoolean(k: String, v: Boolean) = apply { m[k] = v }
+    override fun remove(k: String) = apply { m.remove(k) }
+    override fun clear() = apply { m.clear() }
+    override fun commit() = true
+    override fun apply() {}
+}
+
+class SyncPrefsTest {
+    /** Every pref in Prefs.kt is synced, synced as sites, or named as this device's own: a new one cannot be forgotten. */
+    @Test fun everyPrefIsClassified() {
+        val root = File(System.getProperty("ferrow.root") ?: "../..")
+        val src = File(root, "android/app/src/main/java/com/erdevirlabs/ferrow/Prefs.kt").readText()
+        val keys = Regex("""by (?:str|bool|int|long)\("(\w+)"""").findAll(src).map { it.groupValues[1] }.toSet() +
+            Regex("""getStringSet\("(\w+)"""").findAll(src).map { it.groupValues[1] }
+        assertTrue(keys.size > 30)
+        val known = SyncPrefs.SYNCED.keys + SyncPrefs.COMMON.keys + SyncPrefs.AS_SITES + SyncPrefs.LOCAL
+        assertEquals(emptySet<String>(), keys - known)
+        assertTrue("maxLive" !in SyncPrefs.SYNCED)
+    }
+
+    @Test fun accentsAndTypes() {
+        assertEquals("sky", SyncPrefs.accentOf("#38BDF8"))
+        assertEquals("orange", SyncPrefs.accentOf("#FF7000"))
+        assertNull(SyncPrefs.accentOf("red"))
+        val m = HashMap<String, Any?>()
+        val ed = MapEditor(m)
+        assertTrue(SyncPrefs.apply(ed, "common.theme", "black"))
+        assertFalse(SyncPrefs.apply(ed, "common.theme", "neon"))
+        assertTrue(SyncPrefs.apply(ed, "android.textZoom", 999.0))
+        assertFalse(SyncPrefs.apply(ed, "android.adblock", "yes"))
+        assertFalse(SyncPrefs.apply(ed, "android.maxLive", 2))
+        assertFalse(SyncPrefs.apply(ed, "desktop.tabs", "left"))
+        assertEquals(mapOf("theme" to "black", "textZoom" to 300), m)
+        val out = JSONArray()
+        SyncPrefs.items(mapOf("accent" to "orange", "adblock" to false, "textZoom" to "bad"), out)
+        val byId = (0 until out.length()).map { out.getJSONObject(it) }.associateBy { it.getString("id") }
+        assertEquals("#FF7A1A", byId.getValue("common.accent").getJSONObject("data").get("value"))
+        assertFalse(byId.getValue("common.accent").getBoolean("default"))
+        assertTrue(byId.getValue("common.theme").getBoolean("default"))
+        assertFalse(byId.getValue("android.adblock").getBoolean("default"))
+        assertTrue("a wrong type counts as the default", byId.getValue("android.textZoom").getBoolean("default"))
+    }
 }
 
 class SyncEngineTest {
@@ -185,6 +262,41 @@ class SyncCycleTest {
         assertFalse(AccountPhoto.isPhoto("<svg xmlns='x'></svg>".toByteArray()))
         assertEquals("https://h/a=s256-c", AccountPhoto.sized("https://h/a=s96-c"))
         assertEquals("https://h/a?x=1", AccountPhoto.sized("https://h/a?x=1"))
+    }
+
+    @Test fun newTabPageAndSettingsTravel() {
+        need()
+        val d = drive()
+        d.findFolder()?.let { d.delete(it) }
+        val all = SyncKinds.KNOWN + SyncKinds.HOME_PAGE + SyncKinds.SETTINGS
+        val a = MemDevice("a1a1").apply { kinds = all }
+        val b = MemDevice("b2b2").apply { kinds = all }
+        var t = 1_800_000_000_000L
+        a.layout.getJSONArray("shortcuts").put(HomeModel.shortcut("Mine", "https://mine.test/"))
+        a.layout.put("align", "left")
+        a.todos.put(JSONObject().put("id", 1).put("text", "buy milk").put("done", false))
+        a.prefs["theme"] = "black"; a.prefs["accent"] = "orange"; a.prefs["textZoom"] = 120; a.prefs["maxLive"] = 3
+        a.sync(d, t)
+        b.sync(d, ++t)
+        assertEquals("https://mine.test/", b.links().last())
+        assertEquals(9, b.links().size)
+        assertEquals("left", b.layout.getString("align"))
+        assertEquals("buy milk", b.todos.getJSONObject(0).getString("text"))
+        assertEquals(mapOf("theme" to "black", "accent" to "orange", "textZoom" to 120), b.prefs)
+        // Quiet afterwards on both sides.
+        for (x in listOf(a, b, a, b)) {
+            val r = x.sync(d, ++t)
+            assertEquals(0, r.applied)
+            assertFalse("${x.me} uploads nothing new", r.uploaded)
+        }
+        // A removal and a to-do done on B reach A.
+        b.layout.put("shortcuts", JSONArray(HomeModel.objects(b.layout.get("shortcuts")).filter { it.getString("url") != "https://www.google.com" }))
+        b.todos.getJSONObject(0).put("done", true)
+        b.sync(d, ++t)
+        a.sync(d, ++t)
+        assertFalse("https://www.google.com" in a.links())
+        assertTrue(a.todos.getJSONObject(0).getBoolean("done"))
+        assertEquals(0, b.sync(d, ++t).applied)
     }
 
     @Test fun bookmarksHistoryNotesTabsPasswordsTravel() {

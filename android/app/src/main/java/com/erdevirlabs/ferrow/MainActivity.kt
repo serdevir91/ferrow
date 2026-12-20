@@ -107,6 +107,15 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     /** [container] with the native new tab page ([home]) over it. */
     private lateinit var pageArea: FrameLayout
     private var home: HomeView? = null
+    private var itemsSeen = Sync.itemsApplied
+    /** Settings or the new tab page came from another device: show them now. */
+    private val syncItems: () -> Unit = {
+        if (Sync.itemsApplied != itemsSeen && !isFinishing) {
+            itemsSeen = Sync.itemsApplied
+            applyPrefs()
+            home?.reload()
+        }
+    }
     /** The tab [home] was last shown for. */
     private var homeTab: Tab? = null
     private lateinit var address: EditText
@@ -1738,8 +1747,12 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         if (incognito) p = Prefs(this, true) // settings may have changed in the main process
         ExtRuntime.host = this
         Extensions.load(this)
+        itemsSeen = Sync.itemsApplied
         applyPrefs()
+        home?.reload()
         if (incognito) return
+        Sync.removeListener(syncItems)
+        Sync.addListener(syncItems)
         if (!Profile.isDefault) { Profile.label(this); return } // updates are checked by the default profile
         main.removeCallbacks(autoUpdateCheck)
         main.postDelayed(autoUpdateCheck, 4000)
@@ -2436,6 +2449,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     }
 
     override fun onDestroy() {
+        Sync.removeListener(syncItems)
         video.hidePlayer()
         tabs.forEach { it.view?.destroy() }
         suggest?.dismiss()

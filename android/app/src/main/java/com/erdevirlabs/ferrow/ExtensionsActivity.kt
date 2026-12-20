@@ -49,6 +49,12 @@ open class ExtensionsActivity : Activity() {
             sw.setOnCheckedChangeListener { _, on -> e.enabled = on; Extensions.setFlags(this, e) }
         }
 
+        val offers = Sync.extensionOffers()
+        if (offers.isNotEmpty()) {
+            section("On your other devices")
+            for ((id, name) in offers) item(name, "Chrome Web Store · tap to add it here too", null, R.drawable.ic_extension, Screen.SKY) { ExtInstall.fromStore(ui, id) { rebuild() } }
+        }
+
         section("Add")
         item("Chrome Web Store", "Open an extension's page and tap Add to Ferrow", null, R.drawable.ic_extension, Screen.SKY) { open("https://chromewebstore.google.com/") }
         item("Get user scripts", "Opens Greasy Fork; tap Install on a script", null, R.drawable.ic_globe, Screen.GREEN) { open("https://greasyfork.org/") }

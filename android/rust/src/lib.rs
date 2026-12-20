@@ -177,6 +177,15 @@ pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_syncMerge(
     out(&mut env, &r)
 }
 
+/// Sync items (`ferrow_core::items::items_json`): diff, apply and settle of the new tab page,
+/// settings and lists. JSON in, JSON out (`{"error"}` on bad input).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_syncItems(mut env: JNIEnv, _: JClass, input: JString) -> jstring {
+    let input = jstr(&mut env, &input);
+    let r = ferrow_core::items::items_json(&input);
+    out(&mut env, &r)
+}
+
 /// Sync file bytes for this device's snapshot JSON (`{"device","name","platform","written","records"}`).
 /// Passwords are encrypted with the passphrase, or left out without one. null on bad input.
 #[unsafe(no_mangle)]

@@ -56,7 +56,7 @@ object Sync {
 
     /** Kind toggles shown in the UI, in order. */
     val KINDS = listOf(SyncKinds.BOOKMARK to "Bookmarks", SyncKinds.HISTORY to "History", SyncKinds.TAB to "Open tabs",
-        SyncKinds.NOTE to "Notes", SyncKinds.PASSWORD to "Passwords")
+        SyncKinds.NOTE to "Notes", SyncKinds.HOME_PAGE to "New tab page", SyncKinds.SETTINGS to "Settings", SyncKinds.PASSWORD to "Passwords")
 
     private lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
@@ -86,7 +86,9 @@ object Sync {
             override fun onActivityDestroyed(act: Activity) {}
         })
         // Open tabs live in the session pref the browser writes after every tab change.
-        sessionListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (k == "session") touch() }
+        sessionListener = SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
+            if (k == "session" || k in SyncPrefs.SYNCED || k in SyncPrefs.COMMON || k in SyncPrefs.AS_SITES) touch()
+        }
         app.getSharedPreferences(Profile.name("ferrow"), Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(sessionListener)
         if (enabled) schedule()
     }
@@ -128,7 +130,17 @@ object Sync {
         return "$model · $p"
     }
 
-    fun kinds(): Set<String> = prefs().getStringSet("kinds", null)?.toSet() ?: KINDS.map { it.first }.toSet()
+    fun kinds(): Set<String> {
+        val sp = prefs()
+        val set = sp.getStringSet("kinds", null)?.toSet() ?: return KINDS.map { it.first }.toSet()
+        // "Everything syncs": the new tab page and settings are on once for installs from before they synced.
+        if (!sp.getBoolean("kindsV2", false)) {
+            val v = set + SyncKinds.HOME_PAGE + SyncKinds.SETTINGS
+            sp.edit().putStringSet("kinds", v).putBoolean("kindsV2", true).apply()
+            return v
+        }
+        return set
+    }
     fun setKind(kind: String, on: Boolean) {
         prefs().edit().putStringSet("kinds", if (on) kinds() + kind else kinds() - kind).apply()
         if (on) syncSoon(2000)
@@ -170,6 +182,14 @@ object Sync {
         return out
     }
 
+    /** Web Store extensions of other devices that this profile does not have: id to name. */
+    fun extensionOffers(): List<Pair<String, String>> {
+        if (!signedIn || SyncKinds.SETTINGS !in kinds()) return emptyList()
+        val have = Extensions.list.map { it.storeId }.toSet()
+        return ShadowDb.get(app).live(SyncKinds.EXTENSION).filter { it.id !in have && Regex("[a-p]{32}").matches(it.id) }
+            .map { it.id to ((SyncEngine.parse(it.data) as? JSONObject)?.optString("name")?.take(80)?.ifBlank { null } ?: it.id) }
+    }
+
     fun addListener(l: () -> Unit) { listeners.add(l) }
     fun removeListener(l: () -> Unit) { listeners.remove(l) }
     internal fun changed() = main.post { listeners.toList().forEach { it() } }
@@ -197,7 +217,7 @@ object Sync {
             } catch (e: Exception) { err = message(e) }
             if (err == null) {
                 val email = account()
-                prefs().edit().remove("account").remove("lastSync").remove("error").remove("devices").remove("uploadHash").commit()
+                prefs().edit().remove("account").remove("lastSync").remove("error").remove("devices").remove("uploadHash").remove("items").commit()
                 enabled = false
                 main.post { main.removeCallbacks(soon); main.removeCallbacks(periodic); firstChange = 0 }
                 ShadowDb.get(app).replace(emptyList())
@@ -230,9 +250,16 @@ object Sync {
 
     // ------------------------------------------------------------ when
 
+    /** Counts item applies (settings, new tab page) so open screens know to reload them. */
+    @Volatile var itemsApplied = 0
+    @Volatile private var quietDepth = 0
+
+    /** Writes from a sync are not local changes. */
+    fun <T> quiet(f: () -> T): T { quietDepth++; try { return f() } finally { quietDepth-- } }
+
     /** A local change (store write, tab change): sync 60 s later, at most 5 min after the first change. */
     fun touch() {
-        if (!enabled || !available) return
+        if (!enabled || !available || quietDepth > 0) return
         main.post {
             val now = System.currentTimeMillis()
             if (firstChange == 0L) firstChange = now
@@ -412,6 +439,9 @@ class ShadowDb private constructor(ctx: Context, name: String) : SQLiteOpenHelpe
 
     override fun load(): Map<String, SyncShadow> = rows("SELECT kind,id,updated,deleted,data,lid,fp FROM shadow", null).associateBy { it.key }
 
+    /** Live rows of [kind]. */
+    fun live(kind: String): List<SyncShadow> = rows("SELECT kind,id,updated,deleted,data,lid,fp FROM shadow WHERE kind=? AND deleted=0 ORDER BY id", arrayOf(kind))
+
     fun tabs(): List<SyncShadow> = rows("SELECT kind,id,updated,deleted,data,lid,fp FROM shadow WHERE kind='tab' AND deleted=0 ORDER BY id", null)
 
     override fun replace(rows: Collection<SyncShadow>) {
@@ -463,6 +493,14 @@ class FileCache(private val dir: File) : SyncCache {
 /** This profile's stores as sync items, and applying merged records back without new change signals. */
 class AndroidLocal(private val ctx: Context, private val shadow: ShadowDb) : SyncLocal {
     private val store = Store.get(ctx)
+    private val itemStores = AndroidItems(ctx)
+
+    override fun itemsOf(kinds: List<String>) = itemStores.itemsOf(kinds)
+    override fun applyItems(records: List<SyncRecord>, home: JSONObject?) = itemStores.applyItems(records, home)
+    override fun picture() = itemStores.picture()
+    override fun pictureIn(bytes: ByteArray) = itemStores.pictureIn(bytes)
+    override fun itemState() = itemStores.state()
+    override fun saveItemState(s: String) = itemStores.saveState(s)
 
     override fun items(kinds: Set<String>, me: String, pwKey: ByteArray?, historySince: Long): List<SyncItem> {
         val out = ArrayList<SyncItem>()

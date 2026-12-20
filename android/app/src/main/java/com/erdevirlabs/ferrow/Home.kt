@@ -220,6 +220,7 @@ object HomeStore {
         cached = c
         val b = c.toString().toByteArray(); val f = file(ctx, "home.json")
         io.execute { write(f, b) }
+        Sync.touch()
         return c
     }
 
@@ -232,7 +233,7 @@ object HomeStore {
 
     fun todos(ctx: Context): List<Todo> = try {
         HomeModel.objects(JSONArray(read(file(ctx, "home_todos.json")) ?: "[]")).mapNotNull { o ->
-            HomeModel.text(o.opt("text"), 300).takeIf { it.isNotEmpty() }?.let { Todo(o.optLong("id"), it, o.optBoolean("done")) }
+            HomeModel.text(o.opt("text"), 500).takeIf { it.isNotEmpty() }?.let { Todo(o.optLong("id"), it, o.optBoolean("done")) }
         }
     } catch (e: Exception) { emptyList() }
 
@@ -240,6 +241,7 @@ object HomeStore {
         val a = JSONArray()
         list.take(200).forEach { a.put(JSONObject().put("id", it.id).put("text", it.text).put("done", it.done)) }
         write(file(ctx, "home_todos.json"), a.toString().toByteArray())
+        Sync.touch()
     }
 
     /** `{key, at (seconds), data}` of the last forecast. */

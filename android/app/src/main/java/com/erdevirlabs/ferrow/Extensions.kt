@@ -107,6 +107,7 @@ object Extensions {
             .put("homepage", e.homepage).put("installed", e.installed).put("enabled", e.enabled).put("incognito", e.incognito)
             .put("warning", e.warning).put("parts", parts).toString())
         load(ctx)
+        Sync.touch()
     }
 
     fun setFlags(ctx: Context, e: Ext) {
@@ -146,6 +147,7 @@ object Extensions {
         File(root(ctx), e.id).deleteRecursively()
         if (e.type == "chrome") ExtRuntime.forget(e.id)
         load(ctx)
+        Sync.touch()
     }
 
     /** Extensions that run on [url]. */
