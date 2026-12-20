@@ -44,4 +44,10 @@ object Native {
 
     /** One sync file to snapshot JSON (passwords decrypted with [passphrase]), or {"error","message"}. */
     external fun syncDecode(file: ByteArray, passphrase: String?): String
+
+    /**
+     * Unpacks a .crx or .zip into [root]/<id>/ (an older copy there is replaced). [store] = Web Store id it came
+     * from ("" = none). Returns JSON {"id","name","version","dir"} or {"error"}.
+     */
+    external fun crxUnpack(file: ByteArray, store: String, root: String): String
 }

@@ -3,21 +3,20 @@ package com.erdevirlabs.ferrow
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.zip.ZipInputStream
 
 /**
- * Extensions on Android. System WebView cannot run Chrome extensions, so Ferrow runs the part that
- * works inside a page:
- *  - user scripts (Greasemonkey / Tampermonkey `.user.js`, with the common GM_* functions), and
- *  - content scripts and styles of Chrome extensions (.crx / .zip / Chrome Web Store link).
- * Background pages, popups and most chrome.* APIs do not exist here; storage is per site.
- * Scripts run in the page (like `@grant none`), on the top frame, at document start or end.
+ * Installed extensions of this profile:
+ *  - user scripts (Greasemonkey / Tampermonkey `.user.js`, with the common GM_* functions; values in the
+ *    site's localStorage), run by [scriptFor] in the page (like `@grant none`) on the top frame;
+ *  - Chrome extensions (type "chrome", .crx / .zip / Chrome Web Store), unpacked to `pkg/` and run by
+ *    Ferrow's own runtime ([WebExt], [ExtRuntime], [ExtInstall], [ExtPages]);
+ *  - older installs of type "webext" (content scripts copied into parts, from before the runtime).
  *
- * Files: <profile files>/extensions/<id>/meta.json + part<N>.js / part<N>.css.
+ * Files: <profile files>/extensions/<id>/meta.json (+ part<N>.js / part<N>.css, or pkg/ and storage/).
+ * Folders starting with "." are staging areas.
  */
 object Extensions {
     class Part(val matches: List<String>, val excludeMatches: List<String>, val includes: List<String>,
@@ -39,27 +38,47 @@ object Extensions {
         val type: String, // "userscript" | "webext"
         val source: String, val homepage: String, val installed: Long,
         var enabled: Boolean, var incognito: Boolean, val parts: List<Part>, val warning: String,
+        val dir: File? = null, val meta: JSONObject = JSONObject(),
     ) {
-        val sites: List<String> get() = parts.flatMap { it.sites }.distinct()
-        val kind: String get() = if (type == "userscript") "User script" else "Chrome extension (content scripts)"
+        /** The unpacked Chrome extension (type "chrome"), read on first use. */
+        val web: WebExt? by lazy {
+            if (type != "chrome" || dir == null) null
+            else try { WebExt(id, File(dir, "pkg")) } catch (e: Exception) { android.util.Log.w(MainActivity.TAG, "extension $id: ${e.message}"); null }
+        }
+        val sites: List<String> get() = web?.sites?.ifEmpty { listOf("No pages") } ?: parts.flatMap { it.sites }.distinct()
+        val kind: String get() = when (type) { "userscript" -> "User script"; "chrome" -> "Chrome extension"; else -> "Chrome extension (content scripts)" }
+        /** "install" / "update" until the background page got runtime.onInstalled. */
+        val installReason: String get() = meta.optString("installReason")
+        val previousVersion: String get() = meta.optString("previousVersion")
+        /** chrome.* calls the extension made that Ferrow does not have. */
+        val missingApis: List<String> get() = meta.optJSONArray("apis")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
+        /** Web Store id when installed from the Chrome Web Store (updates). */
+        val storeId: String get() = meta.optString("storeId")
     }
 
     @Volatile var list: List<Ext> = emptyList()
         private set
 
-    private fun root(ctx: Context) = File(Profile.files(ctx), "extensions").apply { mkdirs() }
+    fun root(ctx: Context) = File(Profile.files(ctx), "extensions").apply { mkdirs() }
+
+    /** Folder of extension [id] (meta.json, pkg/, storage/). */
+    fun dataDir(ctx: Context, id: String) = File(root(ctx), id)
 
     /** Reads all installed extensions (meta + code; scripts are small). */
     fun load(ctx: Context) {
         val out = ArrayList<Ext>()
-        root(ctx).listFiles()?.filter { it.isDirectory }?.forEach { d ->
+        root(ctx).listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") && File(it, "meta.json").isFile }?.forEach { d ->
             try { out.add(read(d)) } catch (e: Exception) { android.util.Log.w(MainActivity.TAG, "extension ${d.name}: ${e.message}") }
         }
         list = out.sortedBy { it.installed }
+        ExtRuntime.refresh()
     }
 
     private fun read(d: File): Ext {
         val m = JSONObject(File(d, "meta.json").readText())
+        if (m.optString("type") == "chrome") return Ext(m.getString("id"), m.optString("name"), m.optString("version"), m.optString("description"),
+            m.optString("author"), "chrome", m.optString("source"), m.optString("homepage"), m.optLong("installed"), m.optBoolean("enabled", true),
+            m.optBoolean("incognito", false), emptyList(), m.optString("warning"), d, m)
         val parts = ArrayList<Part>()
         val pa = m.getJSONArray("parts")
         for (i in 0 until pa.length()) {
@@ -94,17 +113,45 @@ object Extensions {
         val f = File(File(root(ctx), e.id), "meta.json")
         val m = JSONObject(f.readText()).put("enabled", e.enabled).put("incognito", e.incognito)
         f.writeText(m.toString())
+        e.meta.put("enabled", e.enabled).put("incognito", e.incognito)
+        ExtRuntime.refresh()
+    }
+
+    /** Changes meta.json fields of [id] (not from the incognito process, which writes nothing). */
+    fun setMeta(ctx: Context, id: String, change: (JSONObject) -> Unit) {
+        if (Profile.incognitoProcess) return
+        synchronized(this) {
+            val f = File(File(root(ctx), id), "meta.json")
+            if (!f.isFile) return
+            val m = JSONObject(f.readText())
+            change(m)
+            val tmp = File(f.path + ".tmp")
+            tmp.writeText(m.toString())
+            tmp.renameTo(f)
+            list.firstOrNull { it.id == id }?.meta?.let { change(it) }
+        }
+    }
+
+    fun clearInstallReason(ctx: Context, e: Ext) = setMeta(ctx, e.id) { it.remove("installReason"); it.remove("previousVersion") }
+
+    /** Remembers a chrome.* API [path] the extension used that Ferrow lacks (shown in its details). */
+    fun reportApi(ctx: Context, id: String, path: String) {
+        val e = list.firstOrNull { it.id == id } ?: return
+        if (path.isBlank() || path in e.missingApis || e.missingApis.size > 60) return
+        setMeta(ctx, id) { m -> m.put("apis", (m.optJSONArray("apis") ?: JSONArray()).put(path)) }
+        if (Profile.incognitoProcess) e.meta.put("apis", (e.meta.optJSONArray("apis") ?: JSONArray()).put(path))
     }
 
     fun remove(ctx: Context, e: Ext) {
         File(root(ctx), e.id).deleteRecursively()
+        if (e.type == "chrome") ExtRuntime.forget(e.id)
         load(ctx)
     }
 
     /** Extensions that run on [url]. */
     fun active(url: String, incognito: Boolean): List<Ext> =
         if (!url.startsWith("http")) emptyList()
-        else list.filter { it.enabled && (!incognito || it.incognito) && it.parts.any { p -> p.appliesTo(url) } }
+        else list.filter { it.enabled && (!incognito || it.incognito) && (it.parts.any { p -> p.appliesTo(url) } || it.web?.contentScripts?.any { c -> c.appliesTo(url) } == true) }
 
     /** JavaScript running every matching extension on [url]; null when none applies. Safe to inject twice. */
     fun scriptFor(url: String, incognito: Boolean): String? {
@@ -151,32 +198,19 @@ var chrome={runtime:{id:${JSONObject.quote(e.id)},getURL:function(){return ''},g
 
     // ------------------------------------------------------------ install
 
-    /** Downloads [url] (user script, .crx, .zip or a Chrome Web Store page) and parses it. Blocking; call off the UI thread. */
-    fun fetch(url: String): Ext {
-        val store = webStoreId(url)
-        val target = if (store != null)
-            "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0&acceptformat=crx2,crx3&x=id%3D$store%26uc"
-        else url
-        val bytes = download(target)
-        return parse(bytes, url)
-    }
+    /** True for a .crx or .zip (Chrome extension package); those install through [ExtInstall]. */
+    fun isPackage(b: ByteArray): Boolean = b.size > 4 && ((b[0] == 'C'.code.toByte() && b[1] == 'r'.code.toByte() && b[2] == '2'.code.toByte() && b[3] == '4'.code.toByte()) ||
+        (b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte()))
 
-    /** Parses a downloaded or picked file. Throws with a user-readable message. */
+    /** Parses a user script. Throws with a user-readable message. */
     fun parse(bytes: ByteArray, source: String): Ext {
         val head = String(bytes, 0, minOf(bytes.size, 4096), Charsets.UTF_8)
-        return when {
-            bytes.size > 4 && (bytes[0] == 'C'.code.toByte() && bytes[1] == 'r'.code.toByte() && bytes[2] == '2'.code.toByte() && bytes[3] == '4'.code.toByte()) -> webExt(crxZip(bytes), source)
-            bytes.size > 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte() -> webExt(bytes, source)
-            head.contains("==UserScript==") -> userScript(String(bytes, Charsets.UTF_8), source)
-            else -> throw IllegalArgumentException("Not a user script or a Chrome extension.")
-        }
+        if (head.contains("==UserScript==")) return userScript(String(bytes, Charsets.UTF_8), source)
+        throw IllegalArgumentException("Not a user script or a Chrome extension.")
     }
 
-    private fun webStoreId(url: String): String? =
-        if (url.contains("chromewebstore.google.com") || url.contains("chrome.google.com/webstore"))
-            Regex("/([a-p]{32})(?:[/?#]|$)").find(url)?.groupValues?.get(1) else null
-
-    private fun download(url: String): ByteArray {
+    /** Downloads [url] (following redirects). Blocking; call off the UI thread. */
+    fun download(url: String): ByteArray {
         var u = URL(url)
         repeat(6) {
             val c = u.openConnection() as HttpURLConnection
@@ -197,17 +231,6 @@ var chrome={runtime:{id:${JSONObject.quote(e.id)},getURL:function(){return ''},g
     }
 
     private const val MAX_BYTES = 30L shl 20
-
-    /** A .crx is a header followed by a zip. */
-    private fun crxZip(b: ByteArray): ByteArray {
-        fun le(i: Int) = (b[i].toInt() and 0xFF) or ((b[i + 1].toInt() and 0xFF) shl 8) or ((b[i + 2].toInt() and 0xFF) shl 16) or ((b[i + 3].toInt() and 0xFF) shl 24)
-        val start = when (le(4)) {
-            3 -> 12 + le(8)
-            2 -> 16 + le(8) + le(12)
-            else -> throw IllegalArgumentException("Unknown .crx version.")
-        }
-        return b.copyOfRange(start, b.size)
-    }
 
     private fun userScript(code: String, source: String): Ext {
         val meta = HashMap<String, MutableList<String>>()
@@ -234,47 +257,6 @@ var chrome={runtime:{id:${JSONObject.quote(e.id)},getURL:function(){return ''},g
         "GM_setClipboard", "GM_notification", "GM_log", "GM_xmlhttpRequest", "GM.xmlHttpRequest", "GM_registerMenuCommand", "unsafeWindow",
         "GM.getValue", "GM.setValue", "GM.deleteValue", "GM.listValues", "GM.addStyle", "GM.openInTab", "GM.setClipboard", "GM.notification",
         "GM_info", "GM.info", "window.close", "window.focus", "GM_unregisterMenuCommand", "GM.registerMenuCommand")
-
-    private fun webExt(zip: ByteArray, source: String): Ext {
-        val files = HashMap<String, ByteArray>()
-        var total = 0L
-        ZipInputStream(ByteArrayInputStream(zip)).use { z ->
-            while (true) {
-                val e = z.nextEntry ?: break
-                if (e.isDirectory) continue
-                val b = z.readBytes()
-                total += b.size
-                if (total > MAX_BYTES * 3) throw IllegalArgumentException("The extension is too big.")
-                files[e.name.removePrefix("/")] = b
-            }
-        }
-        val manifest = JSONObject(String(files["manifest.json"] ?: throw IllegalArgumentException("No manifest.json in the extension."), Charsets.UTF_8))
-        val msgs = HashMap<String, String>()
-        val loc = manifest.optString("default_locale")
-        for (l in listOf(loc, "en", "en_US").filter { it.isNotEmpty() }) {
-            val f = files["_locales/$l/messages.json"] ?: continue
-            val o = JSONObject(String(f, Charsets.UTF_8))
-            o.keys().forEach { k -> msgs.putIfAbsent(k.lowercase(), o.optJSONObject(k)?.optString("message") ?: "") }
-        }
-        fun t(s: String) = Regex("__MSG_(\\w+)__").replace(s) { msgs[it.groupValues[1].lowercase()] ?: it.value }
-        fun text(p: String) = files[p.removePrefix("/")]?.let { String(it, Charsets.UTF_8) } ?: ""
-        val cs = manifest.optJSONArray("content_scripts") ?: JSONArray()
-        if (cs.length() == 0) throw IllegalArgumentException("This extension has no content scripts. Ferrow on Android can only run the part of an extension that works inside pages.")
-        val parts = ArrayList<Part>()
-        for (i in 0 until cs.length()) {
-            val c = cs.getJSONObject(i)
-            val js = strings(c.optJSONArray("js")).joinToString("\n;\n") { text(it) }
-            val css = strings(c.optJSONArray("css")).joinToString("\n") { text(it) }
-            val runAt = when (c.optString("run_at")) { "document_start" -> "start"; "document_end" -> "end"; else -> "idle" }
-            parts.add(Part(strings(c.optJSONArray("matches")), strings(c.optJSONArray("exclude_matches")),
-                strings(c.optJSONArray("include_globs")), strings(c.optJSONArray("exclude_globs")), runAt, js, css))
-        }
-        val name = t(manifest.optString("name", "Extension"))
-        val hasBackground = manifest.has("background")
-        return Ext(webStoreId(source) ?: idOf("we:$name"), name, manifest.optString("version"), t(manifest.optString("description")),
-            manifest.optString("author"), "webext", source, manifest.optString("homepage_url"), System.currentTimeMillis(), true, false, parts,
-            if (hasBackground) "This extension also has a background part, which cannot run here. Some features may not work." else "")
-    }
 
     private fun idOf(s: String) = "x" + Integer.toHexString(s.hashCode())
 
