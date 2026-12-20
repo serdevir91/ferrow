@@ -410,11 +410,11 @@ pub fn merge(local: &[Record], remotes: &[Snapshot], me: &str, now: i64) -> Merg
     }
 
     // Pruning: expired tombstones, old history, history cap.
-    let fresh_tomb = |r: &Record| now - r.updated <= TOMBSTONE_TTL_MS;
+    let fresh_tomb = |r: &Record| now.saturating_sub(r.updated) <= TOMBSTONE_TTL_MS;
     let mut history: Vec<&Record> = win
         .values()
         .map(|(r, _)| *r)
-        .filter(|r| r.kind == KIND_HISTORY && !r.deleted && now - r.updated <= HISTORY_MAX_AGE_MS)
+        .filter(|r| r.kind == KIND_HISTORY && !r.deleted && now.saturating_sub(r.updated) <= HISTORY_MAX_AGE_MS)
         .collect();
     history.sort_unstable_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
     let keep_history: HashSet<&str> = history.iter().take(HISTORY_MAX).map(|r| r.id.as_str()).collect();

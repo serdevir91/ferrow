@@ -361,7 +361,7 @@ fn token_call(agent: &ureq::Agent, cfg: &OAuthConfig, form: &[(&str, &str)], old
         access_token,
         // A refresh response normally has no refresh token: keep the old one.
         refresh_token: text("refresh_token").or(old_refresh.map(str::to_owned)),
-        expires_at: now_ms() + expires_in * 1000,
+        expires_at: now_ms().saturating_add(expires_in.saturating_mul(1000)),
         email: text("id_token").as_deref().and_then(id_token_email),
     })
 }
@@ -455,7 +455,7 @@ impl DriveClient {
 
     /// Sends with a fresh token; one refresh + retry on 401. Non-2xx = [`DriveError::Http`].
     fn call(&mut self, send: &dyn Fn(&ureq::Agent, &str) -> Result<Resp, ureq::Error>) -> Result<Resp, DriveError> {
-        if self.tokens.refresh_token.is_some() && self.tokens.expires_at - EXPIRY_MARGIN_MS <= now_ms() {
+        if self.tokens.refresh_token.is_some() && self.tokens.expires_at.saturating_sub(EXPIRY_MARGIN_MS) <= now_ms() {
             self.refresh_now()?;
         }
         let mut retried = false;
