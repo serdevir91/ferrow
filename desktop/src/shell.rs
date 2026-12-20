@@ -1,17 +1,18 @@
 //! Customizable window shell: places every webview from [`crate::layout::compute`], owns the
-//! extra chrome webviews (vertical/bottom tab list, sidebar strip, panel), the native tab and
-//! panel context menus, tab lock, the sidebar panels and the look settings.
+//! extra chrome webviews (vertical/bottom tab list, sidebar strip, panel), the toolbar, tab and
+//! panel menus, tab lock, the sidebar panels and the look settings.
 //!
 //! Menus: the chrome webviews never overlap the page (no z-order control in wry), so a menu drawn
-//! in HTML could not cover the page. Tab and panel menus are native popup menus (`muda`), which
-//! the OS draws above every webview. Menu ids are prefixed (`tab:`, `panel:`) and routed by
-//! [`App::on_menu`], so other native menus (e.g. a macOS menu bar) can share muda's event channel.
+//! in a chrome webview could not cover the page. Menus are lists of [`Line`]s shown by
+//! `App::show_menu` (`popup.rs`: own popup window, native `muda` menu as the fallback). Menu ids
+//! are prefixed (`tab:`, `panel:`) and routed by [`App::on_menu`], which the macOS menu bar uses too.
 
 #[cfg(windows)]
 use std::sync::atomic::AtomicU32;
 #[cfg(windows)]
 use std::sync::{Arc, Mutex};
 
+use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
 use tao::window::Window;
 use wry::dpi::{PhysicalPosition, PhysicalSize};
@@ -20,6 +21,7 @@ use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::layout::{self, Edge, Layout, Px};
 use crate::look::{self, WebPanel};
+use crate::popup::Anchor;
 use crate::profiles;
 use crate::sync_ui::Line;
 use crate::{App, Ev, Msg};
@@ -74,14 +76,18 @@ fn native_glass(window: &Window) -> bool {
     })
 }
 
-/// First paint colour of a chrome webview without native glass (no white flash).
-fn chrome_paint(window: &Window) -> (u8, u8, u8, u8) {
-    let dark = match look::current_theme().as_str() {
+/// Whether Ferrow's theme is dark right now ("system" follows the window).
+pub fn is_dark(window: &Window) -> bool {
+    match look::current_theme().as_str() {
         "light" => false,
         "dark" => true,
         _ => window.theme() == tao::window::Theme::Dark,
-    };
-    if dark { (0x15, 0x17, 0x1a, 255) } else { (0xe3, 0xe5, 0xe9, 255) }
+    }
+}
+
+/// First paint colour of a chrome webview without native glass (no white flash).
+fn chrome_paint(window: &Window) -> (u8, u8, u8, u8) {
+    if is_dark(window) { (0x15, 0x17, 0x1a, 255) } else { (0xe3, 0xe5, 0xe9, 255) }
 }
 
 thread_local! {
@@ -349,8 +355,8 @@ impl App {
     pub fn on_shell_ui(&mut self, m: &Msg) -> bool {
         match m.t.as_str() {
             "tabMenu" => self.tab_menu(m.id),
-            "profileMenu" => self.profile_menu(),
-            "mainMenu" => self.main_menu(),
+            "profileMenu" => self.profile_menu(&m.data),
+            "mainMenu" => self.main_menu(&m.data),
             "win" if self.frameless() || self.mac_frame() => match m.k.as_str() {
                 "min" => self.window.set_minimized(true),
                 "max" => self.window.set_maximized(!self.window.is_maximized()),
@@ -561,30 +567,28 @@ impl App {
         let Some(i) = self.index_of(id) else { return };
         let locked = self.tabs[i].locked;
         let others = self.tabs.iter().any(|t| t.id != id && !t.locked);
-        let menu = muda::Menu::new();
-        let _ = menu.append_items(&[
-            &muda::MenuItem::with_id(format!("tab:{}:{id}", if locked { "unlock" } else { "lock" }), if locked { "Unlock tab" } else { "Lock tab" }, true, None),
-            &muda::PredefinedMenuItem::separator(),
-            &muda::MenuItem::with_id(format!("tab:close:{id}"), "Close tab", !locked, None),
-            &muda::MenuItem::with_id(format!("tab:others:{id}"), "Close other tabs", others, None),
-        ]);
-        self.popup(&menu);
+        let lines = vec![
+            Line::Item(format!("tab:{}:{id}", if locked { "unlock" } else { "lock" }), if locked { "Unlock tab" } else { "Lock tab" }.into(), true),
+            Line::Sep,
+            Line::Item(format!("tab:close:{id}"), "Close tab".into(), !locked),
+            Line::Item(format!("tab:others:{id}"), "Close other tabs".into(), others),
+        ];
+        self.show_menu("tab", Anchor::cursor(), lines, Value::Null);
     }
 
     fn panel_menu(&mut self, k: &str) {
         let Some(id) = k.strip_prefix("web:").and_then(|s| s.parse::<u32>().ok()) else { return };
-        let menu = muda::Menu::new();
-        let _ = menu.append_items(&[
-            &muda::MenuItem::with_id(format!("panel:open:{id}"), "Open in new tab", true, None),
-            &muda::MenuItem::with_id(format!("panel:reload:{id}"), "Reload panel", self.look.panel == k, None),
-            &muda::PredefinedMenuItem::separator(),
-            &muda::MenuItem::with_id(format!("panel:remove:{id}"), "Remove panel", true, None),
-        ]);
-        self.popup(&menu);
+        let lines = vec![
+            Line::Item(format!("panel:open:{id}"), "Open in new tab".into(), true),
+            Line::Item(format!("panel:reload:{id}"), "Reload panel".into(), self.look.panel == k),
+            Line::Sep,
+            Line::Item(format!("panel:remove:{id}"), "Remove panel".into(), true),
+        ];
+        self.show_menu("panel", Anchor::cursor(), lines, Value::Null);
     }
 
-    /// Native popup built from [`Line`]s.
-    fn popup_lines(&mut self, lines: &[Line]) {
+    /// Native popup built from [`Line`]s (when the own popup cannot be used).
+    pub fn popup_lines(&mut self, lines: &[Line]) {
         let menu = muda::Menu::new();
         append_lines(&mut |i| {
             let _ = menu.append(i);
@@ -593,8 +597,7 @@ impl App {
     }
 
     /// The toolbar menu button (⋯): new tabs, the Google account and sync, panels, settings.
-    /// Native, so it opens above the page.
-    fn main_menu(&mut self) {
+    fn main_menu(&mut self, rect: &str) {
         self.refresh_profiles();
         let item = |id: &str, text: &str| Line::Item(format!("main:{id}"), text.into(), true);
         let mut lines = vec![item("new", "New tab"), item("incognito", "New incognito tab"), Line::Sep];
@@ -615,7 +618,7 @@ impl App {
         lines.push(item("stats", "Blocking statistics"));
         lines.push(Line::Sep);
         lines.push(item("settings", "Settings"));
-        self.popup_lines(&lines);
+        self.show_menu("main", self.button_anchor(rect), lines, self.profile_meta());
     }
 
     fn on_main_menu(&mut self, rest: &str) {
@@ -656,7 +659,7 @@ impl App {
         }
     }
 
-    /// Handles a native menu pick with a `tab:`, `panel:`, `profile:`, `sync:` or `main:` id;
+    /// Handles a menu pick with a `tab:`, `panel:`, `profile:`, `sync:` or `main:` id;
     /// returns false for other ids.
     pub fn on_menu(&mut self, id: &str) -> bool {
         if let Some(rest) = id.strip_prefix("profile:") {
@@ -925,12 +928,25 @@ impl App {
     }
 
     /// Toolbar profile chip: this profile's Google account and sync, then the profiles.
-    fn profile_menu(&mut self) {
+    fn profile_menu(&mut self, rect: &str) {
         self.refresh_profiles();
         let mut lines = self.sync.menu_lines();
         lines.push(Line::Sep);
         lines.extend(self.profile_lines());
-        self.popup_lines(&lines);
+        self.show_menu("profiles", self.button_anchor(rect), lines, self.profile_meta());
+    }
+
+    /// Colour dot and letter of every profile for its menu rows (see `menu.html`).
+    fn profile_meta(&self) -> Value {
+        let mut meta = serde_json::Map::new();
+        for p in profiles::Registry::load(&profiles::current_base()).profiles {
+            let color = if look::parse_hex(&p.color).is_some() { p.color.as_str() } else { look::DEFAULT_ACCENT };
+            let letter = p.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+            let dot = json!({"color": color, "onColor": look::on_accent(color), "letter": letter});
+            meta.insert(format!("profile:open:{}", p.id), dot.clone());
+            meta.insert(format!("profile:signin:{}", p.id), dot);
+        }
+        meta.into()
     }
 
     /// Profiles with their linked Google account, "Link a Google account" per other profile

@@ -494,14 +494,15 @@ $('back').onclick = () => send({t: 'back'});
 $('fwd').onclick = () => send({t: 'fwd'});
 $('reload').onclick = () => send({t: 'reload'});
 $('home').onclick = () => send({t: 'home'});
-$('menu').onclick = () => send({t: 'mainMenu'});
+const box = id => { const r = $(id).getBoundingClientRect(); return [r.left, r.top, r.width, r.height].join(','); };
+$('menu').onclick = () => send({t: 'mainMenu', data: box('menu')});
 $('shield').onclick = () => send({t: 'stats'});
 $('ext').onclick = () => { const r = $('ext').getBoundingClientRect(); send({t: 'extMenu', data: [r.left, r.top, r.width, r.height].join(',')}); };
 $('star').onclick = () => send({t: 'bookmark'});
 $('store').onclick = () => send({t: 'storeInstall'});
 $('update').onclick = () => send({t: 'openUpdate'});
 $('dl').onclick = () => send({t: 'downloads'});
-$('prof').onclick = () => send({t: 'profileMenu'});
+$('prof').onclick = () => send({t: 'profileMenu', data: box('prof')});
 addr.addEventListener('keydown', e => {
   if (e.key === 'Enter') { send({t: 'nav', url: addr.value}); addr.blur(); }
   if (e.key === 'Escape') addr.blur();

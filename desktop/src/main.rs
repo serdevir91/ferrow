@@ -9,7 +9,9 @@ mod agent;
 mod blocking;
 mod layout;
 mod look;
+mod popup;
 mod profiles;
+mod screen;
 mod shell;
 mod sidebar;
 mod dl_panel;
@@ -21,6 +23,7 @@ mod stats;
 mod sync;
 mod sync_ui;
 mod system;
+mod ui_test;
 mod update;
 #[cfg(windows)]
 mod win;
@@ -110,6 +113,8 @@ enum Ev {
     Sync(sync_ui::SyncEv),
     /// Chrome extensions (`ext/`).
     Ext(ext::ExtEv),
+    /// Message of the menu popup (`popup.rs`).
+    Popup(String),
 }
 
 #[derive(Deserialize)]
@@ -218,6 +223,8 @@ struct App {
     sync: sync_ui::SyncUi,
     /// Chrome extensions: install/update state, macOS runtime state.
     exts: ext::Exts,
+    /// Own menus (`popup.rs`); `None` = native menus.
+    popup: Option<popup::Popup>,
 }
 
 
@@ -632,7 +639,8 @@ impl App {
                 // The chrome reports the webviews' user agent; the download engine sends it too.
                 downloads::set_user_agent(&m.data);
                 ext::set_user_agent(&m.data);
-                self.render()
+                self.render();
+                self.popup_prewarm();
             }
             "new" => self.new_tab(HOME),
             "close" => {
@@ -949,6 +957,7 @@ fn main() {
 
     // Extension popup (and on macOS the options and hidden background windows).
     ext::create_windows(&event_loop, &proxy);
+    let popup = popup::Popup::create(&event_loop, &window);
     let mut ctx = WebContext::new(Some(data.join("WebView2")));
     look::set_current(&look);
     let ui = shell::chrome_view(&window, &mut ctx, &proxy, "bar", shell::to_rect(layout::Px { x: 0, y: 0, w: 1, h: 1 })).expect("ui webview");
@@ -984,6 +993,7 @@ fn main() {
         profile_status: String::new(),
         sync: sync_ui::SyncUi::load(&data),
         exts: ext::Exts::load(&data),
+        popup,
     };
     app.relayout();
     // Extensions first, so the session's tabs get their scripts from the first page load.
@@ -1092,6 +1102,8 @@ fn main() {
             }
             // Extension windows (popup, options, background host) are not the browser window.
             Event::WindowEvent { window_id, ref event, .. } if ext::window_event(window_id, event) => {}
+            // The menu popup too; some main window events close an open menu.
+            Event::WindowEvent { window_id, ref event, .. } if app.popup_window_event(window_id, event) => {}
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Ev::Quit) => {
                 app.save_session();
                 stats::save();
@@ -1106,6 +1118,7 @@ fn main() {
             Event::UserEvent(ev) => match ev {
                 Ev::Quit => {} // handled with CloseRequested above
                 Ev::Ui(body) => app.on_ui(&body),
+                Ev::Popup(body) => app.on_popup(&body),
                 Ev::TabIpc(id, body, uri) => app.on_tab_ipc(id, &body, &uri),
                 Ev::Panel(body, uri) => app.on_panel_ipc(&body, &uri),
                 Ev::Load(id, finished, url) => {
@@ -1334,6 +1347,8 @@ fn main() {
                     }
                 }
                 Ev::Tick => {
+                    app.popup_tick();
+                    app.ui_test_tick();
                     app.sync_tick();
                     app.ext_tick();
                     if app.profile_read.elapsed() > Duration::from_secs(5) {
