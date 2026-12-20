@@ -45,6 +45,38 @@ pub enum Cmd {
     History(Option<u32>, &'static str),
     Eval(Option<u32>, String),
     Screenshot(Option<u32>),
+    Native(Option<u32>, Native),
+}
+
+/// One native input step (page points = CSS px of the top frame's viewport).
+#[derive(Debug, Clone)]
+pub enum Native {
+    /// Make the page act as the one in front (see `input_mac.rs` / `input_win.rs`).
+    Wake,
+    Mouse(Mouse, f64, f64, u32),
+    /// Wheel at a point: x, y, dx, dy.
+    Wheel(f64, f64, f64, f64),
+    Text(String),
+    Key(Key),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mouse {
+    Move,
+    Down,
+    /// Move with the button down.
+    Drag,
+    Up,
+}
+
+/// A key press: DOM key name (`Enter`, `a`) and modifiers.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Key {
+    pub key: String,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub meta: bool,
 }
 
 pub type Reply = mpsc::Sender<Result<Value, String>>;
@@ -791,6 +823,21 @@ fn run_tool(proxy: &EventLoopProxy<Ev>, name: &str, a: &Value) -> Value {
                 let v = eval(proxy, tab, script.to_string())?;
                 text_result(&serde_json::to_string_pretty(&v["value"]).unwrap_or_default(), false)
             }
+            "x" => {
+                let f = |k: &str| a[k].as_f64().unwrap_or(0.0);
+                let n = match a["op"].as_str().unwrap_or("") {
+                    "wake" => Native::Wake,
+                    "move" => Native::Mouse(Mouse::Move, f("x"), f("y"), 0),
+                    "down" => Native::Mouse(Mouse::Down, f("x"), f("y"), 1),
+                    "drag" => Native::Mouse(Mouse::Drag, f("x"), f("y"), 1),
+                    "up" => Native::Mouse(Mouse::Up, f("x"), f("y"), 1),
+                    "wheel" => Native::Wheel(f("x"), f("y"), f("dx"), f("dy")),
+                    "text" => Native::Text(a["text"].as_str().unwrap_or("").into()),
+                    _ => Native::Key(Key { key: a["key"].as_str().unwrap_or("").into(), meta: a["meta"] == true, ctrl: a["ctrl"] == true, shift: a["shift"] == true, alt: false }),
+                };
+                call(proxy, Cmd::Native(tab, n), Duration::from_secs(5))?;
+                text_result("ok", false)
+            }
             _ => return Err(format!("Unknown tool: {name}")),
         })
     })();
@@ -1120,6 +1167,27 @@ impl App {
                 },
                 Err(e) => Err(e),
             },
+            Cmd::Native(id, n) => self.agent_page(id).and_then(|i| {
+                use crate::input_mac as input;
+                let v = self.tabs[i].view.as_ref().ok_or("no page")?;
+                match n {
+                    Native::Wake => {
+                        if i != self.active {
+                            let mut b = self.layout().page;
+                            if std::env::var_os("UNDER").is_none() { b.x = -(b.w as i32 + 200); }
+                            let _ = v.set_bounds(crate::shell::to_rect(b));
+                            let _ = v.set_visible(true);
+                        }
+                        input::wake(v);
+                        Ok(())
+                    }
+                    Native::Mouse(k, x, y, c) => input::mouse(v, k, x, y, c),
+                    Native::Wheel(x, y, dx, dy) => input::wheel(v, x, y, dx, dy),
+                    Native::Text(t) => input::text(v, &t),
+                    Native::Key(k) => input::key(v, &k),
+                }
+                .map(|()| json!(true))
+            }),
             Cmd::Screenshot(id) => match self.agent_page(id) {
                 Ok(i) => {
                     if i != self.active {

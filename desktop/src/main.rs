@@ -16,6 +16,8 @@ mod dl_panel;
 mod downloads;
 mod ext;
 #[cfg(target_os = "macos")]
+mod input_mac;
+#[cfg(target_os = "macos")]
 mod mac;
 mod stats;
 mod sync;
