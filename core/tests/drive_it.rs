@@ -122,6 +122,19 @@ fn drive_transport_end_to_end() {
     assert_eq!(form["client_secret"], "csec");
     let first_token = tokens.access_token.clone();
 
+    // Account photo: address from the ID token, or from userinfo; the download sends no token and
+    // takes images only.
+    let photo = tokens.picture.clone().unwrap();
+    assert_eq!(photo, format!("{base}/photo.png"));
+    let img = drive::fetch_photo(&photo, Some(&base)).unwrap();
+    assert_eq!(drive::photo_type(&img), Some("image/png"));
+    let last = srv.log().pop().unwrap();
+    assert_eq!((last["path"].as_str(), last["auth"].is_null()), (Some("/photo.png"), true));
+    assert!(matches!(drive::fetch_photo(&format!("{base}/photo.svg"), Some(&base)), Err(DriveError::BadResponse(_))));
+    assert!(drive::fetch_photo(&photo, None).is_err(), "plain http only for the test server");
+    assert_eq!(drive::userinfo_picture(&first_token, Some(&base)).unwrap().as_deref(), Some(photo.as_str()));
+    assert!(matches!(drive::userinfo_picture("wrong", Some(&base)), Err(DriveError::Http { status: 401, .. })));
+
     let mut c = DriveClient::new(cfg.clone(), tokens).with_bases(&format!("{base}/drive/v3"), &format!("{base}/upload/drive/v3"));
 
     // 2. Folder: created once, then found.
@@ -187,6 +200,7 @@ fn drive_transport_end_to_end() {
     assert_ne!(c.tokens().access_token, first_token);
     assert_eq!(c.tokens().refresh_token.as_deref(), Some("rt-1"), "refresh keeps the refresh token");
     assert_eq!(c.tokens().email.as_deref(), Some("user@example.com"));
+    assert!(c.tokens().picture.is_some(), "a refresh keeps the photo address");
 
     // 6. Refresh before the call when the token is about to expire.
     let mut stale = c.tokens().clone();
@@ -204,7 +218,7 @@ fn drive_transport_end_to_end() {
     let r = drive::refresh(&cfg, "rt-1").unwrap();
     assert_eq!(r.refresh_token.as_deref(), Some("rt-1"));
     srv.post("/_expire");
-    let mut c3 = DriveClient::new(cfg, Tokens { access_token: "dead".into(), refresh_token: None, expires_at: i64::MAX, email: None })
+    let mut c3 = DriveClient::new(cfg, Tokens { access_token: "dead".into(), refresh_token: None, expires_at: i64::MAX, ..Tokens::default() })
         .with_bases(&format!("{base}/drive/v3"), &format!("{base}/upload/drive/v3"));
     assert!(matches!(c3.list(&folder), Err(DriveError::Http { status: 401, .. })));
 }

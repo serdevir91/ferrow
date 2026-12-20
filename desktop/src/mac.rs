@@ -1058,3 +1058,57 @@ pub fn ask_default_browser() -> bool {
     alert.addButtonWithTitle(&NSString::from_str("Not now"));
     alert.runModal() == NSAlertFirstButtonReturn
 }
+
+/// CoreGraphics colour, only passed from one AppKit call to the next.
+#[repr(C)]
+struct CGColor {
+    _p: [u8; 0],
+}
+
+// SAFETY: `CGColorRef` is an opaque pointer with this encoding.
+unsafe impl objc2::RefEncode for CGColor {
+    const ENCODING_REF: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGColor", &[]));
+}
+
+/// Paints the part of a resized page that WebKit has not drawn yet in the page's own background
+/// colour: a plain layer below WebKit's content, as large as the view (WebKit resets the colour of
+/// the view's own layer). Without it a page that grows (the side panel closes) shows WebKit's grey
+/// or white for a few frames.
+pub fn page_backdrop(v: &WebView) {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send, sel};
+    use objc2_foundation::NSRect;
+    let wk = v.webview();
+    let name = NSString::from_str("ferrow-backdrop");
+    // SAFETY: main thread (all window code); plain AppKit and Core Animation calls with the
+    // documented signatures on live objects, every pointer is nil-checked before use.
+    unsafe {
+        let has: bool = msg_send![&*wk, respondsToSelector: sel!(underPageBackgroundColor)]; // macOS 12
+        if !has {
+            return;
+        }
+        let color: *mut AnyObject = msg_send![&*wk, underPageBackgroundColor];
+        let root: *mut AnyObject = msg_send![&*wk, layer];
+        if color.is_null() || root.is_null() {
+            return;
+        }
+        let cg: *mut CGColor = msg_send![color, CGColor];
+        let bounds: NSRect = msg_send![root, bounds];
+        let _: () = msg_send![class!(CATransaction), begin];
+        let _: () = msg_send![class!(CATransaction), setDisableActions: true];
+        let subs: *mut AnyObject = msg_send![root, sublayers];
+        let first: *mut AnyObject = if subs.is_null() { subs } else { msg_send![subs, firstObject] };
+        let first_name: *mut NSString = if first.is_null() { std::ptr::null_mut() } else { msg_send![first, name] };
+        let back = if first_name.as_ref().is_some_and(|n| *n == *name) {
+            first
+        } else {
+            let l: *mut AnyObject = msg_send![class!(CALayer), layer];
+            let _: () = msg_send![l, setName: &*name];
+            let _: () = msg_send![root, insertSublayer: l, atIndex: 0u32];
+            l
+        };
+        let _: () = msg_send![back, setFrame: bounds];
+        let _: () = msg_send![back, setBackgroundColor: cg];
+        let _: () = msg_send![class!(CATransaction), commit];
+    }
+}

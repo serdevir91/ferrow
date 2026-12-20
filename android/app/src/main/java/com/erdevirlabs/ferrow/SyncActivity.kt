@@ -41,7 +41,8 @@ open class SyncActivity : Activity() {
         setContentView(root)
         ui.systemBars(root)
         build()
-        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_SIGNIN, false) && Sync.available && !Sync.signedIn) signIn()
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_SIGNIN, false) && Sync.available &&
+            (!Sync.signedIn || intent.getBooleanExtra(EXTRA_SWITCH, false))) signIn()
     }
 
     override fun onResume() { super.onResume(); Sync.addListener(refresh); rebuild() }
@@ -73,6 +74,7 @@ open class SyncActivity : Activity() {
             Sync.syncNow { err -> if (!isFinishing) toast(err ?: "Synced") }
             rebuild()
         }
+        action("Switch account", "Sync this profile with another Google account") { signIn() }
         action("Sign out", "Data on this device stays") { signOut() }
 
         section("What to sync")
@@ -117,7 +119,7 @@ open class SyncActivity : Activity() {
     // ------------------------------------------------------------ actions
 
     private fun signIn() {
-        if (Sync.testServer(this) != null) { Sync.signIn("user@example.com"); rebuild(); return }
+        if (Sync.testServer(this) != null) { link("user@example.com"); return }
         val i = AccountManager.newChooseAccountIntent(null, null, arrayOf(Sync.ACCOUNT_TYPE), null, null, null, null)
         try {
             @Suppress("DEPRECATION") startActivityForResult(i, REQ_ACCOUNT)
@@ -143,9 +145,18 @@ open class SyncActivity : Activity() {
             } catch (e: android.accounts.OperationCanceledException) { "Sign-in cancelled"
             } catch (e: Exception) { Sync.signInError(e) }
             if (isFinishing) return@getAuthToken
-            if (err != null) toast(err) else { Sync.signIn(account.name); toast("Signed in as ${account.name}") }
+            if (err != null) toast(err) else { link(account.name); toast("Signed in as ${account.name}") }
             rebuild()
         }, null)
+    }
+
+    /** Links [email]; another linked account is signed out first, so the two never mix in one sync. */
+    private fun link(email: String) {
+        fun done() {
+            Sync.signIn(email)
+            if (!isFinishing) { AccountPhoto.askAndFetch(this, email); rebuild() }
+        }
+        if (Sync.signedIn && Sync.account() != email) Sync.signOut(false) { done() } else done()
     }
 
     private fun passphrase() {
@@ -242,5 +253,7 @@ open class SyncActivity : Activity() {
         private const val REQ_ACCOUNT = 41
         /** Boolean extra: start the Google account picker right away when not signed in. */
         const val EXTRA_SIGNIN = "ferrow.signin"
+        /** Boolean extra with [EXTRA_SIGNIN]: show the picker although an account is linked (switch account). */
+        const val EXTRA_SWITCH = "ferrow.switch"
     }
 }

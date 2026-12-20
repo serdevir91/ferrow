@@ -162,6 +162,7 @@ impl App {
         if !signed {
             return;
         }
+        self.photo_fetch(false);
         let pending = sync::pending(&self.data);
         if !pending.is_empty() {
             self.sync_apply(&pending);
@@ -325,12 +326,16 @@ impl App {
                             sync::forget_local(&self.data, true);
                             self.sync.remote = sync::Remote::default();
                         }
+                        if self.sync.state.email != email {
+                            self.photo_clear();
+                        }
                         self.sync.state.email = email;
                         self.sync.state.relink = false;
                         self.sync.state.error.clear();
                         self.sync.signin_error.clear();
                         self.sync.state.save(&self.data);
                         self.sync.tokens = Some(t);
+                        self.photo_fetch(true);
                         self.sync.status = "Signed in. Syncing…".into();
                         self.stores.track_removals(true);
                         if let Some(i) = tab.and_then(|id| self.index_of(id)) {
@@ -405,6 +410,7 @@ impl App {
                         self.sync.state.relink = false;
                         self.sync.state.last_sync = 0;
                         self.sync.state.save(&self.data);
+                        self.photo_clear();
                         self.sync.status = "Signed out.".into();
                         self.stores.track_removals(false);
                         self.render_panel();

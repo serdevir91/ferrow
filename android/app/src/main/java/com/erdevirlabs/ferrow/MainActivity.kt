@@ -211,7 +211,8 @@ open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
     private fun signInRequest(i: Intent) {
         if (incognito || !i.getBooleanExtra(SyncActivity.EXTRA_SIGNIN, false)) return
         i.removeExtra(SyncActivity.EXTRA_SIGNIN)
-        main.postDelayed({ if (!isFinishing) Profile.linkAccount(this) }, 350)
+        val switch = i.getBooleanExtra(SyncActivity.EXTRA_SWITCH, false)
+        main.postDelayed({ if (!isFinishing) Profile.linkAccount(this, switch = switch) }, 350)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -853,12 +854,10 @@ open class MainActivity : Activity(), TabHost, PanelHost, ExtRuntime.Host {
             last > 0 -> "Synced " + android.text.format.DateUtils.getRelativeTimeSpanString(last)
             else -> "Signed in, first sync pending"
         }
-        val icon = FrameLayout(this).apply {
-            background = ui.round(if (email.isEmpty()) ui.tint(pal.accent, 0x26) else pal.accent, 10)
-            if (email.isEmpty()) addView(ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_sync); imageTintList = ColorStateList.valueOf(pal.accent) },
+        val icon = if (email.isNotEmpty()) AccountPhoto.view(ui, Profile.slot, email, pal.accent, 36, 16f) else FrameLayout(this).apply {
+            background = ui.round(ui.tint(pal.accent, 0x26), 10)
+            addView(ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_sync); imageTintList = ColorStateList.valueOf(pal.accent) },
                 FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER))
-            else addView(ui.text(email.take(1).uppercase(), 16f, pal.onAccent, bold = true).apply { gravity = Gravity.CENTER },
-                FrameLayout.LayoutParams(-1, -1))
         }
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL

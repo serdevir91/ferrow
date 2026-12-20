@@ -17,9 +17,9 @@ svg{flex:none}
 .top h1{margin:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .top small{display:block;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .3s}
 .top small.live{color:var(--accent)}
-.ib{width:28px;height:28px;border:0;border-radius:7px;background:transparent;color:var(--muted);display:grid;place-items:center;padding:0;flex:none;transition:background-color .18s,color .18s,transform .18s,opacity .2s}
+.ib{width:28px;height:28px;border:0;border-radius:7px;background:transparent;color:var(--muted);display:grid;place-items:center;padding:0;flex:none;transition:background-color .18s,color .18s,transform .18s var(--spring,ease),opacity .2s}
 .ib:hover{background:var(--soft);color:var(--fg)}
-.ib:active{transform:scale(.92)}
+.ib:active{transform:scale(.88);transition-duration:.08s}
 .ib:disabled{opacity:.35;pointer-events:none}
 .search{position:relative}
 .search svg{position:absolute;left:9px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
@@ -403,6 +403,8 @@ function copy(text) {
   navigator.clipboard.writeText(text).then(() => toast('Link copied'), () => toast('Could not copy the link'));
 }
 
+// A new open of the side panel starts with the whole list.
+addEventListener('ferrow-panel-open', () => { if ($('q').value) { $('q').value = ''; render(last); } });
 document.addEventListener('click', e => {
   if (e.target.closest('[data-note]')) { send('note'); return; }
   const b = e.target.closest('button[data-k]');

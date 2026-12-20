@@ -39,6 +39,10 @@ body[data-role=strip] #strip{display:flex}
 .tab,.tbtn,.btn,.sb,#shield,#star,#prof,#update,#store,#agent,.wc{transition:background-color .22s var(--ease),color .22s var(--ease),box-shadow .3s var(--ease),opacity .22s var(--ease),transform .2s var(--spring)}
 .tbtn:active,.btn:active,.sb:active,#shield:active,#star:active,#prof:active,#update:active,#store:active{transform:scale(.92)}
 .tab:active{transform:scale(.98)}
+.tab b:active,.wc:active{transform:scale(.86)}
+.tbtn:active,.btn:active,.sb:active,#shield:active,#star:active,#prof:active,#update:active,#store:active,.tab b:active{transition-duration:.08s}
+.btn svg,#star svg{transition:transform .3s var(--spring)}
+.btn:hover svg,#star:hover svg{transform:scale(1.08)}
 @keyframes pop{0%{transform:scale(.6);opacity:0}100%{transform:none;opacity:1}}
 @keyframes slidein{from{opacity:0;transform:translateX(var(--from,-10px))}}
 @keyframes rise{from{opacity:0;transform:translateY(6px)}}
@@ -61,7 +65,7 @@ transition:background-color .25s var(--ease),color .25s var(--ease),box-shadow .
 #tabs.v .tab.closing{height:0;transform:translateX(-10px)}
 .tab.sleep span{opacity:.6;font-style:italic}
 .tab span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tab b{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-weight:400;opacity:.7;flex:none;transition:background-color .18s var(--ease),opacity .18s var(--ease)}
+.tab b{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-weight:400;opacity:.7;flex:none;transition:background-color .18s var(--ease),opacity .18s var(--ease),transform .2s var(--spring)}
 .tab b:hover{background:var(--hover);opacity:1}
 .tab .lk{width:12px;height:12px;color:var(--accent);display:none}
 .tab.locked .lk{display:block}
@@ -129,6 +133,9 @@ body.private #addr:focus{border-color:#a78bfa;box-shadow:0 0 0 3px #a78bfa33}
 #store{display:none;height:30px;padding:0 12px;border-radius:8px;background:#4285f4;color:#fff;font-weight:600;align-items:center;flex:none;cursor:pointer;animation:rise .35s var(--spring)}
 #prof{display:none;position:relative;width:26px;height:26px;border-radius:50%;place-items:center;font-weight:700;font-size:12px;margin:0 4px;flex:none;box-shadow:0 0 0 2px var(--tab-on),0 0 0 3px var(--line)}
 #prof:hover{filter:brightness(1.1);box-shadow:0 0 0 2px var(--tab-on),0 0 0 3px color-mix(in srgb,var(--accent) 60%,transparent)}
+#prof.on{box-shadow:0 0 0 2px var(--tab-on),0 0 0 4px var(--accent)}
+#prof img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block;animation:pop .3s var(--spring)}
+#dl.open{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
 #prof.plain{background:var(--pill);color:var(--fg)}
 #prof svg{width:16px;height:16px}
 #prof::after{content:"";position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:50%;box-shadow:0 0 0 2px var(--tab-on);display:none}
@@ -201,6 +208,7 @@ const PANELS = [
 ];
 const ADD = 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z';
 const GEAR = 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z';
+let chipPhoto = {key: 0, uri: ''};
 let full = '', lastTabs = '', lastStrip = '', lastLook = '';
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const dark = () => !document.documentElement.classList.contains('light');
@@ -421,15 +429,20 @@ window.F = {
     if ($('dlcount').textContent !== String(dl.active)) { $('dlcount').textContent = dl.active; if (dl.active) bump($('dlcount')); }
     $('dlring').style.display = dl.active && dl.progress >= 0 ? 'block' : 'none';
     $('dlbar').style.width = (Math.max(0, dl.progress) * 100).toFixed(1) + '%';
+    $('dl').classList.toggle('open', s.side === 'downloads');
     $('dl').title = dl.active ? `Downloads: ${dl.active} active` : 'Downloads';
     const pf = s.profile || {};
     const pe = $('prof');
     pe.style.display = pf.show ? 'grid' : 'none';
     if (pf.show) {
       // A letter in the profile colour, or a plain person icon while no account or profile is set.
-      const plain = !pf.initial;
-      pe.classList.toggle('plain', plain);
-      if (plain) pe.innerHTML = svg(PERSON, 16); else pe.textContent = pf.initial;
+      const plain = !pf.initial, photo = !!pf.photo && chipPhoto.key === pf.photo && !!chipPhoto.uri;
+      if (pf.photo && chipPhoto.key !== pf.photo) { chipPhoto = {key: pf.photo, uri: ''}; send({t: 'photo'}); }
+      pe.classList.toggle('plain', plain && !photo);
+      if (photo) { if (pe.dataset.photo !== String(pf.photo)) pe.innerHTML = `<img src="${esc(chipPhoto.uri)}" alt="">`; }
+      else if (plain) pe.innerHTML = svg(PERSON, 16); else pe.textContent = pf.initial;
+      pe.dataset.photo = photo ? pf.photo : '';
+      pe.classList.toggle('on', s.side === 'profiles');
       pe.style.background = plain ? '' : pf.color;
       pe.style.color = plain ? '' : pf.onColor;
       if (pe.dataset.sync !== pf.sync) { if (pe.dataset.sync) bump(pe); pe.dataset.sync = pf.sync; }
@@ -439,6 +452,8 @@ window.F = {
     u.style.display = s.update ? 'flex' : 'none';
     u.textContent = s.updating ? 'Downloading update…' : s.update ? `Update to ${s.update}` : '';
   },
+  /** Account photo for the profile button, answer to {t:'photo'}. */
+  photo(key, uri) { chipPhoto = {key, uri}; if (window.__last) F.render(window.__last); },
   focusAddress() { addr.focus(); addr.select(); }
 };
 /** Address shown while not editing: search words for a search, otherwise the URL without "https://" and a trailing "/". */
@@ -502,7 +517,8 @@ $('star').onclick = () => send({t: 'bookmark'});
 $('store').onclick = () => send({t: 'storeInstall'});
 $('update').onclick = () => send({t: 'openUpdate'});
 $('dl').onclick = () => send({t: 'downloads'});
-$('prof').onclick = () => send({t: 'profileMenu', data: box('prof')});
+$('prof').onclick = () => send({t: 'profiles'});
+$('prof').addEventListener('contextmenu', () => send({t: 'profileMenu', data: box('prof')}));
 addr.addEventListener('keydown', e => {
   if (e.key === 'Enter') { send({t: 'nav', url: addr.value}); addr.blur(); }
   if (e.key === 'Escape') addr.blur();

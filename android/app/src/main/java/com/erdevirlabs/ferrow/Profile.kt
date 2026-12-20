@@ -63,14 +63,19 @@ object Profile {
     }
 
     /** Opens profile [s]: its task comes to the front when it is running, else it starts in a new task. */
-    fun open(ctx: Context, s: Int, signIn: Boolean = false) {
-        ctx.startActivity(Intent(ctx, browser(s)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(SyncActivity.EXTRA_SIGNIN, signIn))
+    fun open(ctx: Context, s: Int, signIn: Boolean = false, switch: Boolean = false) {
+        ctx.startActivity(Intent(ctx, browser(s)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(SyncActivity.EXTRA_SIGNIN, signIn)
+            .putExtra(SyncActivity.EXTRA_SWITCH, switch))
     }
 
-    /** Google sign-in for profile [s]: the sync screen of the current profile, or the other profile's window, which opens its own. */
-    fun linkAccount(ctx: Context, s: Int = slot) {
-        if (s == slot) ctx.startActivity(Intent(ctx, cls(SyncActivity::class.java)).putExtra(SyncActivity.EXTRA_SIGNIN, true))
-        else open(ctx, s, signIn = true)
+    /**
+     * Google sign-in for profile [s]: the sync screen of the current profile, or the other profile's window,
+     * which opens its own. [switch] shows the account picker although an account is linked already.
+     */
+    fun linkAccount(ctx: Context, s: Int = slot, switch: Boolean = false) {
+        if (s == slot) ctx.startActivity(Intent(ctx, cls(SyncActivity::class.java)).putExtra(SyncActivity.EXTRA_SIGNIN, true)
+            .putExtra(SyncActivity.EXTRA_SWITCH, switch))
+        else open(ctx, s, signIn = true, switch = switch)
     }
 
     /** Recents entry of a profile window: "Ferrow · <name>" in the profile's colour. */
