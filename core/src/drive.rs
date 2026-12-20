@@ -172,7 +172,9 @@ pub fn random_state() -> Result<String, DriveError> {
     random_b64(16)
 }
 
-/// Consent page URL. `access_type=offline` + `prompt=consent` so Google returns a refresh token.
+/// Consent page URL. `access_type=offline` + `prompt=consent` so Google returns a refresh token;
+/// `select_account` shows the account picker even when the browser is signed in to Google, so
+/// every profile can link a different account.
 pub fn auth_url(cfg: &OAuthConfig, redirect_uri: &str, pkce: &Pkce, state: &str) -> String {
     let params = [
         ("client_id", cfg.client_id.as_str()),
@@ -183,7 +185,7 @@ pub fn auth_url(cfg: &OAuthConfig, redirect_uri: &str, pkce: &Pkce, state: &str)
         ("code_challenge_method", "S256"),
         ("state", state),
         ("access_type", "offline"),
-        ("prompt", "consent"),
+        ("prompt", "select_account consent"),
     ];
     let q: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect();
     let sep = if cfg.auth_url.contains('?') { '&' } else { '?' };
@@ -594,7 +596,7 @@ mod tests {
         assert_eq!(get("code_challenge"), Some(p.challenge.as_str()));
         assert_eq!(get("code_challenge_method"), Some("S256"));
         assert_eq!(get("access_type"), Some("offline"));
-        assert_eq!(get("prompt"), Some("consent"));
+        assert_eq!(get("prompt"), Some("select_account consent"));
         assert_eq!(get("state"), Some("st8"));
         assert_eq!(get("client_id"), Some("cid.apps.googleusercontent.com"));
         assert!(!u.contains("sec"), "secret never goes into the browser URL");

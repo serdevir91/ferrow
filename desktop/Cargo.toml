@@ -26,7 +26,7 @@ muda = { version = "0.22", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_Security", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_Security", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_UI_Controls"] }
 windows-core = "0.62"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -35,6 +35,6 @@ ferrow-core = { path = "../core", features = ["content-blocking"] }
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSError", "NSArray", "NSData", "NSDictionary", "NSProcessInfo", "NSFileManager"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSButton", "NSControl", "NSView"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSButton", "NSControl", "NSView", "NSVisualEffectView", "NSGraphics"] }
 objc2-web-kit = { version = "0.3", features = ["block2", "objc2-app-kit", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebView", "WKSnapshotConfiguration"] }
 muda = { version = "0.22", default-features = false }

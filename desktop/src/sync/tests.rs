@@ -310,3 +310,42 @@ fn two_profiles_sync_through_fake_drive() {
     assert!(Remote::load(&b.data).tabs.is_empty(), "tabs of a device without a file are dropped");
     assert!(out.uploaded > 0, "B uploads its full view again");
 }
+
+#[test]
+fn errors_in_plain_words() {
+    use ferrow_core::drive::DriveError as E;
+    let auth = |e: &str| E::Auth { error: e.into(), description: "raw description".into() };
+    let cases: Vec<(E, bool)> = vec![
+        (auth("access_denied"), false),
+        (auth("invalid_grant"), true),
+        (auth("invalid_client"), true),
+        (auth("redirect_uri_mismatch"), true),
+        (auth("admin_policy_enforced"), true),
+        (auth("server_error"), false),
+        (auth("something_new"), false),
+        (E::StateMismatch, false),
+        (E::Timeout, false),
+        (E::Network("dns error: tls handshake".into()), false),
+        (E::Http { status: 401, body: "{\"error\":\"unauthenticated\"}".into() }, true),
+        (E::Http { status: 403, body: "{\"reason\":\"insufficientPermissions\"}".into() }, true),
+        (E::Http { status: 403, body: "{\"reason\":\"storageQuotaExceeded\"}".into() }, false),
+        (E::Http { status: 403, body: "{\"reason\":\"insufficientFilePermissions\"}".into() }, false),
+        (E::Http { status: 403, body: "{\"reason\":\"ACCESS_TOKEN_SCOPE_INSUFFICIENT\"}".into() }, true),
+        (E::Http { status: 403, body: "{\"reason\":\"userRateLimitExceeded\"}".into() }, false),
+        (E::Http { status: 503, body: "<html>backend</html>".into() }, false),
+        (E::Http { status: 400, body: "{\"x\":1}".into() }, false),
+        (E::BadResponse("missing field id".into()), false),
+        (E::Io("os error 28".into()), false),
+    ];
+    for (e, relink) in cases {
+        let (msg, r) = plain_error(&e);
+        assert_eq!(r, relink, "{e:?}");
+        // No raw codes, bodies or descriptions in what the user reads.
+        for raw in ["_", "{", "<", "raw description", "error 4", "error 5", "os error", "dns"] {
+            assert!(!msg.contains(raw), "{e:?} -> {msg}");
+        }
+        assert!(msg.ends_with('.'), "{msg}");
+    }
+    assert!(plain_error(&auth("access_denied")).0.contains("cancelled"));
+    assert!(plain_error(&E::Http { status: 403, body: "storageQuotaExceeded".into() }).0.contains("full"));
+}

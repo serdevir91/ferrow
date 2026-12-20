@@ -5,10 +5,11 @@
 :root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--soft:#38bdf822;--line:#e3ded6;--track:#ece7df;--bad:#d9534f;--ok:#2e9d62}
 @media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34;--track:#262a30;--bad:#f07a76;--ok:#4caf7a}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px "Segoe UI",system-ui,sans-serif;padding:40px 16px}
+body{margin:0;background:radial-gradient(1100px 620px at 8% -12%,color-mix(in srgb,var(--accent) 16%,transparent),transparent 62%),radial-gradient(900px 560px at 108% 18%,color-mix(in srgb,var(--accent) 8%,transparent),transparent 64%),var(--bg);background-attachment:fixed;min-height:100vh;box-sizing:border-box;color:var(--fg);font:15px "Segoe UI",system-ui,sans-serif;padding:40px 16px}
+main>*{animation:ferrow-rise .55s var(--ease) both}main>*:nth-child(2){animation-delay:40ms}main>*:nth-child(n+3){animation-delay:90ms}
 main{max-width:760px;margin:0 auto}
 header{display:flex;align-items:center;gap:14px;margin-bottom:18px}
-header .ic{width:48px;height:48px;border-radius:12px;background:linear-gradient(135deg,#38bdf8,#3b82f6);display:grid;place-items:center;flex:none}
+header .ic{width:48px;height:48px;border-radius:10px;background:linear-gradient(135deg,#38bdf8,#3b82f6);display:grid;place-items:center;flex:none}
 header h1{font-size:26px;margin:0}
 header p{margin:2px 0 0;color:var(--muted);font-size:14px}
 header .grow{flex:1}
@@ -16,7 +17,7 @@ button{font:inherit;border:0;border-radius:10px;padding:7px 14px;background:var(
 button.ghost{background:transparent;border:1px solid var(--line);color:var(--fg);font-weight:500}
 button.ghost:hover{background:var(--soft)}
 button.danger{color:var(--bad)}
-section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin-bottom:14px}
+section{background:color-mix(in srgb,var(--card) 80%,transparent);-webkit-backdrop-filter:saturate(160%) blur(20px);backdrop-filter:saturate(160%) blur(20px);box-shadow:inset 0 1px 0 color-mix(in srgb,#fff 6%,transparent),0 12px 32px -24px #0008;border:1px solid color-mix(in srgb,var(--line) 85%,transparent);border-radius:10px;padding:16px 18px;margin-bottom:14px}
 .empty{color:var(--muted);text-align:center;padding:36px 0}
 .item{display:flex;gap:14px;padding:14px 0;border-top:1px solid var(--line)}
 .item:first-child{border-top:0;padding-top:4px}
@@ -29,7 +30,7 @@ section{background:var(--card);border:1px solid var(--line);border-radius:14px;p
 .meta .err{color:var(--bad)}
 .meta .okc{color:var(--ok)}
 .bar{height:6px;border-radius:3px;background:var(--track);margin:8px 0 2px;overflow:hidden}
-.bar i{display:block;height:100%;border-radius:3px;background:var(--accent);transition:width .4s}
+.bar i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 70%,transparent),var(--accent));transition:width .5s var(--ease)}
 .bar.paused i{background:var(--muted)}
 .bar.unknown i{width:30%!important;animation:slide 1.2s linear infinite}
 @keyframes slide{from{margin-left:-30%}to{margin-left:100%}}

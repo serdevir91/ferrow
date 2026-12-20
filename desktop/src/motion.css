@@ -1,0 +1,17 @@
+@property --bg{syntax:'<color>';inherits:true;initial-value:transparent}
+@property --card{syntax:'<color>';inherits:true;initial-value:transparent}
+@property --fg{syntax:'<color>';inherits:true;initial-value:#1d2024}
+@property --muted{syntax:'<color>';inherits:true;initial-value:#6b7079}
+@property --line{syntax:'<color>';inherits:true;initial-value:transparent}
+@property --track{syntax:'<color>';inherits:true;initial-value:transparent}
+@property --accent{syntax:'<color>';inherits:true;initial-value:#38bdf8}
+@property --on-accent{syntax:'<color>';inherits:true;initial-value:#0b1220}
+@property --soft{syntax:'<color>';inherits:true;initial-value:transparent}
+:root{--ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.34,1.45,.64,1);--fade:.42s;
+transition:--bg var(--fade) var(--ease),--card var(--fade) var(--ease),--fg var(--fade) var(--ease),--muted var(--fade) var(--ease),--line var(--fade) var(--ease),--track var(--fade) var(--ease),--accent var(--fade) var(--ease),--on-accent var(--fade) var(--ease),--soft var(--fade) var(--ease)}
+:where(button,a,input,select,textarea,summary,label){transition:background-color .2s var(--ease),color .2s var(--ease),border-color .2s var(--ease),box-shadow .25s var(--ease),opacity .2s var(--ease),outline-color .2s var(--ease),transform .18s var(--spring)}
+:where(button:not(:disabled)):active{transform:scale(.96)}
+:where(input,textarea,select):focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
+@keyframes ferrow-rise{from{opacity:0;transform:translateY(8px)}}
+@keyframes ferrow-fade{from{opacity:0}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:1ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:0s!important;transition-delay:0s!important;scroll-behavior:auto!important}}

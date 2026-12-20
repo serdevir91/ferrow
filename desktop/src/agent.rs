@@ -5,6 +5,8 @@
 //! loopback `Host`; a request with an `Origin` header (a web page's fetch) is refused.
 //! - `GET /ping`: alive check.
 //! - `POST /open` `{"targets": [...]}`: a second launch hands over its URLs or files and exits.
+//!   `"focus": true` only brings the window to the front; `"signin": true` also starts the Google
+//!   sign-in for sync (another profile's "Link Google account").
 //! - `POST /tool` `{"name", "arguments"}`: one MCP tool call; refused while Settings > AI agents is off.
 //!
 //! `ferrow --mcp` is the MCP server (stdio JSON-RPC) agents such as Claude Code start. It answers the
@@ -221,6 +223,9 @@ fn handle(mut s: TcpStream, port: u16, token: &str, proxy: &EventLoopProxy<Ev>) 
         ("POST", "/open") => {
             let targets: Vec<String> = body["targets"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_default();
             let _ = proxy.send_event(Ev::External(targets, body["focus"].as_bool().unwrap_or(false)));
+            if body["signin"].as_bool() == Some(true) {
+                let _ = proxy.send_event(Ev::Sync(crate::sync_ui::SyncEv::SignInRequest));
+            }
             respond(&mut s, 200, r#"{"ok":true}"#)
         }
         ("POST", "/tool") => {
@@ -268,6 +273,12 @@ pub fn running(data: &Path) -> bool {
 pub fn focus(data: &Path) -> bool {
     let Some((port, token)) = read_bridge(data) else { return false };
     matches!(http(port, &token, "POST", "/open", r#"{"targets":[],"focus":true}"#, Duration::from_secs(3)), Ok((200, _)))
+}
+
+/// Like [`focus`], then starts the Google sign-in for sync there. False = not running.
+pub fn focus_signin(data: &Path) -> bool {
+    let Some((port, token)) = read_bridge(data) else { return false };
+    matches!(http(port, &token, "POST", "/open", r#"{"targets":[],"focus":true,"signin":true}"#, Duration::from_secs(3)), Ok((200, _)))
 }
 
 // ---------------------------------------------------------------- MCP over stdio

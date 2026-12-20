@@ -331,22 +331,39 @@ pub fn current_profile() -> Profile {
 
 /// Opens profile `id`: focuses its window when it runs, otherwise starts it.
 pub fn open(id: &str) -> Result<(), String> {
+    open_with(id, false)
+}
+
+/// Opens profile `id` and starts the Google sign-in for sync in it (running or not).
+pub fn open_signin(id: &str) -> Result<(), String> {
+    open_with(id, true)
+}
+
+fn open_with(id: &str, signin: bool) -> Result<(), String> {
     if !valid_id(id) {
         return Err("bad profile id".into());
     }
-    let base = current_base();
-    if crate::agent::focus(&dir(&base, id)) {
+    let d = dir(&current_base(), id);
+    if if signin { crate::agent::focus_signin(&d) } else { crate::agent::focus(&d) } {
         return Ok(());
     }
-    start(id, false).map_err(|e| format!("Could not start the profile: {e}"))
+    start_with(id, false, if signin { &[SIGNIN_ARG] } else { &[] }).map_err(|e| format!("Could not start the profile: {e}"))
 }
+
+/// Start argument: begin the Google sign-in for sync once the window is up.
+pub const SIGNIN_ARG: &str = "--sync-signin";
 
 /// Starts a Ferrow process for profile `id` (`background`: macOS does not bring it to the front).
 /// macOS goes through LaunchServices with `-n` (a new instance of the bundle, with arguments);
 /// with `FERROW_DATA` set (tests) or outside a bundle the binary starts directly.
 pub fn start(id: &str, background: bool) -> std::io::Result<()> {
+    start_with(id, background, &[])
+}
+
+fn start_with(id: &str, background: bool, extra: &[&str]) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
-    let args = vec!["--profile".to_string(), id.to_string()];
+    let mut args = vec!["--profile".to_string(), id.to_string()];
+    args.extend(extra.iter().map(|a| a.to_string()));
     #[cfg(target_os = "macos")]
     if let Some(app) = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).filter(|_| std::env::var_os("FERROW_DATA").is_none()) {
         let mut c = std::process::Command::new("/usr/bin/open");

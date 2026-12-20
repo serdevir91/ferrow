@@ -1,10 +1,32 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Ferrow UI</title>
 <style>
-:root{--bg:#15171a;--tab:#1f2226;--tab-on:#2b2f35;--pill:#262a30;--fg:#eceef1;--muted:#8a9099;--hover:#ffffff14;--line:#ffffff10;--accent:#38bdf8;--on-accent:#0b1220;color-scheme:dark}
-:root.light{--bg:#e3e5e9;--tab:#d5d8dd;--tab-on:#fafbfc;--pill:#eceef1;--fg:#1b1d21;--muted:#646a73;--hover:#0000000f;--line:#00000012;color-scheme:light}
+:root{--bg:#15171a;--tab:#1f2226;--tab-on:#2b2f35;--pill:#262a30;--fg:#eceef1;--muted:#8a9099;--hover:#ffffff14;--line:#ffffff14;--accent:#38bdf8;--on-accent:#0b1220;--glow:#ffffff0d;--shade:#00000059;color-scheme:dark;
+--ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.34,1.45,.64,1);--fade:.42s;--gw:100vw;--gh:100vh;--gx:0px;--gy:0px;--alpha:100%;--blur:saturate(170%) blur(22px)}
+:root.light{--bg:#e3e5e9;--tab:#d5d8dd;--tab-on:#fafbfc;--pill:#eceef1;--fg:#1b1d21;--muted:#646a73;--hover:#0000000f;--line:#00000014;--glow:#ffffff8c;--shade:#0000001f;color-scheme:light}
+/* Registered colours: theme, accent and custom colours crossfade instead of jumping. */
+@property --bg{syntax:'<color>';inherits:true;initial-value:#15171a}
+@property --tab{syntax:'<color>';inherits:true;initial-value:#1f2226}
+@property --tab-on{syntax:'<color>';inherits:true;initial-value:#2b2f35}
+@property --pill{syntax:'<color>';inherits:true;initial-value:#262a30}
+@property --fg{syntax:'<color>';inherits:true;initial-value:#eceef1}
+@property --muted{syntax:'<color>';inherits:true;initial-value:#8a9099}
+@property --hover{syntax:'<color>';inherits:true;initial-value:transparent}
+@property --line{syntax:'<color>';inherits:true;initial-value:transparent}
+@property --accent{syntax:'<color>';inherits:true;initial-value:#38bdf8}
+@property --on-accent{syntax:'<color>';inherits:true;initial-value:#0b1220}
+@property --glow{syntax:'<color>';inherits:true;initial-value:transparent}
+@property --shade{syntax:'<color>';inherits:true;initial-value:transparent}
+:root{transition:--bg var(--fade) var(--ease),--tab var(--fade) var(--ease),--tab-on var(--fade) var(--ease),--pill var(--fade) var(--ease),--fg var(--fade) var(--ease),--muted var(--fade) var(--ease),--hover var(--fade) var(--ease),--line var(--fade) var(--ease),--accent var(--fade) var(--ease),--on-accent var(--fade) var(--ease),--glow var(--fade) var(--ease),--shade var(--fade) var(--ease)}
+/* Native glass (macOS vibrancy, Windows 11 Mica): the system backdrop shows through. */
+:root.native{--alpha:58%}:root.native.light{--alpha:52%}:root.native.custom{--alpha:86%}
 *{box-sizing:border-box;margin:0}
-html,body{height:100%;background:var(--bg);color:var(--fg);font:13px "Segoe UI",-apple-system,system-ui,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none;cursor:default}
+html,body{height:100%;overflow:hidden}
+/* One window-sized gradient, placed at this webview's offset (--gx/--gy): no seams between views. */
+body{color:var(--fg);font:13px "Segoe UI",-apple-system,system-ui,sans-serif;user-select:none;-webkit-user-select:none;cursor:default;
+background-color:color-mix(in srgb,var(--bg) var(--alpha),transparent);
+background-image:radial-gradient(70% 90% at 0% 0%,color-mix(in srgb,var(--accent) 13%,transparent),transparent 70%),radial-gradient(60% 70% at 100% 100%,color-mix(in srgb,var(--accent) 7%,transparent),transparent 72%),linear-gradient(180deg,var(--glow),transparent 40%);
+background-size:var(--gw) var(--gh);background-position:calc(-1 * var(--gx)) calc(-1 * var(--gy));background-repeat:no-repeat}
 svg{flex:none}
 body>*{display:none}
 /* Toolbar role: tab strip on top (optional) + address bar. */
@@ -13,29 +35,47 @@ body[data-role=bar] #bar{display:flex}
 body[data-role=bar].tabs-top #tabs{display:flex}
 body[data-role=tabs] #tabs{display:flex}
 body[data-role=strip] #strip{display:flex}
+/* Shared motion. */
+.tab,.tbtn,.btn,.sb,#shield,#star,#prof,#update,#store,#agent,.wc{transition:background-color .22s var(--ease),color .22s var(--ease),box-shadow .3s var(--ease),opacity .22s var(--ease),transform .2s var(--spring)}
+.tbtn:active,.btn:active,.sb:active,#shield:active,#star:active,#prof:active,#update:active,#store:active{transform:scale(.92)}
+.tab:active{transform:scale(.98)}
+@keyframes pop{0%{transform:scale(.6);opacity:0}100%{transform:none;opacity:1}}
+@keyframes slidein{from{opacity:0;transform:translateX(var(--from,-10px))}}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}}
+.pop{animation:pop .38s var(--spring)}
 /* Horizontal tabs (top or bottom). */
 #tabs{gap:4px;flex:none;overflow:hidden}
 #tabs.h{align-items:flex-end;height:40px;padding:6px 8px 0}
 #tabs.h.bottom{align-items:flex-start;height:100%;padding:0 8px 6px}
-.tab{position:relative;display:flex;align-items:center;gap:6px;min-width:60px;max-width:220px;flex:1 1 220px;height:34px;padding:0 6px 0 12px;border-radius:10px 10px 0 0;background:var(--tab);color:var(--muted)}
+.tab{position:relative;display:flex;align-items:center;gap:6px;min-width:60px;max-width:220px;flex:1 1 220px;height:34px;padding:0 6px 0 12px;border-radius:10px 10px 0 0;background:transparent;color:var(--muted);overflow:hidden;
+transition:background-color .25s var(--ease),color .25s var(--ease),box-shadow .3s var(--ease),max-width .32s var(--ease),min-width .32s var(--ease),padding .32s var(--ease),height .3s var(--ease),opacity .24s var(--ease),transform .32s var(--spring)}
 #tabs.bottom .tab{border-radius:0 0 10px 10px}
-.tab.on{background:var(--tab-on);color:var(--fg)}
-.tab:not(.on):hover{background:color-mix(in srgb,var(--tab) 70%,var(--tab-on))}
+.tab.on{background:color-mix(in srgb,var(--tab-on) 82%,transparent);color:var(--fg);box-shadow:inset 0 1px 0 var(--glow);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur)}
+#tabs.bottom .tab.on{box-shadow:inset 0 -1px 0 var(--glow)}
+.tab:not(.on):hover{background:color-mix(in srgb,var(--tab-on) 38%,transparent);color:var(--fg)}
+/* Soft divider between inactive tabs (fades out, no hard edge). */
+#tabs.h .tab:not(.on)+.tab:not(.on)::before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:1px;background:linear-gradient(transparent,var(--line),transparent)}
+.tab.entering{max-width:0;min-width:0;padding-left:0;padding-right:0;opacity:0;transform:translateY(8px)}
+.tab.closing{max-width:0;min-width:0;padding-left:0;padding-right:0;opacity:0;pointer-events:none;transform:scale(.92)}
+#tabs.v .tab.entering{height:0;transform:translateX(-10px)}
+#tabs.v .tab.closing{height:0;transform:translateX(-10px)}
 .tab.sleep span{opacity:.6;font-style:italic}
 .tab span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tab b{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-weight:400;opacity:.7;flex:none}
+.tab b{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-weight:400;opacity:.7;flex:none;transition:background-color .18s var(--ease),opacity .18s var(--ease)}
 .tab b:hover{background:var(--hover);opacity:1}
 .tab .lk{width:12px;height:12px;color:var(--accent);display:none}
 .tab.locked .lk{display:block}
 .tab.locked b{display:none}
 .tab.locked{padding-right:10px}
-.tab.private{background:#2a2140;color:#b9a8e0}.tab.private.on{background:#3a2d5c;color:#efe9fb}
+.tab.private{background:color-mix(in srgb,#2a2140 80%,transparent);color:#b9a8e0}.tab.private.on{background:linear-gradient(180deg,#43336a,#3a2d5c);color:#efe9fb}
 .tab .mask{width:14px;height:14px;display:none}.tab.private .mask{display:block}
 .tbtn{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;font-size:18px;color:var(--muted);flex:none}
 #tabs.h .tbtn{margin-bottom:2px}
 #tabs.h.bottom .tbtn{margin:2px 0 0}
 .tbtn:hover{background:var(--hover);color:var(--fg)}
 .tbtn.new{color:var(--accent)}
+.tbtn.new:hover svg{transform:rotate(90deg)}
+.tbtn svg{transition:transform .35s var(--spring)}
 .tbtn.inc:hover{color:#b9a8e0}
 /* Own window frame (Windows, tabs on top): buttons at the end of the tab row, empty space drags. */
 .drag{flex:1 0 32px;align-self:stretch;margin-top:-6px}
@@ -45,26 +85,31 @@ body[data-role=strip] #strip{display:flex}
 .wc.x:hover{background:#e81123;color:#fff}
 #rz{position:fixed;left:0;right:0;top:0;height:4px;cursor:n-resize;z-index:9}
 body.frame:not(.max) #rz{display:block}
-/* Vertical tab list (left or right). */
-#tabs.v{flex-direction:column;height:100%;padding:8px 6px;gap:2px;overflow-y:auto;scrollbar-width:thin}
-#tabs.v.left{border-right:1px solid var(--line)}
-#tabs.v.right{border-left:1px solid var(--line)}
-#tabs.v .tab{flex:none;max-width:none;min-width:0;height:34px;border-radius:8px;background:transparent;padding:0 4px 0 10px}
-#tabs.v .tab.on{background:var(--tab-on);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 55%,transparent)}
+/* Vertical tab list (left or right). Edges fade instead of a hard border line. */
+#tabs.v{flex-direction:column;height:100%;padding:8px 6px;gap:2px;overflow-y:auto;scrollbar-width:thin;position:relative}
+#tabs.v #tl{display:flex;flex-direction:column;gap:2px;flex:none}
+#tabs.v::after,#strip::after{content:"";position:fixed;top:0;bottom:0;width:1px;background:linear-gradient(transparent,var(--line) 15%,var(--line) 85%,transparent);pointer-events:none}
+#tabs.v.left::after,#strip.left::after{right:0}
+#tabs.v.right::after,#strip.right::after{left:0}
+#tabs.v .tab{flex:none;max-width:none;min-width:0;height:34px;border-radius:8px;padding:0 4px 0 10px}
+#tabs.v .tab.on{background:color-mix(in srgb,var(--tab-on) 80%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,transparent),0 6px 16px -10px var(--shade)}
 #tabs.v .tab:not(.on):hover{background:var(--hover)}
-#tabs.v .tab.private{background:#2a2140;color:#b9a8e0}#tabs.v .tab.private:not(.on):hover{background:#33284d}#tabs.v .tab.private.on{background:#3a2d5c;color:#efe9fb}
+#tabs.v .tab.private{background:color-mix(in srgb,#2a2140 80%,transparent);color:#b9a8e0}#tabs.v .tab.private:not(.on):hover{background:#33284d}#tabs.v .tab.private.on{background:linear-gradient(90deg,#43336a,#3a2d5c);color:#efe9fb}
 #tabs.v .vbtns{display:flex;gap:4px;padding:0 0 6px;flex:none}
 #tabs.v .vbtns .tbtn{flex:1;height:32px;font-size:13px;gap:6px;display:flex;align-items:center;justify-content:center;width:auto}
-/* Address bar. */
-#bar{align-items:center;gap:4px;height:48px;padding:0 8px;background:var(--tab-on);flex:none}
-body.tabs-off-top #bar{border-bottom:1px solid var(--line)}
+/* Address bar: one glass surface; the active top tab uses the same fill, so they read as one. */
+#bar{position:relative;align-items:center;gap:4px;height:48px;padding:0 8px;background:color-mix(in srgb,var(--tab-on) 82%,transparent);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);flex:none;box-shadow:inset 0 1px 0 var(--glow)}
+body.tabs-off-top #bar{box-shadow:none}
+/* Bottom edge towards the page: a line that fades out at both ends. */
+#bar::after{content:"";position:absolute;left:0;right:0;bottom:0;height:1px;background:linear-gradient(90deg,transparent,var(--line) 12%,var(--line) 88%,transparent)}
 .btn{width:34px;height:34px;border-radius:8px;display:grid;place-items:center;font-size:17px;color:var(--fg);flex:none}
 .btn:hover{background:var(--hover)}
 .btn.off{opacity:.35}
 .addrwrap{flex:1;position:relative;height:34px}
-#addr{width:100%;height:34px;border-radius:10px;border:1px solid transparent;background:var(--pill);color:var(--fg);padding:0 40px 0 36px;font:inherit;font-size:14px;outline:none;user-select:text;-webkit-user-select:text}
-#addr:focus{border-color:var(--accent)}
-#site{position:absolute;left:12px;top:50%;transform:translateY(-50%);width:16px;height:16px;color:var(--muted);pointer-events:none}
+#addr{width:100%;height:34px;border-radius:10px;border:1px solid transparent;background:color-mix(in srgb,var(--pill) 88%,transparent);color:var(--fg);padding:0 40px 0 36px;font:inherit;font-size:14px;outline:none;user-select:text;-webkit-user-select:text;transition:border-color .25s var(--ease),box-shadow .3s var(--ease),background-color .25s var(--ease)}
+#addr:hover{background:color-mix(in srgb,var(--pill) 100%,var(--fg) 4%)}
+#addr:focus{border-color:color-mix(in srgb,var(--accent) 80%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
+#site{position:absolute;left:12px;top:50%;transform:translateY(-50%);width:16px;height:16px;color:var(--muted);pointer-events:none;transition:color .3s var(--ease)}
 #site.secure{color:#4caf7a}
 #star{position:absolute;right:4px;top:3px;width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--muted)}
 #star:hover{background:var(--hover);color:var(--fg)}
@@ -72,31 +117,40 @@ body.tabs-off-top #bar{border-bottom:1px solid var(--line)}
 #shield{display:flex;align-items:center;gap:4px;height:34px;padding:0 10px;border-radius:8px;color:var(--accent);font-weight:600;flex:none}
 #shield:hover{background:var(--hover)}
 #shield.disabled{color:var(--muted)}
-#agent{display:none;align-items:center;gap:5px;height:26px;padding:0 9px;border-radius:8px;background:var(--accent);color:var(--on-accent);font-size:12px;font-weight:600;flex:none}
+#count{display:inline-block;min-width:1ch;font-variant-numeric:tabular-nums}
+#agent{display:none;align-items:center;gap:5px;height:26px;padding:0 9px;border-radius:8px;background:var(--accent);color:var(--on-accent);font-size:12px;font-weight:600;flex:none;animation:rise .35s var(--spring)}
 #agent i{width:7px;height:7px;border-radius:50%;background:currentColor;animation:ag 1s ease-in-out infinite alternate}
 @keyframes ag{to{opacity:.25}}
-body.private #bar{background:#3a2d5c;--fg:#efe9fb;--muted:#b9a8e0;--hover:#ffffff14}
+body.private #bar{background:linear-gradient(180deg,#43336a,#3a2d5c);--fg:#efe9fb;--muted:#b9a8e0;--hover:#ffffff14}
 body.private #addr{background:#2a2140}
-body.private #addr:focus{border-color:#a78bfa}
-#store{display:none;height:30px;padding:0 12px;border-radius:8px;background:#4285f4;color:#fff;font-weight:600;align-items:center;flex:none;cursor:pointer}
-#prof{display:none;width:26px;height:26px;border-radius:50%;place-items:center;font-weight:700;font-size:12px;margin:0 4px;flex:none;box-shadow:0 0 0 2px var(--tab-on),0 0 0 3px var(--line)}
-#prof:hover{filter:brightness(1.1)}
-#update{display:none;height:28px;padding:0 10px;border-radius:8px;background:var(--accent);color:var(--on-accent);font-weight:600;align-items:center;flex:none}
+body.private #addr:focus{border-color:#a78bfa;box-shadow:0 0 0 3px #a78bfa33}
+#store{display:none;height:30px;padding:0 12px;border-radius:8px;background:#4285f4;color:#fff;font-weight:600;align-items:center;flex:none;cursor:pointer;animation:rise .35s var(--spring)}
+#prof{display:none;position:relative;width:26px;height:26px;border-radius:50%;place-items:center;font-weight:700;font-size:12px;margin:0 4px;flex:none;box-shadow:0 0 0 2px var(--tab-on),0 0 0 3px var(--line)}
+#prof:hover{filter:brightness(1.1);box-shadow:0 0 0 2px var(--tab-on),0 0 0 3px color-mix(in srgb,var(--accent) 60%,transparent)}
+#prof.plain{background:var(--pill);color:var(--fg)}
+#prof svg{width:16px;height:16px}
+#prof::after{content:"";position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:50%;box-shadow:0 0 0 2px var(--tab-on);display:none}
+#prof[data-sync=on]::after{display:block;background:#2dbe6c}
+#prof[data-sync=error]::after{display:block;background:#ff4d5e}
+#update{display:none;height:28px;padding:0 10px;border-radius:8px;background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 75%,#1e3a8a));color:var(--on-accent);font-weight:600;align-items:center;flex:none;animation:rise .4s var(--spring)}
 /* Sidebar strip. */
-#strip{flex-direction:column;align-items:center;gap:4px;height:100%;padding:8px 0}
-#strip.left{border-right:1px solid var(--line)}
-#strip.right{border-left:1px solid var(--line)}
+#strip{position:relative;flex-direction:column;align-items:center;gap:4px;height:100%;padding:8px 0}
+#strip.right{--from:10px}
 .sb{position:relative;width:34px;height:34px;border-radius:8px;display:grid;place-items:center;color:var(--muted);flex:none}
 .sb:hover{background:var(--hover);color:var(--fg)}
-.sb.on{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,transparent)}
+.sb.on{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,transparent),0 4px 14px -6px color-mix(in srgb,var(--accent) 60%,transparent)}
+.sb svg{transition:transform .3s var(--spring)}
+.sb:hover svg{transform:scale(1.08)}
+body.intro .sb{animation:slidein .45s var(--spring) both;animation-delay:calc(var(--i,0) * 28ms)}
 .sb img{width:18px;height:18px;border-radius:4px}
 .sb .letter{width:20px;height:20px;border-radius:5px;background:var(--accent);color:var(--on-accent);display:grid;place-items:center;font-weight:700;font-size:11px}
-.sep{width:22px;height:1px;background:var(--line);margin:4px 0;flex:none}
+.sep{width:22px;height:1px;background:linear-gradient(90deg,transparent,var(--line),transparent);margin:4px 0;flex:none}
 .grow{flex:1}
 #dl{position:relative}
 #dl .badge{position:absolute;top:2px;right:1px;min-width:15px;height:15px;padding:0 4px;border-radius:7px;background:var(--accent);color:var(--on-accent);font-size:10px;font-weight:700;line-height:15px;text-align:center;display:none}
 #dl .ring{position:absolute;left:5px;right:5px;bottom:3px;height:2px;border-radius:1px;background:var(--line);overflow:hidden;display:none}
-#dl .ring i{display:block;height:100%;background:var(--accent)}
+#dl .ring i{display:block;height:100%;background:var(--accent);transition:width .4s var(--ease)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:1ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:0s!important;transition-delay:0s!important}}
 </style></head>
 <body>
 <div id="tabs"></div>
@@ -117,19 +171,22 @@ body.private #addr:focus{border-color:#a78bfa}
   <div class="btn" id="dl" title="Downloads"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg><span class="badge" id="dlcount"></span><span class="ring" id="dlring"><i id="dlbar"></i></span></div>
   <div id="update">Update</div>
   <div id="prof" title="Profiles"></div>
-  <div class="btn" id="menu" title="Settings">⋯</div>
+  <div class="btn" id="menu" title="Menu: sign in to sync, profiles, settings">⋯</div>
 </div>
 <div id="strip"></div>
 <div id="rz"></div>
 <script>
 const ROLE = window.FERROW_ROLE || 'bar';
 document.body.dataset.role = ROLE;
+document.documentElement.classList.toggle('native', window.FERROW_GLASS === 'native');
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const send = o => window.ipc.postMessage(JSON.stringify(o));
 const $ = id => document.getElementById(id);
 const addr = $('addr');
 const svg = (d, s = 18, cls = '') => `<svg${cls ? ` class="${cls}"` : ''} width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor"><path d="${d}"/></svg>`;
 const MASK_D = 'M17.5 11.75c-1.9 0-3.48 1.31-3.92 3.07-.99-.42-1.9-.31-2.58-.03C10.55 13.05 8.97 11.75 7.5 11.75c-2.21 0-4 1.79-4 4s1.79 4 4 4c2.1 0 3.8-1.63 3.97-3.69.34-.24 1.25-.69 2.06.02.18 2.04 1.88 3.67 3.97 3.67 2.21 0 4-1.79 4-4s-1.79-4-4-4zM22 10.5H2V12h20v-1.5zm-6.47-7.87c-.22-.49-.78-.75-1.31-.58L12 2.79l-2.23-.74-.05-.01c-.53-.15-1.09.13-1.29.64L6 9h12l-2.44-6.32-.03-.05z';
 const LOCK = 'M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1v2z';
+const PERSON = 'M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z';
 const SEARCH = 'M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z';
 const WARN = 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z';
 const STAR = 'M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z';
@@ -166,13 +223,96 @@ function applyLook(l) {
     st.setProperty('--pill', light ? mix('#000', 92) : mix('#fff', 90));
   }
   r.classList.toggle('light', light);
+  r.classList.toggle('custom', !!l.chromeBg);
   st.setProperty('--accent', l.accent);
   st.setProperty('--on-accent', l.onAccent);
 }
+
+/** Places the window-wide background gradient at this webview's offset (seamless across views). */
+function applyGeo(g) {
+  if (!g) return;
+  const at = ROLE === 'tabs' ? g.tabs : ROLE === 'strip' ? g.strip : g.bar;
+  const st = document.documentElement.style;
+  st.setProperty('--gw', g.w + 'px');
+  st.setProperty('--gh', g.h + 'px');
+  st.setProperty('--gx', ((at && at[0]) || 0) + 'px');
+  st.setProperty('--gy', ((at && at[1]) || 0) + 'px');
+}
+
+/** Restarts a short one-shot animation class on an element. */
+function bump(el, cls = 'pop') {
+  el.classList.remove(cls);
+  void el.offsetWidth;
+  el.classList.add(cls);
+}
 sysDark.addEventListener('change', () => { lastLook = ''; if (window.__last) F.render(window.__last); });
 
-function tabHtml(t) {
-  return `<div class="tab${t.active ? ' on' : ''}${t.sleeping ? ' sleep' : ''}${t.private ? ' private' : ''}${t.locked ? ' locked' : ''}" data-id="${t.id}" title="${esc(t.title)}${t.locked ? ' (locked)' : ''}">${svg(MASK_D, 14, 'mask')}<span>${esc(t.title)}</span>${svg(LOCK, 12, 'lk')}<b data-close="${t.id}" title="Close tab (Ctrl+W)">✕</b></div>`;
+function tabInner(t) {
+  return `${svg(MASK_D, 14, 'mask')}<span>${esc(t.title)}</span>${svg(LOCK, 12, 'lk')}<b data-close="${t.id}" title="Close tab (Ctrl+W)">✕</b>`;
+}
+
+/** Same as removing the node, after its exit transition (at once with reduced motion). */
+function leave(n) {
+  if (reduced.matches) { n.remove(); return; }
+  setTimeout(() => n.remove(), 340);
+}
+
+/**
+ * Updates the tab list in place, keyed by tab id: new tabs grow in, closed tabs shrink out,
+ * moved tabs slide to their new place (FLIP). A full rebuild would cut every transition.
+ */
+function syncTabs(list, tabs, vertical) {
+  // Horizontal: the tabs sit directly in #tabs, before the new-tab buttons (non-tab children).
+  const live = [...list.children].filter(n => n.classList.contains('tab') && !n.classList.contains('closing'));
+  const old = new Map(live.map(n => [n.dataset.id, n]));
+  const before = new Map(live.map(n => [n.dataset.id, n.getBoundingClientRect()]));
+  const want = new Set(tabs.map(t => String(t.id)));
+  const oldOrder = live.map(n => n.dataset.id).filter(id => want.has(id));
+  old.forEach((n, id) => {
+    if (want.has(id)) return;
+    n.classList.add('closing');
+    leave(n);
+  });
+  const fresh = [];
+  const nodes = tabs.map(t => {
+    const id = String(t.id);
+    let n = old.get(id);
+    if (!n) {
+      n = document.createElement('div');
+      n.dataset.id = id;
+      if (list.dataset.ready && !reduced.matches) { n.classList.add('entering'); fresh.push(n); }
+    }
+    const cls = `tab${t.active ? ' on' : ''}${t.sleeping ? ' sleep' : ''}${t.private ? ' private' : ''}${t.locked ? ' locked' : ''}`;
+    const keep = n.classList.contains('entering') ? ' entering' : '';
+    if (n.className !== cls + keep) n.className = cls + keep;
+    const title = `${t.title}${t.locked ? ' (locked)' : ''}`;
+    if (n.title !== title) n.title = title;
+    const inner = tabInner(t);
+    if (n.__inner !== inner) { n.innerHTML = inner; n.__inner = inner; }
+    return n;
+  });
+  let ref = list.firstChild;
+  for (const n of nodes) {
+    while (ref && ref !== n && ref.classList.contains('closing')) ref = ref.nextSibling;
+    if (ref === n) ref = ref.nextSibling;
+    else list.insertBefore(n, ref);
+  }
+  list.dataset.ready = '1';
+  if (fresh.length) requestAnimationFrame(() => requestAnimationFrame(() => fresh.forEach(n => n.classList.remove('entering'))));
+  // Order of the surviving tabs changed: slide each from its old place.
+  const newOrder = nodes.map(n => n.dataset.id).filter(id => before.has(id));
+  if (!reduced.matches && newOrder.join() !== oldOrder.join()) {
+    nodes.forEach(n => {
+      const a = before.get(n.dataset.id);
+      if (!a) return;
+      const b = n.getBoundingClientRect();
+      const d = vertical ? a.top - b.top : a.left - b.left;
+      if (Math.abs(d) < 1) return;
+      n.style.transition = 'none';
+      n.style.transform = vertical ? `translateY(${d}px)` : `translateX(${d}px)`;
+      requestAnimationFrame(() => { n.style.transition = ''; n.style.transform = ''; });
+    });
+  }
 }
 
 function renderTabs(s) {
@@ -182,16 +322,24 @@ function renderTabs(s) {
   if (key === lastTabs) return;
   lastTabs = key;
   const el = $('tabs');
-  el.className = (side === 'left' || side === 'right' ? 'v ' : 'h ') + side;
-  const newBtn = `<div class="tbtn new" data-act="new" title="New tab (Ctrl+T)">${svg(ADD, 18)}</div>`;
-  const incBtn = `<div class="tbtn inc" data-act="incognito" title="New incognito tab (Ctrl+Shift+N)">${svg(MASK_D, 18)}</div>`;
-  if (el.classList.contains('v')) {
-    el.innerHTML = `<div class="vbtns">${newBtn.replace('</svg>', '</svg>New tab')}${incBtn}</div>` + s.tabs.map(tabHtml).join('');
-    el.querySelector('.vbtns .inc').style.flex = '0 0 40px';
-    el.querySelector('.tab.on')?.scrollIntoView({block: 'nearest'});
-  } else {
-    el.innerHTML = s.tabs.map(tabHtml).join('') + newBtn + incBtn + (frame ? winButtons(s.max) : '');
+  const vertical = side === 'left' || side === 'right';
+  const shape = JSON.stringify([side, frame, !!s.max]);
+  if (el.dataset.shape !== shape) {
+    // Side or frame changed: new skeleton (the tab list inside is filled below).
+    el.dataset.shape = shape;
+    delete el.dataset.ready; // rebuilt skeleton: tabs appear without the grow-in
+    el.className = (vertical ? 'v ' : 'h ') + side;
+    const newBtn = `<div class="tbtn new" data-act="new" title="New tab (Ctrl+T)">${svg(ADD, 18)}</div>`;
+    const incBtn = `<div class="tbtn inc" data-act="incognito" title="New incognito tab (Ctrl+Shift+N)">${svg(MASK_D, 18)}</div>`;
+    if (vertical) {
+      el.innerHTML = `<div class="vbtns">${newBtn.replace('</svg>', '</svg>New tab')}${incBtn}</div><div id="tl"></div>`;
+      el.querySelector('.vbtns .inc').style.flex = '0 0 40px';
+    } else {
+      el.innerHTML = newBtn + incBtn + (frame ? winButtons(s.max) : '');
+    }
   }
+  syncTabs(vertical ? $('tl') : el, s.tabs, vertical);
+  if (vertical) el.querySelector('.tab.on')?.scrollIntoView({block: 'nearest', behavior: reduced.matches ? 'auto' : 'smooth'});
 }
 
 const wsvg = d => `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1">${d}</svg>`;
@@ -211,6 +359,7 @@ function renderStrip(s) {
   el.className = l.sidebar || 'left';
   const item = (k, title, inner) => `<div class="sb${l.panel === k ? ' on' : ''}" data-panel="${esc(k)}" title="${esc(title)}">${inner}</div>`;
   let h = PANELS.map(([k, t, d]) => item(k, t, svg(d, 19))).join('');
+  const first = !el.innerHTML;
   if (l.webPanels.length) h += '<div class="sep"></div>';
   h += l.webPanels.map(p => {
     let host = '', origin = '';
@@ -222,12 +371,19 @@ function renderStrip(s) {
   h += item('add', 'Add web panel', svg(ADD, 19));
   h += '<div class="grow"></div>' + `<div class="sb" data-act="settings" title="Settings">${svg(GEAR, 18)}</div>`;
   el.innerHTML = h;
+  el.querySelectorAll('.sb').forEach((b, i) => b.style.setProperty('--i', i));
+  if (first) {
+    // The strip webview just appeared: its buttons slide in one after another.
+    document.body.classList.add('intro');
+    setTimeout(() => document.body.classList.remove('intro'), 900);
+  }
 }
 
 window.F = {
   render(s) {
     window.__last = s;
     applyLook(s.look);
+    applyGeo(s.geo);
     document.body.classList.toggle('tabs-top', s.look.tabs === 'top');
     document.body.classList.toggle('tabs-off-top', s.look.tabs !== 'top');
     document.body.classList.toggle('frame', !!s.frame && ROLE === 'bar');
@@ -237,6 +393,7 @@ window.F = {
     if (ROLE !== 'bar') return;
     document.body.classList.toggle('private', !!s.private);
     addr.placeholder = s.private ? 'Search privately' : 'Search or type a URL';
+    const sameUrl = full === s.url;
     full = s.url;
     if (document.activeElement !== addr) addr.value = pretty(s.url);
     const secure = s.url.startsWith('https://');
@@ -244,17 +401,21 @@ window.F = {
     const d = !s.url ? SEARCH : secure ? LOCK : s.url.startsWith('http://') ? WARN : SEARCH;
     $('site').innerHTML = `<title>${!s.url ? '' : secure ? 'Secure connection' : 'Not secure'}</title><path d="${d}"/>`;
     $('star').style.display = s.url && !s.private ? 'grid' : 'none';
+    if ($('star').classList.contains('on') !== !!s.bookmarked && sameUrl) bump($('star'));
     $('star').classList.toggle('on', !!s.bookmarked);
     $('star').title = s.bookmarked ? 'Remove bookmark' : 'Bookmark this page';
     $('starpath').setAttribute('d', s.bookmarked ? STAR : STAR_O);
     $('store').style.display = s.store ? 'flex' : 'none';
     $('ext').style.display = s.mac ? 'none' : '';
-    $('count').textContent = s.blocked;
+    if ($('count').textContent !== String(s.blocked)) {
+      if (sameUrl && s.blocked) bump($('count'));
+      $('count').textContent = s.blocked;
+    }
     $('agent').style.display = s.agent ? 'flex' : 'none';
     $('shield').classList.toggle('disabled', !s.adblock);
     const dl = s.downloads || {active: 0, progress: -1};
     $('dlcount').style.display = dl.active ? 'block' : 'none';
-    $('dlcount').textContent = dl.active;
+    if ($('dlcount').textContent !== String(dl.active)) { $('dlcount').textContent = dl.active; if (dl.active) bump($('dlcount')); }
     $('dlring').style.display = dl.active && dl.progress >= 0 ? 'block' : 'none';
     $('dlbar').style.width = (Math.max(0, dl.progress) * 100).toFixed(1) + '%';
     $('dl').title = dl.active ? `Downloads: ${dl.active} active` : 'Downloads';
@@ -262,10 +423,14 @@ window.F = {
     const pe = $('prof');
     pe.style.display = pf.show ? 'grid' : 'none';
     if (pf.show) {
-      pe.textContent = pf.initial;
-      pe.style.background = pf.color;
-      pe.style.color = pf.onColor;
-      pe.title = `Profile: ${pf.name}. Click to switch or add profiles.`;
+      // A letter in the profile colour, or a plain person icon while no account or profile is set.
+      const plain = !pf.initial;
+      pe.classList.toggle('plain', plain);
+      if (plain) pe.innerHTML = svg(PERSON, 16); else pe.textContent = pf.initial;
+      pe.style.background = plain ? '' : pf.color;
+      pe.style.color = plain ? '' : pf.onColor;
+      if (pe.dataset.sync !== pf.sync) { if (pe.dataset.sync) bump(pe); pe.dataset.sync = pf.sync; }
+      pe.title = pf.title || `Profile: ${pf.name}`;
     }
     const u = $('update');
     u.style.display = s.update ? 'flex' : 'none';
@@ -325,7 +490,7 @@ $('back').onclick = () => send({t: 'back'});
 $('fwd').onclick = () => send({t: 'fwd'});
 $('reload').onclick = () => send({t: 'reload'});
 $('home').onclick = () => send({t: 'home'});
-$('menu').onclick = () => send({t: 'settings'});
+$('menu').onclick = () => send({t: 'mainMenu'});
 $('shield').onclick = () => send({t: 'stats'});
 $('ext').onclick = () => send({t: 'extensions'});
 $('star').onclick = () => send({t: 'bookmark'});

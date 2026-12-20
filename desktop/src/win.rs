@@ -270,3 +270,29 @@ pub fn enable_extension(wv: &wry::WebView, id: &str, on: bool, done: impl FnOnce
         let _ = unsafe { e.Enable(on, &handler) };
     });
 }
+
+/// Windows 11 22H2 and later: Mica system backdrop for the window, shown through the transparent
+/// chrome webviews. False (nothing changed) on older Windows, where the attribute is unknown; the
+/// chrome then stays opaque with its CSS gradient.
+pub fn mica(window: &tao::window::Window) -> bool {
+    use tao::platform::windows::WindowExtWindows;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
+    use windows::Win32::UI::Controls::MARGINS;
+    let hwnd = HWND(window.hwnd() as _);
+    let set = |kind: windows::Win32::Graphics::Dwm::DWM_SYSTEMBACKDROP_TYPE| unsafe {
+        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &kind as *const _ as *const _, std::mem::size_of_val(&kind) as u32)
+    };
+    if set(DWMSBT_MAINWINDOW).is_err() {
+        return false;
+    }
+    // The whole client area is "frame", so the backdrop shows wherever nothing opaque is drawn.
+    let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+    if unsafe { DwmExtendFrameIntoClientArea(hwnd, &m) }.is_err() {
+        let _ = set(DWMSBT_AUTO);
+        return false;
+    }
+    // Transparent black = backdrop in the extended frame (tao fills the client with it).
+    window.set_background_color(Some((0, 0, 0, 0)));
+    true
+}

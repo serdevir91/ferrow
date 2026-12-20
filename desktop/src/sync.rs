@@ -500,13 +500,44 @@ pub fn computer_name() -> String {
     if cfg!(windows) { "Windows PC".into() } else { "Mac".into() }
 }
 
-fn drive_error(e: &DriveError) -> (String, bool) {
+/// A Google sign-in or Drive error in plain words, and whether only a new sign-in helps
+/// (`relink`). Raw codes and HTTP bodies never reach the user.
+pub fn plain_error(e: &DriveError) -> (String, bool) {
+    let again = |s: &str| (s.to_string(), true);
+    let later = |s: &str| (s.to_string(), false);
     match e {
-        DriveError::Auth { error, .. } if error == "invalid_grant" || error == "no_refresh_token" => ("Google no longer accepts this link. Sign in again.".into(), true),
-        DriveError::Network(_) => ("No connection to Google Drive. Ferrow tries again later.".into(), false),
-        DriveError::Http { status: 403, body } if body.contains("rateLimit") || body.contains("userRateLimit") => ("Google Drive is busy. Ferrow tries again later.".into(), false),
-        e => (e.to_string(), false),
+        DriveError::Auth { error, .. } => match error.as_str() {
+            "access_denied" => later("The Google sign-in was cancelled. Nothing was changed."),
+            "invalid_grant" | "no_refresh_token" | "invalid_token" => again("Google no longer accepts this link. Sign in again."),
+            "invalid_client" | "unauthorized_client" | "deleted_client" | "redirect_uri_mismatch" | "invalid_request" | "unsupported_response_type" => {
+                again("Google did not accept this copy of Ferrow's sign-in. Update Ferrow, then try again.")
+            }
+            "admin_policy_enforced" | "org_internal" | "policy_enforced" => again("Your organization's Google settings do not allow Ferrow. Try a personal Google account."),
+            "invalid_scope" | "insufficient_scope" => again("Ferrow needs access to its own files in Google Drive. Sign in again and tick the Google Drive box."),
+            "temporarily_unavailable" | "server_error" => later("Google's sign-in service has a problem right now. Try again in a minute."),
+            _ => later("Google refused the sign-in. Try again."),
+        },
+        DriveError::StateMismatch => later("The answer from Google did not belong to this sign-in. Try again."),
+        DriveError::Timeout => later("The Google sign-in page waited 10 minutes without an answer. Try again."),
+        DriveError::Network(_) => later("Ferrow could not reach Google. Check the internet connection, then try again."),
+        DriveError::Http { status: 401, .. } => again("Google no longer accepts this link. Sign in again."),
+        // Scope missing (Drive box unticked on the consent page). Not `insufficientFilePermissions`:
+        // that is one file, a new sign-in would not help.
+        DriveError::Http { status: 403, body } if body.contains("insufficientPermissions") || body.contains("ACCESS_TOKEN_SCOPE_INSUFFICIENT") => {
+            again("Ferrow may not use Google Drive with this sign-in. Sign in again and tick the Google Drive box.")
+        }
+        DriveError::Http { status: 403 | 429, body } if body.contains("storageQuotaExceeded") => {
+            later("Your Google Drive is full. Free some space; Ferrow tries again later.")
+        }
+        DriveError::Http { status: 403 | 429, .. } => later("Google Drive is busy. Ferrow tries again later."),
+        DriveError::Http { status, .. } if *status >= 500 => later("Google Drive has a problem right now. Ferrow tries again later."),
+        DriveError::Http { .. } | DriveError::BadResponse(_) => later("Google Drive gave an answer Ferrow did not expect. Ferrow tries again later."),
+        DriveError::Io(_) => later("Ferrow could not write its sync files on this computer. Check the free disk space, then try again."),
     }
+}
+
+fn drive_error(e: &DriveError) -> (String, bool) {
+    plain_error(e)
 }
 
 /// Downloads every other device's file, merges, uploads this device's file and saves the new
@@ -739,12 +770,12 @@ pub fn begin(api: &Api) -> Result<SignIn, String> {
 /// Waits for the redirect and exchanges the code. The caller saves the tokens (only if the
 /// sign-in was not cancelled meanwhile).
 pub fn finish(api: &Api, s: SignIn) -> Result<Tokens, String> {
-    let code = s.lb.wait(&s.state, SIGNIN_TIMEOUT).map_err(|e| match e {
-        DriveError::Auth { error, .. } if error == "access_denied" => "Sign-in was cancelled.".to_string(),
-        DriveError::Timeout => "Sign-in timed out.".to_string(),
-        e => e.to_string(),
+    let code = s.lb.wait(&s.state, SIGNIN_TIMEOUT).map_err(|e| plain_error(&e).0)?;
+    let t = drive::exchange_code(&api.oauth, &code, &s.pkce.verifier, &s.lb.redirect_uri()).map_err(|e| match e {
+        // The one-time code was refused: a new sign-in gets a new code.
+        DriveError::Auth { error, .. } if error == "invalid_grant" => "Google refused the sign-in code. Try again.".to_string(),
+        e => plain_error(&e).0,
     })?;
-    let t = drive::exchange_code(&api.oauth, &code, &s.pkce.verifier, &s.lb.redirect_uri()).map_err(|e| e.to_string())?;
     if t.refresh_token.is_none() {
         return Err("Google sent no refresh token. Remove Ferrow from your Google account's third-party access and sign in again.".into());
     }

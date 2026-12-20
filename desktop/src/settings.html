@@ -4,11 +4,17 @@
 <style>
 :root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--on-accent:#0b1220;--line:#e3ded6}
 @media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34}}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px "Segoe UI",system-ui,sans-serif;padding:48px 16px}
+html{scroll-behavior:smooth}
+body{margin:0;color:var(--fg);font:15px "Segoe UI",system-ui,sans-serif;padding:48px 16px;min-height:100vh;box-sizing:border-box;
+background:radial-gradient(1100px 620px at 8% -12%,color-mix(in srgb,var(--accent) 17%,transparent),transparent 62%),radial-gradient(900px 560px at 108% 18%,color-mix(in srgb,var(--accent) 9%,transparent),transparent 64%),var(--bg);background-attachment:fixed}
 main{max-width:640px;margin:0 auto}
+/* Glass cards over the soft page gradient; they rise in one after another. */
+section{animation:ferrow-rise .55s var(--ease) both;animation-delay:calc(var(--i,0) * 45ms);transition:box-shadow .5s var(--ease),border-color .5s var(--ease)}
+section.flash{border-color:color-mix(in srgb,var(--accent) 70%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent),0 14px 34px -20px var(--accent)}
+.in{animation:ferrow-rise .4s var(--ease) both}
 h1{font-size:28px;margin:0 0 4px}h1 span{color:var(--accent)}
 p.v{color:var(--muted);margin:0 0 28px}
-section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 20px;margin-bottom:16px}
+section{background:color-mix(in srgb,var(--card) 80%,transparent);-webkit-backdrop-filter:saturate(160%) blur(20px);backdrop-filter:saturate(160%) blur(20px);border:1px solid color-mix(in srgb,var(--line) 85%,transparent);border-radius:10px;padding:18px 20px;margin-bottom:16px;box-shadow:inset 0 1px 0 color-mix(in srgb,#fff 6%,transparent),0 12px 32px -24px #0008}
 h2{font-size:16px;margin:0 0 6px}
 section p{margin:0 0 12px;color:var(--muted)}
 button{font:inherit;border:0;border-radius:10px;padding:9px 16px;background:var(--accent);color:var(--on-accent);font-weight:600;cursor:pointer;margin-right:8px}
@@ -21,12 +27,17 @@ a{color:var(--accent)}
 .opt:first-of-type{border-top:0}
 .opt>span{font-weight:500;flex:1 1 150px;min-width:0}
 .opt>span small{display:block;font-weight:400;color:var(--muted);font-size:13px}
-.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px}
-.seg button{background:transparent;color:var(--fg);font-weight:500;margin:0;padding:6px 13px;border-radius:7px}
-.seg button:hover{background:var(--line)}
-.seg button.on{background:var(--accent);color:var(--on-accent)}
+.seg{position:relative;display:inline-flex;border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px;background:color-mix(in srgb,var(--bg) 55%,transparent)}
+.seg button{position:relative;z-index:1;background:transparent;color:var(--fg);font-weight:500;margin:0;padding:6px 13px;border-radius:7px}
+.seg button:hover{background:color-mix(in srgb,var(--line) 70%,transparent)}
+.seg button.on{color:var(--on-accent);background:transparent}
+/* The selection slides between the options (spring) instead of jumping. */
+.seg .thumb{position:absolute;z-index:0;top:3px;bottom:3px;left:0;width:0;border-radius:7px;background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 88%,#fff),var(--accent));box-shadow:0 4px 12px -6px var(--accent);transition:left .42s var(--spring),width .42s var(--spring),opacity .2s}
+.seg:not(.ready) .thumb{transition:none}
+.seg:not(:has(.on)) .thumb{opacity:0}
 .swatches{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.sw{width:26px;height:26px;border-radius:7px;border:1px solid #0000001f;padding:0;margin:0;cursor:pointer}
+.sw{width:26px;height:26px;border-radius:7px;border:1px solid #0000001f;padding:0;margin:0;cursor:pointer;transition:transform .25s var(--spring),outline-offset .25s var(--spring),box-shadow .25s var(--ease)}
+.sw:hover{transform:translateY(-2px) scale(1.06);box-shadow:0 6px 14px -8px #000a}
 .sw.on{outline:1px solid var(--fg);outline-offset:2px}
 input[type=color]{width:30px;height:28px;border:1px solid var(--line);border-radius:7px;padding:2px;background:transparent;cursor:pointer}
 input[type=color]::-webkit-color-swatch-wrapper{padding:0}
@@ -36,8 +47,8 @@ input[type=color]::-webkit-color-swatch{border:0;border-radius:5px}
 .wp span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wp small{color:var(--muted)}
 .add{display:flex;gap:8px;margin-top:10px}
-.add input{flex:1;height:36px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);padding:0 12px;font:inherit;outline:none}
-.add input:focus{border-color:var(--accent)}
+.add input:not([type=checkbox]){flex:1;height:36px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);padding:0 12px;font:inherit;outline:none}
+.add input:not([type=checkbox]):focus{border-color:var(--accent)}
 #aicfg{background:var(--line);border-radius:8px;padding:10px 12px;font-size:12px;overflow:auto;white-space:pre;margin:8px 0 0}
 #aistatus{margin-top:8px;color:var(--muted);font-size:13px}
 button.small{padding:5px 11px;font-size:13px;font-weight:500;margin:0}
@@ -63,6 +74,16 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
 #syncacct b{font-weight:600}
 #syncline{color:var(--muted);font-size:13px;min-height:1.3em;margin:8px 0 0}
 #syncline.err{color:#d93a49}
+.errcard{display:flex;align-items:flex-start;gap:10px;margin:10px 0 0;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,#ff4d5e 11%,transparent);border:1px solid color-mix(in srgb,#ff4d5e 34%,transparent)}
+.errcard svg{width:18px;height:18px;flex:none;color:#e5484d;margin-top:1px}
+.errcard span{flex:1;min-width:0;color:var(--fg);font-size:14px;line-height:1.4}
+.errcard button{flex:none}
+.pr .pt{flex:1 1 140px;min-width:0;display:flex;flex-direction:column}
+.pr .pt input.pn{flex:none;width:100%}
+.pr .pt small{color:var(--muted);font-size:12px;padding:0 9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pr .pt small.on{color:var(--fg)}
+#plinkrow{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer;flex-basis:100%}
+#plinkrow input{flex:none;margin:0}
 #syncsignin{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .gbtn{display:inline-flex;align-items:center;gap:10px}
 .gbtn svg{width:18px;height:18px;flex:none;background:#fff;border-radius:50%;padding:2px}
@@ -79,13 +100,15 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
   <div class="opt"><span>Theme</span><div class="seg" data-key="theme"><button data-v="system">System</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
   <div class="opt"><span>Accent colour</span><div class="swatches"><span id="presets" class="swatches"></span><input type="color" id="accent" title="Custom colour"></div></div>
   <div class="opt"><span>Toolbar background<small>Custom colour for tabs, toolbar and sidebar</small></span><div class="row"><input type="color" id="chromebg" title="Custom background"><button class="ghost small" id="bgreset">Default</button></div></div>
+  <div class="opt"><span>Translucent window<small id="glassnote">The desktop shows softly through the toolbar and sidebar (macOS, Windows 11). Applies after restarting Ferrow.</small></span><div class="seg" data-key="glass"><button data-v="true">On</button><button data-v="false">Off</button></div></div>
 </section>
 <section id="profiles">
   <h2>Profiles</h2>
   <p>Each profile has its own logins and cookies, history, bookmarks, notes, settings, open tabs and extensions, and opens in its own window. Switch with the profile button in the toolbar.</p>
   <p id="pnote" style="display:none"></p>
   <div id="plist"></div>
-  <div class="add" id="padd"><input id="pname" placeholder="New profile name, e.g. Work" maxlength="40" spellcheck="false"><span id="pcolors" class="swatches"></span><button id="paddbtn">Add profile</button></div>
+  <div class="add" id="padd"><input id="pname" placeholder="New profile name, e.g. Work" maxlength="40" spellcheck="false"><span id="pcolors" class="swatches"></span><button id="paddbtn">Add profile</button>
+    <label id="plinkrow"><input type="checkbox" id="plink" checked>Link a Google account to sync it (sign-in opens in the new profile's window)</label></div>
   <h3>Copy data from another profile</h3>
   <p class="hint" style="margin:0">Adds the other profile's items to this profile. Nothing is removed; pages already here are skipped.</p>
   <div class="kinds" id="pkinds">
@@ -121,6 +144,7 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
     <p class="hint" id="syncdelhint" style="margin:0;display:none">Devices that are still signed in upload their data again at their next sync: sign them out first.</p>
   </div>
   <div id="syncline"></div>
+  <div class="errcard" id="syncerr" style="display:none"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg><span id="syncerrtext"></span><button class="small" id="syncretry">Try again</button></div>
   <p class="hint">Passwords sync on Android only: on Windows and macOS they are kept inside the system web engine, which Ferrow cannot read.</p>
 </section>
 <section>
@@ -180,6 +204,26 @@ if (/Mac/.test(navigator.platform)) document.querySelectorAll('tr > td:first-chi
 function send(t, extra) { window.ipc.postMessage(JSON.stringify(Object.assign({t}, extra || {}))); }
 const look = (k, v) => send('look', {k, data: v});
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+document.querySelectorAll('main > section').forEach((sec, i) => sec.style.setProperty('--i', Math.min(i, 8)));
+/** Shows or hides a block; a block that appears rises in softly. */
+function show(el, on) {
+  const was = el.style.display !== 'none';
+  el.style.display = on ? '' : 'none';
+  if (on && !was) { el.classList.remove('in'); void el.offsetWidth; el.classList.add('in'); }
+}
+/** Segmented controls: one sliding selection behind the buttons. */
+document.querySelectorAll('.seg').forEach(seg => seg.insertAdjacentHTML('afterbegin', '<i class="thumb"></i>'));
+function placeThumbs() {
+  document.querySelectorAll('.seg').forEach(seg => {
+    const on = seg.querySelector('button.on'), t = seg.querySelector('.thumb');
+    if (!on || !t || !seg.offsetWidth) return;
+    t.style.left = on.offsetLeft + 'px';
+    t.style.width = on.offsetWidth + 'px';
+    if (!seg.classList.contains('ready')) requestAnimationFrame(() => seg.classList.add('ready'));
+  });
+}
+addEventListener('resize', placeThumbs);
 document.querySelectorAll('.seg').forEach(seg => seg.addEventListener('click', e => {
   const b = e.target.closest('button');
   if (b) look(seg.dataset.key, b.dataset.v);
@@ -195,8 +239,14 @@ document.getElementById('wpadd').onclick = addPanel;
 document.getElementById('wpurl').addEventListener('keydown', e => { if (e.key === 'Enter') addPanel(); });
 document.getElementById('webpanels').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) send('webPanelRemove', {id: +b.dataset.rm}); });
 function renderLook(l) {
-  const val = {tabs: l.tabs, sidebar: l.sidebar || 'off', theme: l.theme};
+  const val = {tabs: l.tabs, sidebar: l.sidebar || 'off', theme: l.theme, glass: String(l.glass !== false)};
   document.querySelectorAll('.seg').forEach(seg => seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === val[seg.dataset.key])));
+  placeThumbs();
+  const native = l.glassMode === 'native';
+  document.getElementById('glassnote').textContent = l.glass === false
+    ? (native ? 'Off after the next start of Ferrow.' : 'Off. The toolbar and sidebar use a soft gradient.')
+    : native ? 'On: the desktop shows softly through the toolbar and sidebar.'
+    : 'Not available on this system (needs macOS or Windows 11 22H2) or waiting for a restart: a soft gradient is used instead.';
   document.getElementById('presets').innerHTML = l.presets.map(p => `<button class="sw${p.color.toLowerCase() === l.accent.toLowerCase() ? ' on' : ''}" data-c="${p.color}" title="${p.name}" style="background:${p.color}"></button>`).join('');
   const a = document.getElementById('accent');
   if (document.activeElement !== a) a.value = l.accent.toLowerCase();
@@ -238,11 +288,17 @@ function renderProfiles(ps) {
     const initial = esc((p.name[0] || '?').toUpperCase());
     const badges = (p.current ? '<span class="badge">This window</span>' : p.running ? '<span class="badge">Open</span>' : '') + (p.default ? '<span class="badge">Default</span>' : '');
     const open = p.current ? '' : `<button class="ghost small" data-open="${esc(p.id)}">${p.running ? 'Switch to' : 'Open'}</button>`;
+    // One click links a Google account to this profile (its own window signs in).
+    const acct = p.email ? `<small class="on" title="Syncs with this Google account">${esc(p.email)}</small>` : `<small>${ps.sync ? 'Not signed in to sync' : ''}</small>`;
+    const link = !ps.sync ? '' : `<button class="ghost small" data-signin="${esc(p.id)}" title="Sign in with Google in ${esc(p.name)}">${p.email ? 'Switch account' : 'Link Google account'}</button>`;
     const del = p.default || p.current ? '' : `<button class="ghost small" data-del="${esc(p.id)}"${p.running ? ' disabled title="Close its window first"' : ''}>Delete</button>`;
     return `<div class="pr" data-id="${esc(p.id)}"><span class="pdot" style="background:${p.color};color:${onAccent(p.color)}">${initial}</span>` +
-      `<input class="pn" value="${esc(p.name)}" maxlength="40" spellcheck="false" title="Rename">${badges}<span class="swatches">${swatches(p.color, 'data-pc')}</span>${open}${del}</div>`;
+      `<span class="pt"><input class="pn" value="${esc(p.name)}" maxlength="40" spellcheck="false" title="Rename">${acct}</span>${badges}<span class="swatches">${swatches(p.color, 'data-pc')}</span>${link}${open}${del}</div>`;
   }).join('');
   document.querySelectorAll('#plist input, #plist button').forEach(e => { if (!ps.supported) e.disabled = true; });
+  // The current profile can link an account even where profiles are not supported.
+  document.querySelectorAll('#plist [data-signin]').forEach(b => { if (b.dataset.signin === ps.current) b.disabled = false; });
+  document.getElementById('plinkrow').style.display = ps.sync && ps.supported ? '' : 'none';
 }
 /** Same YIQ rule as look::on_accent. */
 function onAccent(hex) {
@@ -250,7 +306,10 @@ function onAccent(hex) {
   return ((v >> 16) * 299 + ((v >> 8) & 255) * 587 + (v & 255) * 114) > 153000 ? '#0B1220' : '#FFFFFF';
 }
 const pmsg = (k, ext, data, extra) => send('profile', Object.assign({k, ext: ext || '', data: data || ''}, extra || {}));
-const addProfile = () => { const i = document.getElementById('pname'); if (i.value.trim()) { pmsg('add', '', i.value.trim(), {url: newColor}); i.value = ''; newColor = ''; } };
+const addProfile = () => {
+  const i = document.getElementById('pname'), link = document.getElementById('plink');
+  if (i.value.trim()) { pmsg('add', '', i.value.trim(), {url: newColor, on: link.checked && link.offsetParent !== null}); i.value = ''; newColor = ''; }
+};
 document.getElementById('paddbtn').onclick = addProfile;
 document.getElementById('pname').addEventListener('keydown', e => { if (e.key === 'Enter') addProfile(); });
 document.getElementById('pcolors').addEventListener('click', e => {
@@ -264,8 +323,9 @@ plist.addEventListener('click', e => {
   const row = e.target.closest('.pr');
   if (!row) return;
   const id = row.dataset.id;
-  const c = e.target.closest('[data-pc]'), o = e.target.closest('[data-open]'), d = e.target.closest('[data-del]');
-  if (c) pmsg('color', id, c.dataset.pc);
+  const c = e.target.closest('[data-pc]'), o = e.target.closest('[data-open]'), d = e.target.closest('[data-del]'), g = e.target.closest('[data-signin]');
+  if (g) pmsg('signin', id);
+  else if (c) pmsg('color', id, c.dataset.pc);
   else if (o) pmsg('open', id);
   else if (d) {
     // Two clicks: the first one asks.
@@ -291,6 +351,7 @@ document.getElementById('syncin').onclick = () => smsg('signin');
 document.getElementById('syncext').onclick = () => smsg('external');
 document.getElementById('synccancel').onclick = () => smsg('cancel');
 document.getElementById('syncnow').onclick = () => smsg('now');
+document.getElementById('syncretry').onclick = () => smsg('retry');
 document.getElementById('synckinds').addEventListener('change', e => { if (e.target.matches('input')) smsg('kind', {ext: e.target.value, on: e.target.checked}); });
 document.getElementById('syncdel').onchange = e => { document.getElementById('syncdelhint').style.display = e.target.checked ? '' : 'none'; };
 const outBtn = document.getElementById('syncoutbtn');
@@ -312,28 +373,44 @@ const ago = ms => {
 };
 function renderSync(y) {
   const $ = id => document.getElementById(id);
-  $('syncna').style.display = y.available ? 'none' : '';
-  $('syncoff').style.display = y.available && !y.signedIn ? '' : 'none';
-  $('syncon').style.display = y.available && y.signedIn ? '' : 'none';
+  show($('syncna'), !y.available);
+  // Also while a signed-in profile switches account: the waiting row with Cancel is in here.
+  show($('syncoff'), y.available && (!y.signedIn || y.relink || y.signing));
+  show($('syncon'), y.available && y.signedIn);
   $('syncin').disabled = y.signing;
-  $('syncwait').style.display = y.signing ? '' : 'none';
+  $('syncin').lastChild.textContent = y.relink ? 'Sign in with Google again' : 'Sign in with Google';
+  show($('syncwait'), y.signing);
   $('syncemail').textContent = y.email || 'your Google account';
   $('syncnow').disabled = y.busy;
-  $('syncnow').textContent = y.relink ? 'Try again' : 'Sync now';
+  $('syncnow').textContent = y.busy ? 'Syncing…' : 'Sync now';
   $('syncoutbtn').disabled = y.busy;
   $('synckinds').querySelectorAll('input').forEach(i => { i.checked = !!y.kinds[i.value]; });
-  const line = $('syncline');
+  // Status line: what is going on. Errors: a card in plain words with one "Try again".
   let t = y.status || '';
-  if (y.signedIn && !y.busy) t = (y.lastSync ? `Last sync ${ago(y.lastSync)}.` : 'Not synced yet.') + (t ? ' ' + t : '');
-  if (y.error) t = y.error + (y.lastSync ? ` Last good sync ${ago(y.lastSync)}.` : '');
-  if (y.relink) { $('syncoff').style.display = ''; $('syncin').textContent = 'Sign in with Google again'; }
-  line.textContent = t;
-  line.classList.toggle('err', !!y.error);
+  if (y.signedIn && !y.busy && !y.error) t = (y.lastSync ? `Last sync ${ago(y.lastSync)}.` : 'Not synced yet.') + (t ? ' ' + t : '');
+  $('syncline').textContent = t;
+  $('syncline').classList.remove('err');
+  let err = '', retry = 'Try again';
+  if (y.signedIn && y.error) {
+    err = y.error + (y.lastSync ? ` Last good sync ${ago(y.lastSync)}.` : '');
+    if (y.relink) retry = 'Sign in again';
+  } else if (y.signinError && !y.signing) {
+    err = y.signinError;
+  }
+  $('syncerrtext').textContent = err;
+  $('syncretry').textContent = retry;
+  $('syncretry').disabled = !!y.busy;
+  show($('syncerr'), !!err && y.available);
 }
 function goto(h) {
   const sec = document.getElementById(h.startsWith('profiles') ? 'profiles' : h);
   if (!sec) return;
-  sec.scrollIntoView({block: 'start'});
+  sec.scrollIntoView({block: 'start', behavior: reduced.matches ? 'auto' : 'smooth'});
+  // The section asked for glows once, so the eye finds it.
+  sec.classList.remove('flash');
+  void sec.offsetWidth;
+  sec.classList.add('flash');
+  setTimeout(() => sec.classList.remove('flash'), 1400);
   if (h === 'profiles-add' && profilesOk) document.getElementById('pname').focus();
 }
 window.F = {
