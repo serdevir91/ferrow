@@ -9,13 +9,14 @@ nowhere else (other host, frame of another site), agents are kept out of the pag
 page, the Passwords page (show, refused show, export), and an import from the fake browser profiles
 and files in desktop/tests/import. --shots saves Mac window pictures. Exit 0 = all passed.
 """
-import argparse, http.server, json, os, shutil, sqlite3, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, http.server, json, os, shutil, socket, sqlite3, subprocess, sys, tempfile, threading, time, urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FIX = ROOT / "desktop/tests/import"
 SECRET = "made-up-Passw0rd"
 hits = []
+other = []  # paths asked for on the second host
 
 FORM = """<!doctype html><meta charset=utf-8><title>%(title)s</title><style>body{font:16px system-ui;max-width:320px;margin:12vh auto}input,button{display:block;width:100%%;margin:8px 0;padding:10px;box-sizing:border-box;font:inherit}</style>
 <h2>%(title)s</h2><form action="/done" method="get"><input name="email" type="email" placeholder="Email" %(focus)s><input name="pw" type="password" placeholder="Password"><button>Sign in</button></form>
@@ -30,6 +31,8 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path, _, q = self.path.partition("?")
         port = self.server.server_address[1]
+        if self.headers.get("Host", "").startswith("localhost"):
+            other.append(path)
         if path == "/hit":
             hits.append(dict(urllib.parse.parse_qsl(q)))
         pages = {
@@ -38,7 +41,7 @@ class H(http.server.BaseHTTPRequestHandler):
             "/plain": FORM % {"title": "Shop", "focus": "", "js": ""},
             # A frame of another site that also talks to the bridge directly.
             "/framed": f'<!doctype html><title>Framed</title><p>frame:</p><iframe src="http://localhost:{port}/evil" width=500 height=300></iframe>',
-            "/evil": FORM % {"title": "Evil", "focus": "autofocus", "js": "const m=o=>webkit.messageHandlers.ipc.postMessage(JSON.stringify(o));setInterval(()=>{try{m({t:'pw',k:'field',ext:'click'});m({t:'pw',k:'submit',data:JSON.stringify(['evil','evil'])});m({t:'pwPage',k:'export'});m({t:'import',k:'files'})}catch(e){}},300)"},
+            "/evil": FORM % {"title": "Evil", "focus": "autofocus", "js": "const m=o=>webkit.messageHandlers.ipc.postMessage(JSON.stringify(o));setInterval(()=>{try{m({t:'pw',k:'field',ext:'click'});m({t:'pw',k:'submit',data:JSON.stringify(['evil','evil'])});m({t:'pwPage',k:'export'});m({t:'import',k:'files'});if(!window.told){window.told=1;fetch('/hit?page=evil-sent')}}catch(e){}},300)"},
             "/done": "<!doctype html><title>Signed in</title><h2>Signed in</h2>",
         }
         body = pages.get(path, "").encode()
@@ -51,12 +54,29 @@ class H(http.server.BaseHTTPRequestHandler):
 
 ap = argparse.ArgumentParser()
 ap.add_argument("exe")
-ap.add_argument("--port", type=int, default=8931)
+ap.add_argument("--port", type=int, default=0, help="0 = a free one")
 ap.add_argument("--shots")
 ap.add_argument("--keep", action="store_true")
 a = ap.parse_args()
-srv = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), H)
-threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+
+class H6(http.server.ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
+# "localhost" may resolve to ::1, so the same port is served there too.
+for _ in range(20):
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), H)
+    try:
+        srv6 = H6(("::1", srv.server_address[1]), H)
+        break
+    except OSError:
+        srv.server_close()
+else:
+    sys.exit("no free port on both 127.0.0.1 and ::1")
+a.port = srv.server_address[1]
+for x in (srv, srv6):
+    threading.Thread(target=x.serve_forever, daemon=True).start()
 BASE = f"http://127.0.0.1:{a.port}"
 tmp = Path(tempfile.mkdtemp(prefix="ferrow-pw-"))
 data = tmp / "data"
@@ -190,9 +210,11 @@ try:
     n = len(hits)
     time.sleep(7)
     f.open(f"http://localhost:{a.port}/login")
+    check(wait(lambda: "/login" in other), "the page on the other host loaded")
     f.open(f"{BASE}/framed")
+    check(wait(lambda: any(h.get("page") == "evil-sent" for h in hits)), "the foreign frame sent its messages")
     time.sleep(4)
-    check(not any("menu" in l or "check" in l for l in f.lines) and len(hits) == n, "nothing is offered to another host or a foreign frame")
+    check(not any("menu" in l or "check" in l for l in f.lines) and not any(h.get("p") for h in hits[n:]), "nothing is offered to another host or a foreign frame")
     f.stop()
 
     # 4. Passwords page with the user check refused, then allowed.
