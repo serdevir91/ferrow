@@ -7,11 +7,12 @@ Rust-core browser on the system web engine: Android System WebView (Kotlin, no a
 - `core/` = `ferrow-core` (adblock engine + lists, CRX unpack, desktop download engine behind feature `download`, WebKit rule conversion behind `content-blocking`). `android/rust/` = JNI `libferrow.so`. `android/app/` = Kotlin shell (`MainActivity.kt`). `desktop/` = wry/tao app for Windows (`win.rs`) and macOS (`mac.rs`); shell layout `layout.rs`/`shell.rs`/`look.rs`/`sidebar.rs`, downloads `downloads.rs`. `packaging/windows/` NSIS.
 
 ## Commands
-- Core tests: `PATH=/opt/homebrew/opt/rustup/bin:$PATH cargo test -p ferrow-core` (includes `tests/download_it.rs`: local Python server `tests/dl_server.py`, kill/resume, no-Range, 429; needs `python3`).
+- Core tests: `PATH=/opt/homebrew/opt/rustup/bin:$PATH cargo test -p ferrow-core --all-features` (sync + Drive fake server `tests/drive_server.py`; includes `tests/download_it.rs`: local Python server `tests/dl_server.py`, kill/resume, no-Range, 429; needs `python3`).
 - Release (all artifacts to `dist/release`): `scripts/release.sh <version>`; needs `android/keystore.properties` (copy from `~/SigningBackup/ferrow/`).
 - Parts: `scripts/build_android.sh release` (flavor `github` APKs + flavor `play` AAB `dist/android/ferrow-<v>-play.aab`), `scripts/build_windows.sh` (mingw cross build), `scripts/fetch_lists.sh`, `scripts/make_icons.py`.
 - Windows check: run workflow `windows-smoke` with the release tag (drafts work). Mac cannot run the exe.
 - Mac check: `scripts/build_mac.sh && scripts/mac_smoke.sh`. Updater test: `FERROW_DATA=<tmp> FERROW_UPDATE_API=<local releases JSON> <copy>/Ferrow.app/Contents/MacOS/ferrow --update-test 0.0.1-beta` (0 updated + started, 5 none, 6 failed; failed start rolls back).
+- AI agent tools: `FERROW_DATA=<tmp> python3 scripts/agent_test.py <ferrow binary>`.
 - RAM test on booted emulator: `AD=<agent-device> [RECYCLE=8] scripts/ram_test.sh ferrow <maxLive>` or `... chrome`; uses `scripts/urls30.txt`.
 
 ## Rules
