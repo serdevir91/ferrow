@@ -21,6 +21,7 @@ mod stats;
 mod sync;
 mod sync_ui;
 mod system;
+mod ui_test;
 mod update;
 #[cfg(windows)]
 mod win;
@@ -1023,6 +1024,7 @@ fn main() {
             }
         }
         app.sync_init();
+        ui_test::start(proxy.clone());
         agent::ENABLED.store(app.look.ai_agents, Ordering::Relaxed);
         agent::start(&data, proxy.clone());
         std::thread::spawn(system::refresh_registration);
