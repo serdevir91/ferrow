@@ -23,6 +23,7 @@ mod sync_ui;
 mod system;
 mod update;
 mod vault;
+mod secure;
 #[cfg(windows)]
 mod win;
 
