@@ -13,6 +13,9 @@ pub mod webkit;
 /// Cross-device sync: snapshot format and merge.
 #[cfg(feature = "sync")]
 pub mod sync;
+/// Sync of the new tab page, settings and lists as items (diff, apply, echo).
+#[cfg(feature = "sync")]
+pub mod items;
 /// Google OAuth + Drive v3 client for sync (desktop).
 #[cfg(feature = "sync-drive")]
 pub mod drive;

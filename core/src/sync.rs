@@ -498,7 +498,8 @@ pub fn merge(local: &[Record], remotes: &[Snapshot], me: &str, now: i64) -> Merg
 /// `local_json` is invalid. A remote that fails to decode is skipped and listed in `errors`; with a
 /// wrong passphrase its other records still merge (error "wrong_passphrase").
 pub fn merge_json(local_json: &str, remotes: &[Vec<u8>], me: &str, now: i64, passphrase: Option<&str>) -> String {
-    let local = match serde_json::from_str::<Value>(local_json).map_err(|e| SyncError::Format(e.to_string())).and_then(|v| records_from_json(&v)) {
+    let parsed = serde_json::from_str::<Value>(local_json).map_err(|e| SyncError::Format(e.to_string())).and_then(|v| Ok((records_from_json(&v)?, weak_ids(&v))));
+    let (mut local, weak) = match parsed {
         Ok(l) => l,
         Err(e) => return error_json(&e),
     };
@@ -520,6 +521,7 @@ pub fn merge_json(local_json: &str, remotes: &[Vec<u8>], me: &str, now: i64, pas
             Err(e) => errors.push(json!({"index": i, "error": e.code(), "message": e.to_string()})),
         }
     }
+    crate::items::drop_weak(&mut local, &weak, &snaps);
     let m = merge(&local, &snaps, me, now);
     let devices: Vec<Value> = snaps
         .iter()
@@ -536,6 +538,12 @@ pub fn merge_json(local_json: &str, remotes: &[Vec<u8>], me: &str, now: i64, pas
     o.insert("devices".into(), Value::Array(devices));
     o.insert("errors".into(), Value::Array(errors));
     Value::Object(o).to_string()
+}
+
+/// Local records marked `"weak":true` (see [`crate::items::drop_weak`]).
+fn weak_ids(local: &Value) -> crate::items::Weak {
+    let s = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_owned();
+    local.as_array().into_iter().flatten().filter(|r| r["weak"] == true).map(|r| (s(r, "kind"), s(r, "id"))).collect()
 }
 
 /// Platform-facing encode: `snapshot_json` = [`Snapshot::to_json`] form.
