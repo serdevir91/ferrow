@@ -119,6 +119,7 @@ body.dragging{user-select:none;-webkit-user-select:none;cursor:grabbing}
 
 #tune{position:fixed;right:18px;bottom:18px;z-index:5;display:flex;align-items:center;gap:8px;height:38px;padding:0 13px;border-radius:10px;font-weight:600;background:color-mix(in srgb,var(--card) 92%,var(--fg) 4%);box-shadow:0 10px 26px -16px #000c;color:color-mix(in srgb,var(--fg) 82%,var(--card))}
 #tune:hover{color:var(--fg);background:var(--card)}#tune svg{width:18px;height:18px}.edit #tune{opacity:0;pointer-events:none}
+.tall #tune{width:38px;padding:0;justify-content:center}.tall #tune span{display:none}
 
 #panel{position:fixed;z-index:20;top:12px;right:12px;bottom:12px;width:336px;/*sheet*/border-radius:16px;background:color-mix(in srgb,var(--card) 93%,transparent);-webkit-backdrop-filter:saturate(170%) blur(30px);backdrop-filter:saturate(170%) blur(30px);box-shadow:0 30px 70px -30px #000c;display:flex;flex-direction:column;overflow:hidden;visibility:hidden;opacity:0;transform:translateX(26px);transition:transform .38s var(--ease),opacity .25s var(--ease),visibility 0s .38s}
 .edit #panel{visibility:visible;opacity:1;transform:none;transition:transform .42s var(--ease),opacity .25s var(--ease)}
@@ -334,12 +335,12 @@ const BODY = {
   shortcuts(w) {
     const box = h('div.tiles');
     L.shortcuts.forEach((s, i) => box.append(h('div.tile', {'data-i': i},
-      h('a.go', {href: s.url, title: s.url, draggable: false}, h('i', {style: 'background:' + hue(s.url)}, letter(s.name, s.url)), h('span', null, s.name)),
+      h('a.go', {href: s.url, title: s.url, onclick: e => { if (editing) { e.preventDefault(); editShortcut(i); } }}, h('i', {style: 'background:' + hue(s.url)}, letter(s.name, s.url)), h('span', null, s.name)),
       btn('edit', 'Edit ' + s.name, () => editShortcut(i)))));
     if (w.top) {
       const have = new Set(L.shortcuts.map(s => host(s.url)));
       (D.top || []).filter(s => !have.has(host(s.url))).slice(0, 8).forEach(s => box.append(h('div.tile', null,
-        h('a.go', {href: s.url, title: 'Most visited: ' + s.url, draggable: false}, h('i', {style: 'background:' + hue(s.url)}, letter(s.name, s.url)), h('span', null, s.name)))));
+        h('a.go', {href: s.url, title: 'Most visited: ' + s.url}, h('i', {style: 'background:' + hue(s.url)}, letter(s.name, s.url)), h('span', null, s.name)))));
     }
     if (L.shortcuts.length < 24) box.append(h('div.tile.add', null, h('button.go', {onclick: () => editShortcut(-1)}, h('i', null, icon('add')), h('span', null, 'Add'))));
     sortable(box, '.tile[data-i]', null, els => { L.shortcuts = els.map(e => L.shortcuts[+e.dataset.i]); changed(); });
@@ -458,7 +459,7 @@ function paint(w) {
   e.toggleAttribute('data-bare', BARE(w));
   e.replaceChildren(BODY[w.type](w), editing ? controls(w) : '');
   if (top) { const l = e.querySelector('.list'); if (l) l.scrollTop = top; }
-  if (label) { const f = [...e.querySelectorAll('[aria-label]')].find(x => x.getAttribute('aria-label') === label); if (f) f.focus(); }
+  if (label) { const f = [...e.querySelectorAll('[aria-label]')].find(x => x.getAttribute('aria-label') === label); if (f) (f.disabled ? e.querySelector('.grab') : f).focus(); }
   return e;
 }
 let ready = false;
@@ -467,11 +468,14 @@ function render() {
   for (const [k, n] of [['center', L.align === 'center'], ['left', L.align === 'left'], ['narrow', L.width === 'narrow'], ['wide', L.width === 'wide']]) R.classList.toggle(k, n);
   $('brand').hidden = !L.brand;
   g.hidden = !L.show;
+  let focus;
   flip(g, () => {
     const want = L.show ? L.widgets.filter(w => TYPES[w.type]).map(paint) : [];
+    focus = document.activeElement; // a moved node loses it
     [...g.children].forEach(c => { if (!want.includes(c)) { c.remove(); delete els[c.dataset.type]; } });
     want.forEach((e, i) => { if (g.children[i] !== e) g.insertBefore(e, g.children[i] || null); });
   });
+  if (focus !== document.activeElement && g.contains(focus)) focus.focus({preventScroll: true});
 }
 /** Runs `change` and lets the children of `box` glide from their old to their new places. */
 function flip(box, change, skip) {
@@ -496,7 +500,9 @@ function changed(panel = true) {
 addEventListener('pagehide', flush);
 document.addEventListener('visibilitychange', () => document.hidden ? flush() : S.layout && render());
 function move(w, d) {
-  const i = L.widgets.indexOf(w), j = i + d;
+  const i = L.widgets.indexOf(w);
+  let j = i + d;
+  while (L.widgets[j] && !TYPES[L.widgets[j].type]) j += d; // a widget of a newer version, not shown here
   if (j < 0 || j >= L.widgets.length) return;
   L.widgets.splice(j, 0, L.widgets.splice(i, 1)[0]);
   changed();
@@ -512,6 +518,7 @@ const remove = w => { L.widgets = L.widgets.filter(x => x !== w); changed(); };
  * few pixels, so clicks still work). `done` gets the items in their new order.
  */
 function sortable(box, items, handle, done) {
+  box.addEventListener('dragstart', e => e.preventDefault()); // the engine's own link drag would cancel ours
   box.addEventListener('pointerdown', e => {
     if (e.button || e.target.closest('.x') || (handle && !e.target.closest(handle))) return;
     const el = e.target.closest(items);
@@ -524,13 +531,20 @@ function sortable(box, items, handle, done) {
         on = true; el.classList.add('drag'); document.body.classList.add('dragging');
       }
       place(ev);
+      // Layout places, not the painted ones: the others may still be moving.
+      const o = box.getBoundingClientRect(), inBox = el.offsetParent === box, list = [...box.children], at = list.indexOf(el);
+      let after = false;
       const over = [...box.querySelectorAll(items)].find(c => {
         if (c === el || c.parentNode !== box) return false;
-        const r = c.getBoundingClientRect();
-        return ev.clientX > r.left && ev.clientX < r.right && ev.clientY > r.top && ev.clientY < r.bottom;
+        const l = o.left + c.offsetLeft - (inBox ? 0 : box.offsetLeft), t = o.top + c.offsetTop - (inBox ? 0 : box.offsetTop);
+        const x = ev.clientX - l, y = ev.clientY - t, w = c.offsetWidth, hh = c.offsetHeight;
+        if (x < 0 || x > w || y < 0 || y > hh) return false;
+        after = list.indexOf(c) > at;
+        // Only past the middle, else two items of different size would swap back and forth.
+        const p = Math.abs(c.offsetTop - el.offsetTop) < 4 ? x / w : y / hh;
+        return after ? p > .5 : p < .5;
       });
       if (!over) return;
-      const list = [...box.children], after = list.indexOf(over) > list.indexOf(el);
       const ref = after ? over.nextSibling : over;
       el.style.transform = '';
       const a = el.getBoundingClientRect();
@@ -716,7 +730,7 @@ if (S.private) {
   $('grid').replaceWith(h('div.inc', null, h('div.card', null, h('b', null, 'You are incognito'), h('p', null, 'Ferrow does not save your history, cookies or site data from these tabs. They are deleted when you close all incognito tabs. Downloads and bookmarks are kept.'))), searchBox());
 } else {
   const t = $('tune');
-  t.append(icon('tune'), 'Customize'); t.addEventListener('click', () => edit(true)); t.hidden = false;
+  t.append(icon('tune'), h('span', null, 'Customize')); t.title = 'Customize this page'; t.setAttribute('aria-label', 'Customize this page'); t.addEventListener('click', () => edit(true)); t.hidden = false;
   $('panel').hidden = false;
   sortable($('grid'), '.w', '.ctl .grab', items => { const o = items.map(i => widget(i.dataset.type)); L.widgets = [...o, ...L.widgets.filter(w => !TYPES[w.type])]; changed(); });
   render();
@@ -730,6 +744,9 @@ if (S.private) {
   const theme = () => { paintBackground(); if (editing) renderPanel(); };
   matchMedia('(prefers-color-scheme:dark)').addEventListener('change', theme);
   new MutationObserver(() => requestAnimationFrame(theme)).observe(document.head, {childList: true, subtree: true, characterData: true});
+  // A page that scrolls keeps only the icon, so the button does not cover a widget.
+  const tall = () => R.classList.toggle('tall', R.scrollHeight > innerHeight + 8);
+  new ResizeObserver(tall).observe(document.querySelector('main')); addEventListener('resize', tall); tall();
   if (location.hash === '#customize') edit(true);
   send('ready');
 }
