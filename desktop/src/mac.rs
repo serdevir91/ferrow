@@ -775,6 +775,7 @@ impl App {
             "close_tab" => self.key("w"),
             "reopen" => {
                 if let Some(u) = ST.with(|s| s.borrow_mut().closed.pop()) {
+                    self.home.forget_closed(&u);
                     self.new_tab(&u);
                 }
             }

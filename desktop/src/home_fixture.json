@@ -1,0 +1,546 @@
+{
+ "default": {
+  "v": 1,
+  "bg": {
+   "kind": "theme",
+   "gradient": "aurora",
+   "dim": 0,
+   "blur": 0
+  },
+  "align": "center",
+  "width": "normal",
+  "show": true,
+  "brand": true,
+  "shortcuts": [
+   {
+    "name": "Google",
+    "url": "https://www.google.com"
+   },
+   {
+    "name": "YouTube",
+    "url": "https://www.youtube.com"
+   },
+   {
+    "name": "Wikipedia",
+    "url": "https://www.wikipedia.org"
+   },
+   {
+    "name": "GitHub",
+    "url": "https://github.com"
+   },
+   {
+    "name": "Reddit",
+    "url": "https://www.reddit.com"
+   },
+   {
+    "name": "News",
+    "url": "https://news.google.com"
+   },
+   {
+    "name": "Maps",
+    "url": "https://maps.google.com"
+   },
+   {
+    "name": "Translate",
+    "url": "https://translate.google.com"
+   }
+  ],
+  "widgets": [
+   {
+    "type": "search",
+    "size": "wide"
+   },
+   {
+    "type": "shortcuts",
+    "size": "wide",
+    "top": false
+   },
+   {
+    "type": "stats",
+    "size": "wide",
+    "line": true
+   }
+  ]
+ },
+ "cases": [
+  {
+   "name": "not an object",
+   "in": [
+    1,
+    2
+   ],
+   "out": {
+    "v": 1,
+    "bg": {
+     "kind": "theme",
+     "gradient": "aurora",
+     "dim": 0,
+     "blur": 0
+    },
+    "align": "center",
+    "width": "normal",
+    "show": true,
+    "brand": true,
+    "shortcuts": [
+     {
+      "name": "Google",
+      "url": "https://www.google.com"
+     },
+     {
+      "name": "YouTube",
+      "url": "https://www.youtube.com"
+     },
+     {
+      "name": "Wikipedia",
+      "url": "https://www.wikipedia.org"
+     },
+     {
+      "name": "GitHub",
+      "url": "https://github.com"
+     },
+     {
+      "name": "Reddit",
+      "url": "https://www.reddit.com"
+     },
+     {
+      "name": "News",
+      "url": "https://news.google.com"
+     },
+     {
+      "name": "Maps",
+      "url": "https://maps.google.com"
+     },
+     {
+      "name": "Translate",
+      "url": "https://translate.google.com"
+     }
+    ],
+    "widgets": [
+     {
+      "type": "search",
+      "size": "wide"
+     },
+     {
+      "type": "shortcuts",
+      "size": "wide",
+      "top": false
+     },
+     {
+      "type": "stats",
+      "size": "wide",
+      "line": true
+     }
+    ]
+   }
+  },
+  {
+   "name": "empty object",
+   "in": {},
+   "out": {
+    "v": 1,
+    "bg": {
+     "kind": "theme",
+     "gradient": "aurora",
+     "dim": 0,
+     "blur": 0
+    },
+    "align": "center",
+    "width": "normal",
+    "show": true,
+    "brand": true,
+    "shortcuts": [],
+    "widgets": []
+   }
+  },
+  {
+   "name": "bad values are repaired",
+   "in": {
+    "v": 9,
+    "bg": {
+     "kind": "video",
+     "gradient": "nope",
+     "dim": 500,
+     "blur": -3
+    },
+    "align": "right",
+    "width": 12,
+    "show": "yes",
+    "brand": null,
+    "shortcuts": "x",
+    "widgets": {}
+   },
+   "out": {
+    "v": 1,
+    "bg": {
+     "kind": "theme",
+     "gradient": "aurora",
+     "dim": 80,
+     "blur": 0
+    },
+    "align": "center",
+    "width": "normal",
+    "show": true,
+    "brand": true,
+    "shortcuts": [],
+    "widgets": []
+   }
+  },
+  {
+   "name": "unknown widgets stay, broken ones go",
+   "in": {
+    "widgets": [
+     {
+      "type": "search",
+      "size": "huge"
+     },
+     {
+      "type": "moon-phase",
+      "size": "small",
+      "x": {
+       "y": 1
+      }
+     },
+     {
+      "type": "Bad Type"
+     },
+     {
+      "size": "small"
+     },
+     "x",
+     {
+      "type": "search",
+      "size": "wide"
+     }
+    ]
+   },
+   "out": {
+    "v": 1,
+    "bg": {
+     "kind": "theme",
+     "gradient": "aurora",
+     "dim": 0,
+     "blur": 0
+    },
+    "align": "center",
+    "width": "normal",
+    "show": true,
+    "brand": true,
+    "shortcuts": [],
+    "widgets": [
+     {
+      "type": "search",
+      "size": "medium"
+     },
+     {
+      "type": "moon-phase",
+      "size": "small",
+      "x": {
+       "y": 1
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "widget options",
+   "in": {
+    "widgets": [
+     {
+      "type": "clock",
+      "size": "small",
+      "hours": "24",
+      "greeting": false
+     },
+     {
+      "type": "stats",
+      "size": "medium"
+     },
+     {
+      "type": "shortcuts",
+      "size": "wide",
+      "top": true
+     },
+     {
+      "type": "todo",
+      "size": "medium",
+      "extra": 1
+     }
+    ]
+   },
+   "out": {
+    "v": 1,
+    "bg": {
+     "kind": "theme",
+     "gradient": "aurora",
+     "dim": 0,
+     "blur": 0
+    },
+    "align": "center",
+    "width": "normal",
+    "show": true,
+    "brand": true,
+    "shortcuts": [],
+    "widgets": [
+     {
+      "type": "clock",
+      "size": "small",
+      "hours": "24",
+      "greeting": false
+     },
+     {
+      "type": "stats",
+      "size": "medium",
+      "line": false
+     },
+     {
+      "type": "shortcuts",
+      "size": "wide",
+      "top": true
+     },
+     {
+      "type": "todo",
+      "size": "medium"
+     }
+    ]
+   }
+  },
+  {
+   "name": "weather city is rounded",
+   "in": {
+    "widgets": [
+     {
+      "type": "weather",
+      "size": "small",
+      "unit": "f",
+      "city": {
+       "name": " Izmir ",
+       "lat": 38.41273,
+       "lon": 27.13838,
+       "secret": 1
+      }
+     }
+    ]
+   },
+   "out": {
+    "v": 1,
+    "bg": {
+     "kind": "theme",
+     "gradient": "aurora",
+     "dim": 0,
+     "blur": 0
+    },
+    "align": "center",
+    "width": "normal",
+    "show": true,
+    "brand": true,
+    "shortcuts": [],
+    "widgets": [
+     {
+      "type": "weather",
+      "size": "small",
+      "unit": "f",
+      "city": {
+       "name": "Izmir",
+       "lat": 38.41,
+       "lon": 27.14
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "weather without a valid city",
+   "in": {
+    "widgets": [
+     {
+      "type": "weather",
+      "size": "small",
+      "city": {
+       "name": "X",
+       "lat": 200.5,
+       "lon": 1.5
+      }
+     }
+    ]
+   },
+   "out": {
+    "v": 1,
+    "bg": {
+     "kind": "theme",
+     "gradient": "aurora",
+     "dim": 0,
+     "blur": 0
+    },
+    "align": "center",
+    "width": "normal",
+    "show": true,
+    "brand": true,
+    "shortcuts": [],
+    "widgets": [
+     {
+      "type": "weather",
+      "size": "small",
+      "unit": "c"
+     }
+    ]
+   }
+  },
+  {
+   "name": "only web addresses become shortcuts",
+   "in": {
+    "shortcuts": [
+     {
+      "name": "<b>x</b>",
+      "url": "https://a.example/p?q=1"
+     },
+     {
+      "name": "js",
+      "url": "javascript:alert(1)"
+     },
+     {
+      "name": "",
+      "url": "https://www.b.example/x"
+     },
+     {
+      "name": "file",
+      "url": "file:///etc/passwd"
+     },
+     {
+      "name": "none"
+     },
+     {
+      "name": "space",
+      "url": "https://a b/"
+     }
+    ]
+   },
+   "out": {
+    "v": 1,
+    "bg": {
+     "kind": "theme",
+     "gradient": "aurora",
+     "dim": 0,
+     "blur": 0
+    },
+    "align": "center",
+    "width": "normal",
+    "show": true,
+    "brand": true,
+    "shortcuts": [
+     {
+      "name": "<b>x</b>",
+      "url": "https://a.example/p?q=1"
+     },
+     {
+      "name": "b.example",
+      "url": "https://www.b.example/x"
+     }
+    ],
+    "widgets": []
+   }
+  },
+  {
+   "name": "picture",
+   "in": {
+    "bg": {
+     "kind": "image",
+     "gradient": "dusk",
+     "dim": 20.4,
+     "blur": 8,
+     "image": {
+      "rev": 7,
+      "color": "#102030",
+      "lo": 12,
+      "hi": 240,
+      "preview": "data:image/jpeg;base64,AAAA",
+      "path": "/x"
+     }
+    }
+   },
+   "out": {
+    "v": 1,
+    "bg": {
+     "kind": "image",
+     "gradient": "dusk",
+     "dim": 20,
+     "blur": 8,
+     "image": {
+      "rev": 7,
+      "color": "#102030",
+      "lo": 12,
+      "hi": 240,
+      "preview": "data:image/jpeg;base64,AAAA"
+     }
+    },
+    "align": "center",
+    "width": "normal",
+    "show": true,
+    "brand": true,
+    "shortcuts": [],
+    "widgets": []
+   }
+  },
+  {
+   "name": "picture without facts",
+   "in": {
+    "bg": {
+     "kind": "image",
+     "image": {
+      "rev": 0
+     }
+    }
+   },
+   "out": {
+    "v": 1,
+    "bg": {
+     "kind": "theme",
+     "gradient": "aurora",
+     "dim": 0,
+     "blur": 0
+    },
+    "align": "center",
+    "width": "normal",
+    "show": true,
+    "brand": true,
+    "shortcuts": [],
+    "widgets": []
+   }
+  },
+  {
+   "name": "picture with bad preview",
+   "in": {
+    "bg": {
+     "kind": "gradient",
+     "gradient": "ocean",
+     "image": {
+      "rev": 7,
+      "color": "red",
+      "preview": "https://x.example/a.jpg"
+     }
+    }
+   },
+   "out": {
+    "v": 1,
+    "bg": {
+     "kind": "gradient",
+     "gradient": "ocean",
+     "dim": 0,
+     "blur": 0,
+     "image": {
+      "rev": 7,
+      "color": "#808080",
+      "lo": 0,
+      "hi": 255,
+      "preview": ""
+     }
+    },
+    "align": "center",
+    "width": "normal",
+    "show": true,
+    "brand": true,
+    "shortcuts": [],
+    "widgets": []
+   }
+  }
+ ]
+}
