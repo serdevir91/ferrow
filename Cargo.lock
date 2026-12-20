@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "ferrow-android"
-version = "0.0.19"
+version = "0.0.20"
 dependencies = [
  "ferrow-core",
  "jni",
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "ferrow-core"
-version = "0.0.19"
+version = "0.0.20"
 dependencies = [
  "adblock",
  "aes-gcm",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "ferrow-desktop"
-version = "0.0.19"
+version = "0.0.20"
 dependencies = [
  "base64 0.22.1",
  "block2",

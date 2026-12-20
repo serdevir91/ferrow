@@ -17,8 +17,8 @@ android {
         applicationId = "com.erdevirlabs.ferrow"
         minSdk = 26
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.0.19-beta"
+        versionCode = 20
+        versionName = "0.0.20-beta"
         // Updater test only: -PtestVersionCode=1 -PtestVersionName=0.0.1-beta builds an "old" app.
         (findProperty("testVersionCode") as String?)?.let { versionCode = it.toInt() }
         (findProperty("testVersionName") as String?)?.let { versionName = it }

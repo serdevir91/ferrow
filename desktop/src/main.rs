@@ -37,7 +37,7 @@ use tao::window::{Window, WindowBuilder};
 use wry::http::{Request, Response};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
-const VERSION: &str = "0.0.19-beta";
+const VERSION: &str = "0.0.20-beta";
 const MAX_LIVE: usize = 6;
 const HOME: &str = "ferrow://home/";
 const HOME_PRIVATE: &str = "ferrow://home/?incognito";
