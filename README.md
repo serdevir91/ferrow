@@ -94,16 +94,39 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   pause, resume, retry, continues after a lost connection or a restart, SHA-256 on demand.
 - **Lock tabs**: right-click a tab, Lock tab. Locked tabs skip `Ctrl+W`, close others and close all.
 - Bookmarks (star in the address bar) and history.
-- **AI agents (MCP)**: Claude Code, Claude Desktop and other MCP clients can use Ferrow: open tabs,
-  read pages, click, type, scroll and take screenshots. No browser extension and no pairing: the
-  agent runs `ferrow --mcp`, which starts Ferrow when it is not running. Settings > AI agents has
-  "Add to Claude Code", "Add to Claude Desktop", the config for other clients and an off switch.
-  Agents never see incognito tabs or Ferrow's own pages; an "AI agent" mark shows while one works.
+- **AI agents (MCP)**: Claude Code, Claude Desktop, Codex CLI, Cursor, Gemini CLI, OpenCode and other
+  MCP clients can use Ferrow: open tabs, read pages, click, type, drag, choose files, take screenshots.
+  No browser extension and no pairing: the agent runs `ferrow --mcp`, which starts Ferrow when it is not
+  running. Settings > AI agents adds Ferrow to each of them with one click, shows which ones have it, and
+  has the config for other clients and an off switch. Clicks and keys are real browser input, so sites
+  that ignore script events work; agents work in their own tab, also in the background, and never move
+  your mouse or take your keyboard. They never see incognito tabs, Ferrow's own pages, saved passwords
+  or cookies; an "AI agent" mark shows while one works.
   Manual setup: `claude mcp add --scope user ferrow -- /Applications/Ferrow.app/Contents/MacOS/ferrow --mcp`
   (Windows: `"%LOCALAPPDATA%\Programs\Ferrow\ferrow.exe"`, Store version: `ferrow`).
-  Tools: tabs, read_page/find (frames and shadow DOM too), click/type/hover by number, CSS selector or text,
-  upload_file, wait_for, console_logs, network_log, handle_dialogs, downloads, screenshot, evaluate.
-  Scripts without an AI: `clients/python/ferrow.py` (`Ferrow().open(url)`, `.click(text=...)`, `.upload([...])`).
+- **Ask AI about this page** (main menu): copies the title, address and selected or main text and opens
+  Claude, ChatGPT or Gemini in the sidebar. You paste and send it yourself.
+
+### Automation scripts
+[`clients/python/ferrow.py`](clients/python/ferrow.py) is a small Playwright-like API in one file, no
+packages needed:
+
+```python
+from ferrow import launch
+
+with launch("work") as browser:          # profile id; starts Ferrow behind your windows if needed
+    page = browser.new_page()
+    page.goto("https://example.com/upload")
+    with page.expect_file_chooser() as chooser:
+        page.get_by_role("button", name="Select video").click()
+    chooser.value.set_files("/path/video.mp4")
+    page.get_by_label("Title").fill("My video")
+    page.wait_for_url("**/done")
+    page.screenshot(path="done.png")
+```
+
+Without Python: `ferrow --profile work --automation` starts a profile behind the other windows without
+questions, `ferrow --profile work --quit` ends it. The AI agents switch of that profile must be on.
 
 ### Windows 10/11 (x64)
 - Settings page (`ferrow://settings`).

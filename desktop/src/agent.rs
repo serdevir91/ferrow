@@ -1072,7 +1072,9 @@ fn js_allowed(a: &Value) -> bool {
 
 /// `Control+Shift+a` as a key.
 fn parse_key(s: &str) -> Key {
-    let (mods, key) = match s.rfind('+').filter(|&i| i > 0 && i < s.len() - 1) {
+    // "Control+a"; in "Control++" the second "+" is the key.
+    let at = s.strip_suffix("++").map(str::len).or_else(|| s.rfind('+').filter(|&i| i < s.len() - 1)).filter(|&i| i > 0);
+    let (mods, key) = match at {
         Some(i) => (s[..i].to_ascii_lowercase(), &s[i + 1..]),
         None => (String::new(), s),
     };
@@ -1890,4 +1892,45 @@ pub fn settings_json() -> Value {
         *s = Some((Instant::now(), json!({"list": list})));
     }
     s.as_ref().map(|(_, v)| v.clone()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys() {
+        let k = |s: &str| {
+            let k = parse_key(s);
+            (k.key, k.ctrl, k.shift, k.alt, k.meta)
+        };
+        assert_eq!(k("Enter"), ("Enter".into(), false, false, false, false));
+        assert_eq!(k("Control+Shift+a"), ("a".into(), true, true, false, false));
+        assert_eq!(k("A"), ("A".into(), false, true, false, false));
+        assert_eq!(k("cmd+Return"), ("Enter".into(), false, false, false, true));
+        assert_eq!(k("+"), ("+".into(), false, false, false, false));
+        assert_eq!(k("Control++"), ("+".into(), true, false, false, false));
+        assert_eq!(k("left"), ("ArrowLeft".into(), false, false, false, false));
+        assert_eq!(k("ğ").0, "ğ");
+        // Select all works with both spellings on both systems; other keys stay as given.
+        let mac = cfg!(target_os = "macos");
+        for s in ["Control+a", "Meta+a", "ControlOrMeta+a"] {
+            let k = platform_key(&parse_key(s));
+            assert_eq!((k.ctrl, k.meta), (!mac, mac), "{s}");
+        }
+        assert!(platform_key(&parse_key("Control+k")).ctrl);
+    }
+
+    #[test]
+    fn locators() {
+        assert!(loc(&json!({"tab": 3, "name": "x"})).is_err(), "a name alone finds nothing");
+        let l: Value = serde_json::from_str(&loc(&json!({"role": "button", "name": "Next", "tab": 3})).unwrap()).unwrap();
+        assert_eq!(l, json!({"role": "button", "name": "Next"}));
+    }
+
+    #[test]
+    fn no_tool_hands_out_secrets() {
+        let t = tools().to_string().to_lowercase();
+        assert!(!t.contains("cookie") && !t.contains("password manager"));
+    }
 }
