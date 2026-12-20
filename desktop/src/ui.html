@@ -39,6 +39,10 @@ body[data-role=strip] #strip{display:flex}
 .tab,.tbtn,.btn,.sb,#shield,#star,#prof,#update,#store,#agent,.wc{transition:background-color .22s var(--ease),color .22s var(--ease),box-shadow .3s var(--ease),opacity .22s var(--ease),transform .2s var(--spring)}
 .tbtn:active,.btn:active,.sb:active,#shield:active,#star:active,#prof:active,#update:active,#store:active{transform:scale(.92)}
 .tab:active{transform:scale(.98)}
+.tab b:active,.wc:active{transform:scale(.86)}
+.tbtn:active,.btn:active,.sb:active,#shield:active,#star:active,#prof:active,#update:active,#store:active,.tab b:active{transition-duration:.08s}
+.btn svg,#star svg{transition:transform .3s var(--spring)}
+.btn:hover svg,#star:hover svg{transform:scale(1.08)}
 @keyframes pop{0%{transform:scale(.6);opacity:0}100%{transform:none;opacity:1}}
 @keyframes slidein{from{opacity:0;transform:translateX(var(--from,-10px))}}
 @keyframes rise{from{opacity:0;transform:translateY(6px)}}
@@ -61,7 +65,7 @@ transition:background-color .25s var(--ease),color .25s var(--ease),box-shadow .
 #tabs.v .tab.closing{height:0;transform:translateX(-10px)}
 .tab.sleep span{opacity:.6;font-style:italic}
 .tab span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tab b{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-weight:400;opacity:.7;flex:none;transition:background-color .18s var(--ease),opacity .18s var(--ease)}
+.tab b{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-weight:400;opacity:.7;flex:none;transition:background-color .18s var(--ease),opacity .18s var(--ease),transform .2s var(--spring)}
 .tab b:hover{background:var(--hover);opacity:1}
 .tab .lk{width:12px;height:12px;color:var(--accent);display:none}
 .tab.locked .lk{display:block}

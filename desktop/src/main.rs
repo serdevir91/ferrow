@@ -335,7 +335,10 @@ impl App {
         let builder = {
             use wry::WebViewBuilderExtWindows;
             // Same value on every webview of this data folder (WebView2 requires it).
-            builder.with_browser_extensions_enabled(true)
+            let builder = builder.with_browser_extensions_enabled(true);
+            // WebView2 shows this colour until the first paint: no white flash before Ferrow's own
+            // pages. `Ev::Load` sets it per page (sites without a background expect white).
+            if is_internal(&self.tabs[idx].url) { builder.with_background_color(shell::panel_paint(&self.window)) } else { builder }
         };
         #[cfg(target_os = "macos")]
         let builder = ext::rt_mac::tab_builder(mac::tab_builder(builder));
@@ -1136,6 +1139,12 @@ fn main() {
                 Ev::Load(id, finished, url) => {
                     if let Some(i) = app.index_of(id) {
                         app.tabs[i].url = logical_url(&url);
+                        #[cfg(windows)]
+                        if !finished {
+                            if let Some(v) = &app.tabs[i].view {
+                                let _ = v.set_background_color(if is_internal(&url) { shell::panel_paint(&app.window) } else { (255, 255, 255, 255) });
+                            }
+                        }
                         // Mac counts blocked requests per page (Windows resets at NavigationStarting).
                         #[cfg(target_os = "macos")]
                         if !finished {

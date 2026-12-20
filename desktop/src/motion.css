@@ -9,8 +9,11 @@
 @property --soft{syntax:'<color>';inherits:true;initial-value:transparent}
 :root{--ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.34,1.45,.64,1);--fade:.42s;
 transition:--bg var(--fade) var(--ease),--card var(--fade) var(--ease),--fg var(--fade) var(--ease),--muted var(--fade) var(--ease),--line var(--fade) var(--ease),--track var(--fade) var(--ease),--accent var(--fade) var(--ease),--on-accent var(--fade) var(--ease),--soft var(--fade) var(--ease)}
-:where(button,a,input,select,textarea,summary,label){transition:background-color .2s var(--ease),color .2s var(--ease),border-color .2s var(--ease),box-shadow .25s var(--ease),opacity .2s var(--ease),outline-color .2s var(--ease),transform .18s var(--spring)}
-:where(button:not(:disabled)):active{transform:scale(.96)}
+:where(button,a,input,select,textarea,summary,label){transition:background-color .2s var(--ease),color .2s var(--ease),border-color .2s var(--ease),box-shadow .25s var(--ease),opacity .2s var(--ease),outline-color .2s var(--ease),filter .2s var(--ease),transform .18s var(--spring)}
+:where(button:not(:disabled),summary,[role=button]):hover{filter:brightness(1.05)}
+:where(button:not(:disabled),[role=button]):active{transform:scale(.96);filter:brightness(.94);transition-duration:.08s}
+:where(.ib:not(:disabled),.x):active{transform:scale(.88)}
+:where(button,a,summary,[role=button]):focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 70%,transparent);outline-offset:1px}
 :where(input,textarea,select):focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
 @keyframes ferrow-rise{from{opacity:0;transform:translateY(8px)}}
 @keyframes ferrow-fade{from{opacity:0}}
