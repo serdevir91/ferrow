@@ -4,7 +4,8 @@
 //! OAuth for installed apps: PKCE (S256) + loopback redirect on `127.0.0.1:<random port>`. Order:
 //! [`Loopback::bind`] (the port is part of the redirect URI), [`auth_url`] (open in the browser),
 //! [`Loopback::wait`] (returns the code), [`exchange_code`]. Scope = `drive.file` (only files Ferrow
-//! made) + `openid email` (to show the linked account). Client id/secret come from the caller.
+//! made) + `openid email profile` (to show the linked account and its photo; links made before
+//! `profile` was added keep working, they only have no photo). Client id/secret come from the caller.
 //!
 //! Drive: one visible folder "Ferrow Sync" in My Drive with one file per device,
 //! `ferrow-<device>.sync` ([`device_file_name`]). [`DriveClient`] refreshes the access token when it
@@ -21,7 +22,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 /// OAuth scopes requested at link time.
-pub const SCOPE: &str = "https://www.googleapis.com/auth/drive.file openid email";
+pub const SCOPE: &str = "https://www.googleapis.com/auth/drive.file openid email profile";
 /// Name of the Drive folder holding the device files.
 pub const FOLDER_NAME: &str = "Ferrow Sync";
 const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
@@ -30,6 +31,9 @@ const GOOGLE_TOKEN: &str = "https://oauth2.googleapis.com/token";
 const DRIVE_API: &str = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3";
 const FILE_FIELDS: &str = "id,name,modifiedTime,md5Checksum,size";
+const GOOGLE_USERINFO: &str = "https://www.googleapis.com/oauth2/v3/userinfo";
+/// Largest account photo read.
+const MAX_PHOTO: u64 = 1024 * 1024;
 /// Largest response body read (a sync file with 50 000 history entries is a few MB).
 const MAX_BODY: u64 = 512 * 1024 * 1024;
 /// Refresh this long before the access token expires.
@@ -295,16 +299,18 @@ pub struct Tokens {
     pub expires_at: i64,
     /// Linked account, from the ID token (when Google sent one).
     pub email: Option<String>,
+    /// Address of the account photo, from the ID token (needs the `profile` scope).
+    pub picture: Option<String>,
 }
 
 impl Tokens {
     pub fn to_json(&self) -> Value {
-        json!({"access_token": self.access_token, "refresh_token": self.refresh_token, "expires_at": self.expires_at, "email": self.email})
+        json!({"access_token": self.access_token, "refresh_token": self.refresh_token, "expires_at": self.expires_at, "email": self.email, "picture": self.picture})
     }
 
     pub fn from_json(v: &Value) -> Option<Tokens> {
         let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-        Some(Tokens { access_token: s("access_token")?, refresh_token: s("refresh_token"), expires_at: v.get("expires_at").and_then(Value::as_i64).unwrap_or(0), email: s("email") })
+        Some(Tokens { access_token: s("access_token")?, refresh_token: s("refresh_token"), expires_at: v.get("expires_at").and_then(Value::as_i64).unwrap_or(0), email: s("email"), picture: s("picture") })
     }
 }
 
@@ -333,12 +339,11 @@ fn json_body(r: Resp) -> Result<Value, DriveError> {
     serde_json::from_slice(&b).map_err(|e| DriveError::BadResponse(e.to_string()))
 }
 
-/// `email` claim of an ID token (payload only; it came straight from Google over TLS).
-fn id_token_email(id_token: &str) -> Option<String> {
+/// Claims of an ID token (payload only; it came straight from Google over TLS).
+fn id_token_claims(id_token: &str) -> Option<Value> {
     let payload = id_token.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
-    let v: Value = serde_json::from_slice(&bytes).ok()?;
-    v.get("email").and_then(Value::as_str).map(str::to_owned)
+    serde_json::from_slice(&bytes).ok()
 }
 
 fn token_call(agent: &ureq::Agent, cfg: &OAuthConfig, form: &[(&str, &str)], old_refresh: Option<&str>) -> Result<Tokens, DriveError> {
@@ -359,12 +364,15 @@ fn token_call(agent: &ureq::Agent, cfg: &OAuthConfig, form: &[(&str, &str)], old
     }
     let access_token = text("access_token").ok_or_else(|| DriveError::BadResponse("no access_token".into()))?;
     let expires_in = v.get("expires_in").and_then(Value::as_i64).unwrap_or(3600);
+    let claims = text("id_token").as_deref().and_then(id_token_claims).unwrap_or(Value::Null);
+    let claim = |k: &str| claims.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
     Ok(Tokens {
         access_token,
         // A refresh response normally has no refresh token: keep the old one.
         refresh_token: text("refresh_token").or(old_refresh.map(str::to_owned)),
         expires_at: now_ms().saturating_add(expires_in.saturating_mul(1000)),
-        email: text("id_token").as_deref().and_then(id_token_email),
+        email: claim("email"),
+        picture: claim("picture"),
     })
 }
 
@@ -376,6 +384,65 @@ pub fn exchange_code(cfg: &OAuthConfig, code: &str, verifier: &str, redirect_uri
 /// New access token from a refresh token. `DriveError::Auth { error: "invalid_grant", .. }` = link revoked.
 pub fn refresh(cfg: &OAuthConfig, refresh_token: &str) -> Result<Tokens, DriveError> {
     token_call(&agent(), cfg, &[("grant_type", "refresh_token"), ("refresh_token", refresh_token)], Some(refresh_token))
+}
+
+/// Photo address from Google's userinfo endpoint, for a sign-in whose ID token had none.
+/// `base` = test server (`<base>/userinfo`).
+pub fn userinfo_picture(access_token: &str, base: Option<&str>) -> Result<Option<String>, DriveError> {
+    let url = base.map_or_else(|| GOOGLE_USERINFO.to_string(), |b| format!("{b}/userinfo"));
+    let r = agent().get(&url).header("Authorization", format!("Bearer {access_token}")).call().map_err(net)?;
+    let status = r.status().as_u16();
+    let v = json_body(r).unwrap_or(Value::Null);
+    if status != 200 {
+        return Err(DriveError::Http { status, body: v.to_string() });
+    }
+    Ok(v.get("picture").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
+}
+
+/// MIME type of a photo by its first bytes; `None` = not a PNG, JPEG or WebP (SVG and HTML are
+/// refused, the bytes are served from Ferrow's own origin).
+pub fn photo_type(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if b.len() > 12 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Google photo addresses end in a size (`=s96-c`): asks for 192 px, sharp on 2x screens.
+fn photo_url(url: &str) -> String {
+    match url.rsplit_once("=s") {
+        Some((head, size)) if size.strip_suffix("-c").unwrap_or(size).bytes().all(|b| b.is_ascii_digit()) && !size.is_empty() => format!("{head}=s192-c"),
+        _ => url.to_string(),
+    }
+}
+
+/// Downloads an account photo. Https only (or the test server `base`); no token is sent along.
+pub fn fetch_photo(url: &str, base: Option<&str>) -> Result<Vec<u8>, DriveError> {
+    let test = base.is_some_and(|b| url.starts_with(b));
+    if !test && !url.starts_with("https://") {
+        return Err(DriveError::BadResponse("photo address is not https".into()));
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .https_only(!test)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .into();
+    let mut r = agent.get(photo_url(url)).call().map_err(net)?;
+    let status = r.status().as_u16();
+    if status != 200 {
+        return Err(DriveError::Http { status, body: String::new() });
+    }
+    let bytes = r.body_mut().with_config().limit(MAX_PHOTO).read_to_vec().map_err(net)?;
+    if photo_type(&bytes).is_none() {
+        return Err(DriveError::BadResponse("not a photo".into()));
+    }
+    Ok(bytes)
 }
 
 /// A Drive file (metadata).
@@ -446,10 +513,13 @@ impl DriveClient {
         let Some(rt) = self.tokens.refresh_token.clone() else {
             return Err(DriveError::Auth { error: "no_refresh_token".into(), description: "link the account again".into() });
         };
-        let email = self.tokens.email.clone();
+        let (email, picture) = (self.tokens.email.clone(), self.tokens.picture.clone());
         let mut t = token_call(&self.agent, &self.cfg, &[("grant_type", "refresh_token"), ("refresh_token", &rt)], Some(&rt))?;
         if t.email.is_none() {
             t.email = email;
+        }
+        if t.picture.is_none() {
+            t.picture = picture;
         }
         self.tokens = t;
         Ok(())
@@ -591,7 +661,7 @@ mod tests {
         assert!(u.starts_with(GOOGLE_AUTH));
         let pairs = query_pairs(u.split_once('?').unwrap().1);
         let get = |k: &str| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("scope"), Some(SCOPE));
+        assert_eq!(get("scope"), Some("https://www.googleapis.com/auth/drive.file openid email profile"));
         assert_eq!(get("redirect_uri"), Some("http://127.0.0.1:5555"));
         assert_eq!(get("code_challenge"), Some(p.challenge.as_str()));
         assert_eq!(get("code_challenge_method"), Some("S256"));
@@ -614,7 +684,8 @@ mod tests {
         assert_eq!(dec("100%"), "100%");
         assert_eq!(dec("%zz"), "%zz");
         let jwt = format!("x.{}.y", URL_SAFE_NO_PAD.encode(br#"{"email":"me@example.com"}"#));
-        assert_eq!(id_token_email(&jwt).as_deref(), Some("me@example.com"));
+        let claims = id_token_claims(&jwt).unwrap();
+        assert_eq!(claims["email"], "me@example.com");
     }
 
     fn get(port: u16, path: &str) -> String {
@@ -623,6 +694,24 @@ mod tests {
         let mut out = String::new();
         let _ = s.read_to_string(&mut out);
         out
+    }
+
+    #[test]
+    fn photo_addresses_and_types() {
+        assert_eq!(photo_url("https://lh3.googleusercontent.com/a/AbC=s96-c"), "https://lh3.googleusercontent.com/a/AbC=s192-c");
+        assert_eq!(photo_url("https://x.example/p.png"), "https://x.example/p.png");
+        assert_eq!(photo_url("https://x.example/?a=start"), "https://x.example/?a=start");
+        assert_eq!(photo_type(b"\x89PNG\r\n\x1a\n...."), Some("image/png"));
+        assert_eq!(photo_type(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(photo_type(b"<svg xmlns='x' onload='x()'/>"), None);
+        assert!(matches!(fetch_photo("http://example.com/a.png", None), Err(DriveError::BadResponse(_))));
+    }
+
+    #[test]
+    fn tokens_saved_before_the_photo_still_load() {
+        let old: Value = serde_json::from_str(r#"{"access_token":"a","refresh_token":"r","expires_at":5,"email":"me@example.com"}"#).unwrap();
+        let t = Tokens::from_json(&old).unwrap();
+        assert_eq!((t.refresh_token.as_deref(), t.email.as_deref(), t.picture), (Some("r"), Some("me@example.com"), None));
     }
 
     #[test]

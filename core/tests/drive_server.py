@@ -6,7 +6,9 @@ GET/POST /drive/v3/files, GET /drive/v3/files/<id>?alt=media, POST /upload/drive
 PATCH /upload/drive/v3/files/<id>?uploadType=media (also POST with X-HTTP-Method-Override: PATCH),
 DELETE /drive/v3/files/<id> (a folder with its files; 204),
 GET /auth (consent stand-in: 302 to redirect_uri with code "good-code", or error=access_denied with deny=1),
-POST /_expire (revokes all access tokens -> 401).
+GET /userinfo (Bearer; picture), GET /photo.png (no auth; a small PNG), GET /photo.svg (refused by Ferrow),
+POST /_expire (revokes all access tokens -> 401), POST /_photo?mode=idtoken|userinfo|none|svg (where the
+account photo comes from; default idtoken).
 Lists return at most 2 files per page (exercises nextPageToken). Every request is logged as one
 JSON line: method, path, query, auth, content_type, form (token), meta (multipart metadata), size.
 """
@@ -26,6 +28,17 @@ FILES = {}          # id -> dict(id, name, mimeType, parents, createdTime, modif
 TOKENS = set()      # valid access tokens
 COUNTER = [0]
 PAGE = 2
+PHOTO = ["idtoken"]
+
+
+def png(size=64):
+    """Opaque test photo: a sunset gradient, so it is easy to see in a screenshot."""
+    import struct
+    import zlib
+    rows = b"".join(b"\0" + b"".join(bytes((255 - y * 120 // size, 120 + x * 80 // size, 60 + y * 180 // size)) for x in range(size)) for y in range(size))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
 def nid(prefix):
@@ -88,6 +101,13 @@ class H(BaseHTTPRequestHandler):
         if path == "/_expire" and method == "POST":
             TOKENS.clear()
             return 200, {}, None
+        if path == "/_photo" and method == "POST":
+            PHOTO[0] = q.get("mode", "idtoken")
+            return 200, {}, None
+        if path == "/photo.png" and method == "GET":
+            return 200, None, png()
+        if path == "/photo.svg" and method == "GET":
+            return 200, None, b"<svg xmlns='http://www.w3.org/2000/svg' onload='alert(1)'/>"
         if path == "/auth" and method == "GET":
             # Consent page stand-in: approves at once (code "good-code"), or refuses with ?deny=1.
             sep = "&" if "?" in q.get("redirect_uri", "") else "?"
@@ -103,7 +123,11 @@ class H(BaseHTTPRequestHandler):
                     return 400, {"error": "invalid_grant", "error_description": "Bad code"}, None
                 at = nid("at-")
                 TOKENS.add(at)
-                payload = base64.urlsafe_b64encode(json.dumps({"email": "user@example.com"}).encode()).decode().rstrip("=")
+                claims = {"email": "user@example.com"}
+                base = "http://" + (self.headers.get("Host") or "127.0.0.1")
+                if PHOTO[0] in ("idtoken", "svg"):
+                    claims["picture"] = base + ("/photo.svg" if PHOTO[0] == "svg" else "/photo.png")
+                payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
                 return 200, {"access_token": at, "refresh_token": "rt-1", "expires_in": 3599,
                              "id_token": f"e30.{payload}.sig", "token_type": "Bearer"}, None
             if gt == "refresh_token":
@@ -116,6 +140,11 @@ class H(BaseHTTPRequestHandler):
         if not auth or not auth.startswith("Bearer ") or auth[7:] not in TOKENS:
             return 401, {"error": {"code": 401, "message": "Invalid Credentials"}}, None
 
+        if path in ("/userinfo", "/oauth2/v3/userinfo") and method == "GET":
+            out = {"sub": "1", "email": "user@example.com"}
+            if PHOTO[0] != "none":
+                out["picture"] = "http://" + (self.headers.get("Host") or "127.0.0.1") + "/photo.png"
+            return 200, out, None
         if path == "/drive/v3/files" and method == "GET":
             qs = q.get("q", "")
             m1 = re.fullmatch(r"mimeType='([^']+)' and name='((?:[^'\\]|\\.)*)' and trashed=false", qs)
