@@ -9,6 +9,7 @@ mod agent;
 mod blocking;
 mod layout;
 mod look;
+mod profiles;
 mod shell;
 mod sidebar;
 mod downloads;
@@ -92,8 +93,9 @@ enum Ev {
     Mac(mac::MacEv),
     /// An AI agent's request (`agent.rs`) and where its answer goes.
     Agent(agent::Cmd, agent::Reply),
-    /// A second launch handed over URLs or files.
-    External(Vec<String>),
+    /// A second launch handed over URLs or files; `true` = only bring the window to the front
+    /// (another profile switched to this one).
+    External(Vec<String>, bool),
     /// Once after start: offer to become the default browser.
     AskDefault,
     /// Result line of an "Add to Claude" button.
@@ -195,21 +197,15 @@ struct App {
     agent_waits: agent::Waits,
     /// Result line of the last "Add to Claude" button in Settings.
     agent_status: String,
+    /// This process's profile (name and colour re-read from `profiles.json` now and then).
+    profile: profiles::Profile,
+    /// More profiles than the default one exist (toolbar button).
+    profile_others: bool,
+    profile_read: Instant,
+    /// Result line of the last profile action in Settings.
+    profile_status: String,
 }
 
-/// `%LOCALAPPDATA%\Ferrow`, `~/Library/Application Support/Ferrow` on macOS; `FERROW_DATA` overrides it (tests).
-fn data_dir() -> PathBuf {
-    #[cfg(target_os = "macos")]
-    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support")).unwrap_or_else(std::env::temp_dir);
-    #[cfg(not(target_os = "macos"))]
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(std::env::temp_dir);
-    let d = std::env::var_os("FERROW_DATA").map(PathBuf::from).unwrap_or_else(|| base.join("Ferrow"));
-    let _ = std::fs::create_dir_all(&d);
-    d
-}
 
 /// URL a webview actually loads for an internal page (WebView2 serves custom schemes as http://<scheme>.<host>/).
 fn load_target(url: &str) -> String {
@@ -299,7 +295,7 @@ impl App {
         let private = self.tabs[idx].private;
         let bounds = self.content_rect();
         let (p1, p2, p3, p4, p5) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
-        let builder = WebViewBuilder::new_with_web_context(&mut self.ctx).with_incognito(private);
+        let builder = profiles::builder(WebViewBuilder::new_with_web_context(&mut self.ctx)).with_incognito(private);
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
@@ -467,13 +463,15 @@ impl App {
         let mut state = serde_json::json!({
             "tabs": tabs, "url": url, "blocked": blocked, "private": self.active_private(), "store": store && !self.ext_busy && !mac, "mac": mac,
             "adblock": blocking::enabled(), "update": self.update.as_ref().map(|r| r.tag.clone()), "updating": self.updating,
-            "downloads": downloads::badge(), "agent": agent::active(),
+            "downloads": downloads::badge(), "agent": agent::active(), "profile": self.profile_chip(),
         });
         self.extend_state(&mut state);
         self.send_chrome(&format!("window.F&&F.render({state})"));
+        // Non-default profiles: "<page> - Ferrow (<profile>)"; CI looks for "Ferrow" in the title.
+        let app = if self.profile.id == profiles::DEFAULT_ID { "Ferrow".to_string() } else { format!("Ferrow ({})", self.profile.name) };
         self.window.set_title(&match self.tabs.get(self.active) {
-            Some(t) if !t.title.is_empty() => format!("{} - Ferrow", t.title),
-            _ => "Ferrow".into(),
+            Some(t) if !t.title.is_empty() => format!("{} - {app}", t.title),
+            _ => app,
         });
     }
 
@@ -482,7 +480,7 @@ impl App {
         let settings = serde_json::json!({
             "version": VERSION, "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
             "look": self.look.json(), "isDefault": system::is_default(), "mcp": agent::config_json(),
-            "agentStatus": self.agent_status,
+            "agentStatus": self.agent_status, "profiles": self.profiles_state(),
         });
         let stats = serde_json::json!({
             "stats": stats::snapshot(), "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
@@ -760,6 +758,7 @@ impl App {
             "openExtensions" => self.open_page(EXTENSIONS),
             "look" | "webPanelAdd" | "webPanelRemove" => self.on_look_msg(&m),
             "openDownloads" => self.open_page(DOWNLOADS),
+            "profile" => self.on_profile_msg(&m),
             "dl" => downloads::ipc(&m.k, &m.data),
             "extInstall" => self.install_extension(&m.url, None),
             "extFile" => {
@@ -951,7 +950,14 @@ fn mac_probe_blocked() -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let data = data_dir();
+    // `--profile <id>`: that profile's data folder (default profile = the usual one).
+    let data = match profiles::init(&args) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("ferrow: {e}");
+            std::process::exit(2);
+        }
+    };
     if args.iter().any(|a| a == "--mcp") {
         std::process::exit(agent::stdio(&data));
     }
@@ -962,7 +968,7 @@ fn main() {
     for a in args.iter().skip(1) {
         if skip {
             skip = false;
-        } else if a == "--smoke" || a == "--update-test" || a == "--update-marker" {
+        } else if a == "--smoke" || a == "--update-test" || a == "--update-marker" || a == "--profile" {
             skip = true;
         } else if !a.starts_with("--") && !a.starts_with("-psn_") {
             targets.push(a.clone());
@@ -1057,6 +1063,10 @@ fn main() {
         stores: sidebar::Stores::load(&data),
         agent_waits: agent::Waits::default(),
         agent_status: String::new(),
+        profile: profiles::current_profile(),
+        profile_others: profiles::Registry::load(&profiles::current_base()).has_others(),
+        profile_read: Instant::now(),
+        profile_status: String::new(),
     };
     app.relayout();
 
@@ -1094,7 +1104,8 @@ fn main() {
         agent::start(&data, proxy.clone());
         std::thread::spawn(system::refresh_registration);
         // Tests and CI never see the default-browser question.
-        if !app.look.default_asked && std::env::var_os("FERROW_DATA").is_none() && std::env::var_os("CI").is_none() {
+        // Asked by the default profile only (a new profile has a fresh ui.json).
+        if !app.look.default_asked && profiles::is_default() && std::env::var_os("FERROW_DATA").is_none() && std::env::var_os("CI").is_none() {
             let p = proxy.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(2));
@@ -1335,7 +1346,7 @@ fn main() {
                     app.agent_status = msg;
                     app.render_settings();
                 }
-                Ev::External(targets) => {
+                Ev::External(targets, focus_only) => {
                     let mut opened = false;
                     for t in &targets {
                         if let Some(u) = system::target_url(t) {
@@ -1343,7 +1354,7 @@ fn main() {
                             opened = true;
                         }
                     }
-                    if !opened && targets.is_empty() {
+                    if !opened && targets.is_empty() && !focus_only {
                         app.new_tab(HOME);
                     }
                     app.window.set_minimized(false);
@@ -1362,6 +1373,12 @@ fn main() {
                     }
                 }
                 Ev::Tick => {
+                    if app.profile_read.elapsed() > Duration::from_secs(5) {
+                        // Another profile's settings may have renamed or recoloured this one.
+                        app.refresh_profiles();
+                        // Open/closed state of the other profiles on an open settings page.
+                        app.render_settings();
+                    }
                     app.render();
                     app.stores.flush(false);
                     if app.stats_saved.elapsed() > Duration::from_secs(30) {

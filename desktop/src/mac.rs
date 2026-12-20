@@ -693,6 +693,8 @@ impl App {
             "next_tab" | "next_tab2" => self.key("tab"),
             "prev_tab" | "prev_tab2" => self.key("stab"),
             "help" => self.new_tab("https://github.com/serdevir91/ferrow"),
+            // Native popup menus (`tab:`, `panel:`, `profile:`) arrive here through muda's handler.
+            t if self.on_menu(t) => {}
             t if t.starts_with("tab") => {
                 if let Ok(n) = t[3..].parse::<usize>() {
                     let i = if n == 9 { self.tabs.len().saturating_sub(1) } else { n - 1 };

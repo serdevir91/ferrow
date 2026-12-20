@@ -255,6 +255,8 @@ mod mac {
         let started = Command::new(app.join("Contents/MacOS/ferrow"))
             .arg("--update-marker")
             .arg(&marker)
+            // Same profile as this process (several profiles may run).
+            .args(crate::profiles::profile_args())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

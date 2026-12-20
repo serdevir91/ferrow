@@ -220,7 +220,7 @@ fn handle(mut s: TcpStream, port: u16, token: &str, proxy: &EventLoopProxy<Ev>) 
         ("GET", "/ping") => respond(&mut s, 200, &json!({"ok": true, "ai": ENABLED.load(Ordering::Relaxed), "version": VERSION}).to_string()),
         ("POST", "/open") => {
             let targets: Vec<String> = body["targets"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_default();
-            let _ = proxy.send_event(Ev::External(targets));
+            let _ = proxy.send_event(Ev::External(targets, body["focus"].as_bool().unwrap_or(false)));
             respond(&mut s, 200, r#"{"ok":true}"#)
         }
         ("POST", "/tool") => {
@@ -259,17 +259,33 @@ pub fn forward(data: &Path, targets: &[String]) -> bool {
     matches!(http(port, &token, "POST", "/open", &json!({"targets": targets}).to_string(), Duration::from_secs(3)), Ok((200, _)))
 }
 
+/// A Ferrow process runs on `data` (its `bridge.json` belongs to a live process).
+pub fn running(data: &Path) -> bool {
+    read_bridge(data).is_some()
+}
+
+/// Brings the running Ferrow of `data` to the front without opening a tab. False = not running.
+pub fn focus(data: &Path) -> bool {
+    let Some((port, token)) = read_bridge(data) else { return false };
+    matches!(http(port, &token, "POST", "/open", r#"{"targets":[],"focus":true}"#, Duration::from_secs(3)), Ok((200, _)))
+}
+
 // ---------------------------------------------------------------- MCP over stdio
+
+/// MCP server name: `ferrow`, or `ferrow-<id>` for a non-default profile.
+pub fn server_name() -> String {
+    if crate::profiles::is_default() { "ferrow".into() } else { format!("ferrow-{}", crate::profiles::current_id()) }
+}
 
 /// The command agents run: `ferrow --mcp`.
 pub fn mcp_command() -> (String, Vec<String>) {
     #[cfg(windows)]
     if crate::update::store_package() {
         // Microsoft Store: the app execution alias (the package folder cannot be started by path).
-        return ("ferrow".into(), vec!["--mcp".into()]);
+        return ("ferrow".into(), [vec!["--mcp".into()], crate::profiles::profile_args()].concat());
     }
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "ferrow".into());
-    (exe, vec!["--mcp".into()])
+    (exe, [vec!["--mcp".into()], crate::profiles::profile_args()].concat())
 }
 
 fn ping(data: &Path) -> Option<(u16, String)> {
@@ -282,16 +298,10 @@ fn ensure_running(data: &Path) -> Result<(u16, String), String> {
     if let Some(b) = ping(data) {
         return Ok(b);
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    #[cfg(target_os = "macos")]
-    let started = match exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).filter(|_| std::env::var_os("FERROW_DATA").is_none()) {
-        // Through LaunchServices, so it is the one normal Ferrow app instance (tests with FERROW_DATA
-        // start the binary directly: `open` would drop the variable).
-        Some(app) => std::process::Command::new("/usr/bin/open").arg("-g").arg(app).status().map(|_| ()),
-        None => spawn_detached(&exe),
-    };
-    #[cfg(not(target_os = "macos"))]
-    let started = spawn_detached(&exe);
+    // macOS: through LaunchServices as a new instance of the bundle with `--profile` (a plain
+    // `open` would only activate whichever Ferrow already runs); tests with FERROW_DATA start the
+    // binary directly (`open` would drop the variable).
+    let started = crate::profiles::start(crate::profiles::current_id(), true);
     started.map_err(|e| format!("Could not start Ferrow: {e}"))?;
     let until = Instant::now() + Duration::from_secs(30);
     while Instant::now() < until {
@@ -301,18 +311,6 @@ fn ensure_running(data: &Path) -> Result<(u16, String), String> {
         }
     }
     Err("Ferrow did not start in 30 seconds.".into())
-}
-
-fn spawn_detached(exe: &Path) -> std::io::Result<()> {
-    let mut c = std::process::Command::new(exe);
-    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: Ferrow outlives the agent's MCP process.
-        c.creation_flags(0x0000_0008 | 0x0000_0200);
-    }
-    c.spawn().map(|_| ())
 }
 
 /// `ferrow --mcp`: MCP stdio server (newline-delimited JSON-RPC 2.0). Returns the exit code.
@@ -874,7 +872,9 @@ fn capture_png(v: &wry::WebView, done: impl FnOnce(Result<Vec<u8>, String>) + 's
 /// MCP client config entry for Ferrow (`mcpServers.ferrow`).
 pub fn config_json() -> Value {
     let (cmd, args) = mcp_command();
-    json!({"mcpServers": {"ferrow": {"command": cmd, "args": args}}})
+    let mut servers = serde_json::Map::new();
+    servers.insert(server_name(), json!({"command": cmd, "args": args}));
+    json!({"mcpServers": servers})
 }
 
 #[cfg(target_os = "macos")]
@@ -885,7 +885,7 @@ fn home() -> PathBuf {
 /// Adds Ferrow to Claude Code (user scope) with its own CLI. Returns a status line.
 pub fn connect_claude_code() -> String {
     let (cmd, args) = mcp_command();
-    let mut add = vec!["mcp".to_string(), "add".into(), "--scope".into(), "user".into(), "ferrow".into(), "--".into(), cmd];
+    let mut add = vec!["mcp".to_string(), "add".into(), "--scope".into(), "user".into(), server_name(), "--".into(), cmd];
     add.extend(args);
     let run = |a: &[String]| -> Result<std::process::Output, String> {
         #[cfg(windows)]
@@ -902,7 +902,7 @@ pub fn connect_claude_code() -> String {
             std::process::Command::new("/bin/zsh").arg("-lc").arg(format!("claude {}", quoted.join(" "))).output().map_err(|e| e.to_string())
         }
     };
-    let _ = run(&["mcp".into(), "remove".into(), "--scope".into(), "user".into(), "ferrow".into()]);
+    let _ = run(&["mcp".into(), "remove".into(), "--scope".into(), "user".into(), server_name()]);
     match run(&add) {
         Ok(o) if o.status.success() => "Added to Claude Code. Start a new Claude Code session to use it.".into(),
         Ok(o) => {
@@ -950,7 +950,8 @@ pub fn connect_claude_desktop() -> String {
         if !cfg["mcpServers"].is_object() {
             cfg["mcpServers"] = json!({});
         }
-        cfg["mcpServers"]["ferrow"] = config_json()["mcpServers"]["ferrow"].clone();
+        let name = server_name();
+        cfg["mcpServers"][&name] = config_json()["mcpServers"][&name].clone();
         if std::fs::write(p, serde_json::to_string_pretty(&cfg).unwrap_or_default()).is_ok() {
             done += 1;
         }

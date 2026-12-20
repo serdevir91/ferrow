@@ -79,6 +79,8 @@ body.private #bar{background:#3a2d5c;--fg:#efe9fb;--muted:#b9a8e0;--hover:#fffff
 body.private #addr{background:#2a2140}
 body.private #addr:focus{border-color:#a78bfa}
 #store{display:none;height:30px;padding:0 12px;border-radius:8px;background:#4285f4;color:#fff;font-weight:600;align-items:center;flex:none;cursor:pointer}
+#prof{display:none;width:26px;height:26px;border-radius:50%;place-items:center;font-weight:700;font-size:12px;margin:0 4px;flex:none;box-shadow:0 0 0 2px var(--tab-on),0 0 0 3px var(--line)}
+#prof:hover{filter:brightness(1.1)}
 #update{display:none;height:28px;padding:0 10px;border-radius:8px;background:var(--accent);color:var(--on-accent);font-weight:600;align-items:center;flex:none}
 /* Sidebar strip. */
 #strip{flex-direction:column;align-items:center;gap:4px;height:100%;padding:8px 0}
@@ -114,6 +116,7 @@ body.private #addr:focus{border-color:#a78bfa}
   <div class="btn" id="ext" title="Extensions"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5a2.5 2.5 0 0 0-5 0V5H4c-1.1 0-2 .9-2 2v3.8h1.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7s2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5a2.5 2.5 0 0 0 0-5z"/></svg></div>
   <div class="btn" id="dl" title="Downloads"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg><span class="badge" id="dlcount"></span><span class="ring" id="dlring"><i id="dlbar"></i></span></div>
   <div id="update">Update</div>
+  <div id="prof" title="Profiles"></div>
   <div class="btn" id="menu" title="Settings">⋯</div>
 </div>
 <div id="strip"></div>
@@ -255,6 +258,15 @@ window.F = {
     $('dlring').style.display = dl.active && dl.progress >= 0 ? 'block' : 'none';
     $('dlbar').style.width = (Math.max(0, dl.progress) * 100).toFixed(1) + '%';
     $('dl').title = dl.active ? `Downloads: ${dl.active} active` : 'Downloads';
+    const pf = s.profile || {};
+    const pe = $('prof');
+    pe.style.display = pf.show ? 'grid' : 'none';
+    if (pf.show) {
+      pe.textContent = pf.initial;
+      pe.style.background = pf.color;
+      pe.style.color = pf.onColor;
+      pe.title = `Profile: ${pf.name}. Click to switch or add profiles.`;
+    }
     const u = $('update');
     u.style.display = s.update ? 'flex' : 'none';
     u.textContent = s.updating ? 'Downloading update…' : s.update ? `Update to ${s.update}` : '';
@@ -320,6 +332,7 @@ $('star').onclick = () => send({t: 'bookmark'});
 $('store').onclick = () => send({t: 'storeInstall'});
 $('update').onclick = () => send({t: 'openUpdate'});
 $('dl').onclick = () => send({t: 'downloads'});
+$('prof').onclick = () => send({t: 'profileMenu'});
 addr.addEventListener('keydown', e => {
   if (e.key === 'Enter') { send({t: 'nav', url: addr.value}); addr.blur(); }
   if (e.key === 'Escape') addr.blur();
