@@ -72,20 +72,23 @@ fn native_glass(window: &Window) -> bool {
     })
 }
 
-/// First paint colour of a chrome webview without native glass (no white flash).
-fn chrome_paint(window: &Window) -> (u8, u8, u8, u8) {
-    let dark = match look::current_theme().as_str() {
+/// True when the pages next to the chrome are dark (theme pref, or the system's for "system").
+fn dark(window: &Window) -> bool {
+    match look::current_theme().as_str() {
         "light" => false,
         "dark" => true,
         _ => window.theme() == tao::window::Theme::Dark,
-    };
-    if dark { (0x15, 0x17, 0x1a, 255) } else { (0xe3, 0xe5, 0xe9, 255) }
+    }
 }
 
-/// Background of a webview that shows Ferrow's own panel pages: `None` = transparent over the
-/// native glass.
-pub fn chrome_background(window: &Window) -> Option<(u8, u8, u8, u8)> {
-    (!native_glass(window)).then(|| chrome_paint(window))
+/// First paint colour of a chrome webview without native glass (no white flash).
+fn chrome_paint(window: &Window) -> (u8, u8, u8, u8) {
+    if dark(window) { (0x15, 0x17, 0x1a, 255) } else { (0xe3, 0xe5, 0xe9, 255) }
+}
+
+/// Background behind Ferrow's panel pages: their `--bg`, so nothing else shows before the first paint.
+pub fn panel_paint(window: &Window) -> (u8, u8, u8, u8) {
+    if dark(window) { (0x10, 0x12, 0x15, 255) } else { (0xf4, 0xf1, 0xec, 255) }
 }
 
 thread_local! {

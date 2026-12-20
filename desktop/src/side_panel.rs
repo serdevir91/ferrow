@@ -9,8 +9,8 @@
 //!
 //! Motion without flashes:
 //! - Ferrow's own panel pages share one webview that is built hidden soon after start and stays
-//!   alive while closed, so an open is a show, not a page load. Its background is the chrome's
-//!   (transparent over native glass, else the theme colour), never the engine's white.
+//!   alive while closed, so an open is a show, not a page load. Its background is the theme's page
+//!   colour (`shell::panel_paint`), never the engine's white.
 //! - A page starts in its "out" state (`look::panel_page`, `.fpanel` in `motion.css`). The slot
 //!   takes its space from the page once, when the panel is loaded and filled, then the content
 //!   slides in by CSS; closing runs the other way round (`PANEL_JS`). The web page beside it is
@@ -477,10 +477,7 @@ impl App {
     fn build_panel(&mut self, edge: Edge, bounds: Rect) -> wry::Result<WebView> {
         let (p1, p2) = (self.proxy.clone(), self.proxy.clone());
         let builder = profiles::builder(WebViewBuilder::new_with_web_context(&mut self.ctx));
-        let builder = match crate::shell::chrome_background(&self.window) {
-            Some(c) => builder.with_background_color(c),
-            None => builder.with_transparent(true),
-        };
+        let builder = builder.with_background_color(crate::shell::panel_paint(&self.window));
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
@@ -544,9 +541,7 @@ impl App {
     pub fn restyle_panel(&self) {
         if let Some(v) = &self.views.panel {
             let _ = v.evaluate_script(&look::apply_script());
-            if let Some(c) = crate::shell::chrome_background(&self.window) {
-                let _ = v.set_background_color(c);
-            }
+            let _ = v.set_background_color(crate::shell::panel_paint(&self.window));
         }
     }
 }

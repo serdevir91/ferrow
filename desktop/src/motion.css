@@ -14,11 +14,12 @@ transition:--bg var(--fade) var(--ease),--card var(--fade) var(--ease),--fg var(
 :where(input,textarea,select):focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
 @keyframes ferrow-rise{from{opacity:0;transform:translateY(8px)}}
 @keyframes ferrow-fade{from{opacity:0}}
-/* Side panel pages (side_panel.rs): html stays clear, so the window shows behind the sliding body. */
-html.fpanel{background:linear-gradient(transparent,transparent);overflow:hidden;height:100%}
-html.fpanel body{animation:none;min-height:100%;transition:transform .2s var(--ease),opacity .16s ease-out}
-html.fpanel.out body{transform:translateX(100%);opacity:.4;pointer-events:none;transition:transform .18s cubic-bezier(.4,0,.7,.2),opacity .18s ease-in}
+/* Side panel pages (side_panel.rs): the body slides over a background in the theme colour. */
+html.fpanel{background:var(--bg);overflow:hidden;height:100%}
+html.fpanel body{animation:none;min-height:100%;transition:transform .2s var(--ease)}
+html.fpanel.out body{transform:translateX(100%);pointer-events:none;transition:transform .18s cubic-bezier(.4,0,.7,.2)}
 html.fpanel.out.left body{transform:translateX(-100%)}
-html.fpanel.in body>*{animation:ferrow-fade .22s .04s ease-out backwards}
+html.fpanel.in body>*{animation:ferrow-fade .22s .03s ease-out backwards}
+html.fpanel.out body>*{opacity:0;transition:opacity .16s ease-in}
 html.fpanel.out #__ferrow_grip{opacity:0}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:1ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:0s!important;transition-delay:0s!important;scroll-behavior:auto!important}}
