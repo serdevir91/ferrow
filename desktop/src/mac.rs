@@ -29,7 +29,7 @@ use sha2::{Digest, Sha256};
 use tao::event_loop::EventLoopProxy;
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
 
-use crate::{blocking, stats, update, App, Ev, HOME, HOME_PRIVATE, SETTINGS, STATS, VERSION};
+use crate::{blocking, stats, update, App, Ev, HOME, HOME_PRIVATE, STATS, VERSION};
 
 /// WebKit compiles one rule list in one go; big lists take long and may hit its rule limit, so
 /// the rules are split into lists of at most this many rules.
@@ -763,9 +763,22 @@ impl App {
     }
 
     fn menu(&mut self, id: &str) -> Option<i32> {
+        // The settings window is active: close commands mean it, page commands mean nothing.
+        if self.settings_focused() {
+            match id {
+                "close_tab" | "close_window" => {
+                    self.close_settings();
+                    return None;
+                }
+                "reload" | "stop" | "back" | "fwd" | "home" | "find" | "find_next" | "find_prev" | "zoom_in" | "zoom_out" | "zoom_reset" => return None,
+                "new_tab" | "new_private" | "open_location" | "reopen" | "stats" | "downloads" | "next_tab" | "next_tab2" | "prev_tab" | "prev_tab2" | "help" => self.window.set_focus(),
+                _ => {}
+            }
+        }
         match id {
             "quit" | "close_window" => {
                 self.save_session();
+                self.save_settings_frame();
                 stats::save();
                 return Some(self.exit_code);
             }
@@ -790,10 +803,10 @@ impl App {
             "find_next" => self.eval_active("window.__ferrowFind?__ferrowFind.step(1):0"),
             "find_prev" => self.eval_active("window.__ferrowFind?__ferrowFind.step(-1):0"),
             "zoom_in" | "zoom_out" | "zoom_reset" => self.zoom(id),
-            "settings" => self.open_page(SETTINGS),
+            "settings" => self.open_settings(),
             "check_update" => {
                 self.status = "Checking for updates…".into();
-                self.open_page(SETTINGS);
+                self.open_settings_at("about");
                 self.render_settings();
                 let p = self.proxy.clone();
                 std::thread::spawn(move || {
@@ -806,7 +819,7 @@ impl App {
             "next_tab" | "next_tab2" => self.key("tab"),
             "prev_tab" | "prev_tab2" => self.key("stab"),
             "help" => self.new_tab("https://github.com/serdevir91/ferrow"),
-            // Native popup menus (`tab:`, `panel:`, `profile:`) arrive here through muda's handler.
+            // Native (fallback) popup menus (`tab:`, `panel:`, `profile:`) arrive here through muda's handler.
             t if self.on_menu(t) => {}
             t if t.starts_with("tab") => {
                 if let Ok(n) = t[3..].parse::<usize>() {

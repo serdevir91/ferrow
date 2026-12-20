@@ -31,6 +31,12 @@ impl App {
                         p.eval(arg);
                     }
                 }
+                "settings" => self.open_settings_at(arg),
+                "settings-js" => {
+                    if let Some(w) = &self.settings {
+                        w.eval(arg);
+                    }
+                }
                 "hold" => crate::popup::HOLD.store(true, Ordering::Relaxed),
                 _ => {}
             }

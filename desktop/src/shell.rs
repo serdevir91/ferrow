@@ -484,6 +484,7 @@ impl App {
             let _ = v.evaluate_script(&js);
         }
         self.relayout();
+        self.settings_look(&js);
         self.render();
         self.render_settings();
         self.render_panel();
@@ -1013,19 +1014,6 @@ impl App {
                     self.render_settings();
                 }
             }
-        }
-    }
-
-    /// Opens (or switches to) Settings and scrolls to a section.
-    pub fn open_settings_at(&mut self, section: &str) {
-        match self.tabs.iter().position(|t| t.url.starts_with(crate::SETTINGS) && !t.private) {
-            Some(i) => {
-                self.switch_to(i);
-                if let Some(v) = &self.tabs[i].view {
-                    let _ = v.evaluate_script(&format!("window.F&&F.goto&&F.goto('{section}')"));
-                }
-            }
-            None => self.new_tab(&format!("{}#{section}", crate::SETTINGS)),
         }
     }
 }

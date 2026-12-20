@@ -286,6 +286,12 @@ pub fn view_state() -> Value {
     s
 }
 
+/// Folder and connections for the settings window.
+pub fn settings_state() -> Value {
+    let s = state();
+    json!({"dir": s["dir"], "defaultDir": s["defaultDir"], "connections": s["connections"], "note": s["note"]})
+}
+
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }

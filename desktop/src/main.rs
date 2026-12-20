@@ -12,6 +12,7 @@ mod look;
 mod popup;
 mod profiles;
 mod screen;
+mod settings_win;
 mod shell;
 mod sidebar;
 mod dl_panel;
@@ -61,7 +62,7 @@ const DOWNLOADS_HTML: &str = include_str!("downloads.html");
 
 /// Forwards browser shortcuts from web pages to the shell (pages may only send these keys).
 const KEYS_JS: &str = r#"document.addEventListener('keydown',e=>{const c=e.ctrlKey||e.metaKey;let k=null;
-if(c&&e.shiftKey&&(e.key==='N'||e.key==='n'))k='n';else if(c&&e.key==='t')k='t';else if(c&&!e.shiftKey&&e.key==='j')k='j';else if(c&&e.key==='w')k='w';else if(c&&e.key==='l')k='l';
+if(c&&e.shiftKey&&(e.key==='N'||e.key==='n'))k='n';else if(c&&e.key==='t')k='t';else if(c&&!e.shiftKey&&e.key==='j')k='j';else if(c&&e.key===',')k='settings';else if(c&&e.key==='w')k='w';else if(c&&e.key==='l')k='l';
 else if(c&&e.key==='Tab')k=e.shiftKey?'stab':'tab';else if(e.altKey&&e.key==='ArrowLeft')k='back';
 else if(e.altKey&&e.key==='ArrowRight')k='fwd';
 if(k&&window.ipc){e.preventDefault();window.ipc.postMessage(JSON.stringify({t:'key',k}))}},true);"#;
@@ -115,6 +116,8 @@ enum Ev {
     Ext(ext::ExtEv),
     /// Message of the menu popup (`popup.rs`).
     Popup(String),
+    /// Message of the settings window: (body, page URL).
+    Settings(String, String),
 }
 
 #[derive(Deserialize)]
@@ -225,6 +228,7 @@ struct App {
     exts: ext::Exts,
     /// Own menus (`popup.rs`); `None` = native menus.
     popup: Option<popup::Popup>,
+    settings: Option<settings_win::SettingsWin>,
 }
 
 
@@ -371,6 +375,9 @@ impl App {
     }
 
     fn open_tab(&mut self, url: &str, private: bool) {
+        if let Some(section) = settings_win::section_of(url) {
+            return self.open_settings_at(section);
+        }
         let id = self.next_id;
         self.next_id += 1;
         let url = if private && url == HOME { HOME_PRIVATE } else { url };
@@ -500,21 +507,22 @@ impl App {
         });
     }
 
-    /// Sends fresh state to every open settings, stats and extensions page.
+    /// Sends fresh state to the settings window and every open stats and extensions page.
     fn render_settings(&self) {
         let settings = serde_json::json!({
             "version": VERSION, "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
             "look": self.look.json(), "isDefault": system::is_default(), "mcp": agent::config_json(),
-            "agentStatus": self.agent_status, "profiles": self.profiles_state(), "sync": self.sync_state(),
+            "agentStatus": self.agent_status, "profiles": self.profiles_state(), "sync": self.sync_state(), "dl": downloads::settings_state(),
         });
+        if let Some(w) = &self.settings {
+            w.eval(&format!("window.F&&F.state({settings})"));
+        }
         let stats = serde_json::json!({
             "stats": stats::snapshot(), "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
         });
         let exts = self.extensions_state();
         for t in &self.tabs {
-            let state = if t.url.starts_with(SETTINGS) {
-                &settings
-            } else if t.url.starts_with(STATS) {
+            let state = if t.url.starts_with(STATS) {
                 &stats
             } else if t.url.starts_with(EXTENSIONS) {
                 &exts
@@ -595,6 +603,7 @@ impl App {
             "back" => self.eval_active("history.back()"),
             "fwd" => self.eval_active("history.forward()"),
             "j" => self.toggle_downloads(),
+            "settings" => self.open_settings(),
             _ => {}
         }
     }
@@ -609,10 +618,13 @@ impl App {
     }
 
     fn open_settings(&mut self) {
-        self.open_page(SETTINGS);
+        self.open_settings_at("");
     }
 
     fn load_in_active(&mut self, url: &str) {
+        if let Some(section) = settings_win::section_of(url) {
+            return self.open_settings_at(section);
+        }
         if self.tabs.is_empty() {
             self.new_tab(url);
             return;
@@ -958,6 +970,7 @@ fn main() {
     // Extension popup (and on macOS the options and hidden background windows).
     ext::create_windows(&event_loop, &proxy);
     let popup = popup::Popup::create(&event_loop, &window);
+    let settings = settings_win::SettingsWin::create(&event_loop, &window);
     let mut ctx = WebContext::new(Some(data.join("WebView2")));
     look::set_current(&look);
     let ui = shell::chrome_view(&window, &mut ctx, &proxy, "bar", shell::to_rect(layout::Px { x: 0, y: 0, w: 1, h: 1 })).expect("ui webview");
@@ -994,6 +1007,7 @@ fn main() {
         sync: sync_ui::SyncUi::load(&data),
         exts: ext::Exts::load(&data),
         popup,
+        settings,
     };
     app.relayout();
     // Extensions first, so the session's tabs get their scripts from the first page load.
@@ -1015,17 +1029,19 @@ fn main() {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        for (i, url) in session.tabs.iter().enumerate() {
-            let id = app.next_id;
+        // Older versions kept settings in a tab: those open nothing.
+        let (saved, active) = settings_win::session_tabs(&session);
+        for (url, locked) in &saved {
+            let mut t = Tab::new(app.next_id, url, false);
+            t.locked = *locked;
             app.next_id += 1;
-            app.tabs.push(Tab::new(id, url, false));
-            app.tabs[i].locked = session.locked.get(i).copied().unwrap_or(false);
+            app.tabs.push(t);
         }
         if app.tabs.is_empty() {
             app.new_tab(HOME);
         } else {
             app.active = usize::MAX;
-            app.switch_to(session.active.min(app.tabs.len() - 1));
+            app.switch_to(active);
         }
         for t in &targets {
             if let Some(u) = system::target_url(t) {
@@ -1102,13 +1118,14 @@ fn main() {
             }
             // Extension windows (popup, options, background host) are not the browser window.
             Event::WindowEvent { window_id, ref event, .. } if ext::window_event(window_id, event) => {}
-            // The menu popup too; some main window events close an open menu.
-            Event::WindowEvent { window_id, ref event, .. } if app.popup_window_event(window_id, event) => {}
+            // Nor the menu popup and the settings window; some main window events close an open menu.
+            Event::WindowEvent { window_id, ref event, .. } if app.popup_window_event(window_id, event) || app.settings_window_event(window_id, event) => {}
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Ev::Quit) => {
                 app.save_session();
                 stats::save();
                 app.stores.flush(true);
                 downloads::shutdown();
+                app.save_settings_frame();
                 if app.smoke.is_none() {
                     agent::shutdown(&app.data);
                 }
@@ -1119,6 +1136,7 @@ fn main() {
                 Ev::Quit => {} // handled with CloseRequested above
                 Ev::Ui(body) => app.on_ui(&body),
                 Ev::Popup(body) => app.on_popup(&body),
+                Ev::Settings(body, uri) => app.on_settings_ipc(&body, &uri),
                 Ev::TabIpc(id, body, uri) => app.on_tab_ipc(id, &body, &uri),
                 Ev::Panel(body, uri) => app.on_panel_ipc(&body, &uri),
                 Ev::Load(id, finished, url) => {
@@ -1171,6 +1189,9 @@ fn main() {
                 Ev::Open(url, opener) => {
                     // Links from an incognito tab stay incognito.
                     let private = app.index_of(opener).is_some_and(|i| app.tabs[i].private);
+                    if app.settings_focused() {
+                        app.window.set_focus(); // a link in the settings window
+                    }
                     app.open_tab(&url, private)
                 }
                 Ev::Download(id, url, hint) => {
@@ -1348,6 +1369,7 @@ fn main() {
                 }
                 Ev::Tick => {
                     app.popup_tick();
+                    app.settings_tick();
                     app.ui_test_tick();
                     app.sync_tick();
                     app.ext_tick();

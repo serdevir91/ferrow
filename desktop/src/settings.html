@@ -1,30 +1,53 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Ferrow settings</title>
+<html lang="en"><head><meta charset="utf-8"><title>Settings</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 :root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--on-accent:#0b1220;--line:#e3ded6}
 @media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34}}
-html{scroll-behavior:smooth}
-body{margin:0;color:var(--fg);font:15px "Segoe UI",system-ui,sans-serif;padding:48px 16px;min-height:100vh;box-sizing:border-box;
-background:radial-gradient(1100px 620px at 8% -12%,color-mix(in srgb,var(--accent) 17%,transparent),transparent 62%),radial-gradient(900px 560px at 108% 18%,color-mix(in srgb,var(--accent) 9%,transparent),transparent 64%),var(--bg);background-attachment:fixed}
-main{max-width:640px;margin:0 auto}
-/* Glass cards over the soft page gradient; they rise in one after another. */
-section{animation:ferrow-rise .55s var(--ease) both;animation-delay:calc(var(--i,0) * 45ms);transition:box-shadow .5s var(--ease),border-color .5s var(--ease)}
-section.flash{border-color:color-mix(in srgb,var(--accent) 70%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent),0 14px 34px -20px var(--accent)}
+html,body{height:100%;overflow:hidden}
+body{margin:0;color:var(--fg);font:14.5px "Segoe UI Variable Text","Segoe UI",-apple-system,system-ui,sans-serif;display:grid;grid-template-columns:236px minmax(0,1fr);background:var(--bg)}
+/* Section list on the left; on macOS the blurred desktop shows through it (settings_win.rs). */
+#nav{display:flex;flex-direction:column;min-height:0;padding:16px 10px;box-sizing:border-box;user-select:none;-webkit-user-select:none;
+background:radial-gradient(420px 260px at 0 0,color-mix(in srgb,var(--accent) 15%,transparent),transparent),color-mix(in srgb,var(--card) 45%,var(--bg))}
+:root.mac #nav{padding-top:48px}
+:root.glass,:root.glass body{background:transparent}
+:root.glass #nav{background:radial-gradient(420px 260px at 0 0,color-mix(in srgb,var(--accent) 15%,transparent),transparent),color-mix(in srgb,var(--bg) 58%,transparent)}
+#list{position:relative;display:flex;flex-direction:column;gap:2px;overflow:hidden auto;scrollbar-width:none;min-height:0}
+#list::-webkit-scrollbar{display:none}
+#list .sel{position:absolute;left:0;right:0;top:0;height:36px;border-radius:8px;background:color-mix(in srgb,var(--accent) 19%,transparent);transition:transform .34s var(--ease);pointer-events:none}
+#list button{position:relative;display:flex;align-items:center;gap:11px;height:36px;flex:none;margin:0;padding:0 11px;border-radius:8px;background:transparent;color:var(--fg);font-weight:500;text-align:left;outline:none;cursor:default}
+#list button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#list button:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}
+#list button.on{background:transparent}
+#list button:focus-visible{box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--accent) 55%,transparent)}
+#list svg{width:18px;height:18px;flex:none;color:var(--muted);transition:color .2s var(--ease),transform .3s var(--spring)}
+#list button.on svg{color:var(--accent);transform:scale(1.06)}
+#right{display:flex;flex-direction:column;min-width:0;min-height:0;background:radial-gradient(900px 480px at 110% -10%,color-mix(in srgb,var(--accent) 10%,transparent),transparent 64%),var(--bg)}
+#head{flex:none;padding:22px 30px 12px;user-select:none;-webkit-user-select:none;cursor:default}
+main{flex:1;min-height:0;overflow:hidden auto;padding:6px 30px 30px;scroll-behavior:smooth}
+.page{display:none;max-width:680px}
+.page.on{display:block}
+/* Cards rise in one after another when their page opens. */
+section{animation:ferrow-rise .36s var(--ease) both;animation-delay:calc(var(--i,0) * 35ms);transition:box-shadow .5s var(--ease)}
+section.flash{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 30%,transparent),0 14px 34px -20px var(--accent)}
 .in{animation:ferrow-rise .4s var(--ease) both}
-h1{font-size:28px;margin:0 0 4px}h1 span{color:var(--accent)}
-p.v{color:var(--muted);margin:0 0 28px}
-section{background:color-mix(in srgb,var(--card) 80%,transparent);-webkit-backdrop-filter:saturate(160%) blur(20px);backdrop-filter:saturate(160%) blur(20px);border:1px solid color-mix(in srgb,var(--line) 85%,transparent);border-radius:10px;padding:18px 20px;margin-bottom:16px;box-shadow:inset 0 1px 0 color-mix(in srgb,#fff 6%,transparent),0 12px 32px -24px #0008}
+h1{font-size:23px;line-height:30px;margin:0;font-weight:650;letter-spacing:-.01em}
+.logo{font-size:26px;font-weight:700;letter-spacing:-.02em}.logo span{color:var(--accent)}
+p.v{margin:2px 0 0}
+section{background:color-mix(in srgb,var(--card) 86%,transparent);border-radius:10px;padding:18px 20px;margin-bottom:14px;box-shadow:0 10px 26px -20px #0007,0 1px 3px #0000000f}
 h2{font-size:16px;margin:0 0 6px}
 section p{margin:0 0 12px;color:var(--muted)}
 button{font:inherit;border:0;border-radius:10px;padding:9px 16px;background:var(--accent);color:var(--on-accent);font-weight:600;cursor:pointer;margin-right:8px}
 button.ghost{background:transparent;border:1px solid var(--line);color:var(--fg)}
-#status{color:var(--muted);margin-top:10px;min-height:1.4em}
+.status{color:var(--muted);margin-top:10px}.status:empty{display:none}
 kbd{border:1px solid var(--line);border-radius:5px;padding:1px 6px;font-size:13px}
 td{padding:4px 12px 4px 0}
 a{color:var(--accent)}
 .opt{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap}
 .opt:first-of-type{border-top:0}
+h2[hidden]+.opt{padding-top:0}
+.opt:last-child{padding-bottom:2px}
+.add button{margin:0}
 .opt>span{font-weight:500;flex:1 1 150px;min-width:0}
 .opt>span small{display:block;font-weight:400;color:var(--muted);font-size:13px}
 .seg{position:relative;display:inline-flex;border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px;background:color-mix(in srgb,var(--bg) 55%,transparent)}
@@ -90,10 +113,10 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
 #syncout{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 #syncout label{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;color:var(--muted)}
 </style></head>
-<body><main>
-<h1>ferr<span>o</span>w</h1>
-<p class="v" id="version"></p>
-<section>
+<body>
+<nav id="nav" class="drag"><div id="list" role="tablist" aria-orientation="vertical"></div></nav>
+<div id="right"><header id="head" class="drag"><h1 id="title"></h1></header><main>
+<section data-page="appearance">
   <h2>Appearance</h2>
   <div class="opt"><span>Tab bar</span><div class="seg" data-key="tabs"><button data-v="top">Top</button><button data-v="bottom">Bottom</button><button data-v="left">Left</button><button data-v="right">Right</button></div></div>
   <div class="opt"><span>Sidebar<small>Bookmarks, history, downloads, notes and web panels</small></span><div class="seg" data-key="sidebar"><button data-v="off">Off</button><button data-v="left">Left</button><button data-v="right">Right</button></div></div>
@@ -147,13 +170,34 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
   <div class="errcard" id="syncerr" style="display:none"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg><span id="syncerrtext"></span><button class="small" id="syncretry">Try again</button></div>
   <p class="hint">Passwords sync on Android only: on Windows and macOS they are kept inside the system web engine, which Ferrow cannot read.</p>
 </section>
-<section>
+<section data-page="downloads">
+  <h2>Files</h2>
+  <div class="opt"><span>Download folder<small id="dldir"></small></span><div class="row"><button class="ghost small" id="dlopen">Open</button><button class="ghost small" id="dldef">Use system folder</button></div></div>
+  <div class="add"><input id="dlnew" placeholder="Other folder, full path" spellcheck="false"><button id="dlset">Save</button></div>
+  <p class="hint" id="dlnote"></p>
+</section>
+<section data-page="downloads">
+  <h2>Speed</h2>
+  <div class="opt"><span>Connections per download<small>More connections are faster when the server allows them.</small></span><div class="seg" data-key="connections"><button data-v="1">1</button><button data-v="2">2</button><button data-v="4">4</button><button data-v="8">8</button></div></div>
+</section>
+<section data-page="downloads">
+  <h2>All downloads</h2>
+  <p>Running and finished downloads, pause and resume.</p>
+  <button class="ghost" onclick="send('openDownloads')">Open downloads</button>
+</section>
+<section data-page="extensions">
+  <h2>Chrome extensions</h2>
+  <p>Add extensions from the Chrome Web Store with the "Add to Ferrow" button on their page, or from a .crx or .zip file. Turn them on or off and see what each one supports on its own page.</p>
+  <button onclick="send('openExtensions')">Manage extensions</button>
+  <button class="ghost" onclick="send('open',{url:'https://chromewebstore.google.com/category/extensions'})">Chrome Web Store</button>
+</section>
+<section data-page="appearance">
   <h2>Web panels</h2>
   <p>Sites shown in the sidebar, for example a chat or a music player.</p>
   <div id="webpanels"></div>
   <div class="add"><input id="wpurl" placeholder="Address, e.g. chat.example.com" spellcheck="false"><button id="wpadd">Add</button></div>
 </section>
-<section>
+<section data-page="general">
   <h2>Default browser</h2>
   <p id="defstate">Links from other apps open in your default browser.</p>
   <button id="makedef" onclick="send('makeDefault')">Make Ferrow the default browser</button>
@@ -167,45 +211,124 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
   <pre id="aicfg"></pre>
   <div id="aistatus"></div>
 </section>
-<section>
+<section data-page="privacy">
   <h2>Ad and tracker blocking</h2>
   <p>Brave's adblock engine with uBlock Origin and EasyList filter lists. Lists refresh every 4 days.</p>
   <button onclick="send('adblock')" id="toggle">Turn off</button>
   <button class="ghost" onclick="send('updateLists')">Update filter lists now</button>
-  <div id="status"></div>
+  <div class="status" id="status"></div>
 </section>
-<section>
+<section data-page="about">
+  <div class="logo">ferr<span>o</span>w</div>
+  <p class="v" id="version"></p>
+</section>
+<section data-page="about">
   <h2>Updates</h2>
   <p>Ferrow checks GitHub releases at start and every 12 hours. An update downloads, is checked and installs from the toolbar button; Ferrow restarts with your tabs.</p>
   <button class="ghost" onclick="send('checkUpdate')">Check for updates</button>
   <a href="https://github.com/serdevir91/ferrow/releases">All releases</a>
+  <div class="status" id="ustatus"></div>
 </section>
-<section>
+<section data-page="about">
+  <h2>Project</h2>
+  <p>Free and open source (MIT). No ads, no paid features.</p>
+  <a href="https://github.com/serdevir91/ferrow">Ferrow on GitHub</a>
+</section>
+<section data-page="general">
   <h2>Keyboard</h2>
   <table>
     <tr><td><kbd>Ctrl</kbd>+<kbd>T</kbd></td><td>New tab</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Close tab</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Address bar</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Tab</kbd></td><td>Next tab (Shift: previous)</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>,</kbd></td><td>Settings</td></tr>
     <tr><td><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>Back / forward</td></tr>
   </table>
 </section>
-<section>
+<section data-page="privacy">
   <h2>Passwords</h2>
   <p>Ferrow for Windows uses the WebView2 (Microsoft Edge) password and form autofill on this PC. Google Password Manager sync is not available on Windows; import your passwords from a Google Password Manager CSV export in a later version.</p>
 </section>
-</main>
+</main></div>
 <script>
 // Ferrow for Mac uses Cmd shortcuts (menu bar); Ctrl+Tab stays.
 if (/Mac/.test(navigator.platform)) document.querySelectorAll('tr > td:first-child').forEach(k => {
-  if (/^Ctrl\+[TWL]$/.test(k.textContent)) k.firstElementChild.textContent = '⌘';
+  if (/^Ctrl\+[TWL,]$/.test(k.textContent)) k.firstElementChild.textContent = '⌘';
   else if (k.textContent.startsWith('Alt')) k.innerHTML = '<kbd>⌘</kbd>+<kbd>[</kbd> / <kbd>]</kbd>';
 });
 function send(t, extra) { window.ipc.postMessage(JSON.stringify(Object.assign({t}, extra || {}))); }
 const look = (k, v) => send('look', {k, data: v});
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-document.querySelectorAll('main > section').forEach((sec, i) => sec.style.setProperty('--i', Math.min(i, 8)));
+const WIN = window.FERROW_SETTINGS || {};
+document.documentElement.classList.toggle('mac', !!WIN.mac);
+document.documentElement.classList.toggle('glass', !!WIN.glass);
+/** Pages: id, name, icon, and the sections that carry no data-page (found by what is in them). */
+const PAGES = [
+  ['general', 'General', 'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z'],
+  ['appearance', 'Appearance', 'M12 3a9 9 0 0 0 0 18c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.42-4.03-8-9-8zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z'],
+  ['privacy', 'Privacy and ad blocking', 'M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z'],
+  ['sync-page', 'Sync', 'M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z', '#syncin'],
+  ['profiles-page', 'Profiles', 'M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z', '#plist'],
+  ['downloads', 'Downloads', 'M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z'],
+  ['extensions', 'Extensions', 'M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5a2.5 2.5 0 0 0-5 0V5H4c-1.1 0-2 .9-2 2v3.8h1.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7s2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5a2.5 2.5 0 0 0 0-5z'],
+  ['ai', 'AI agents', 'M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z', '#aitoggle'],
+  ['about', 'About', 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z'],
+];
+const list = document.getElementById('list'), scroller = document.querySelector('main');
+list.innerHTML = '<i class="sel"></i>' + PAGES.map(([id, name, d]) => `<button role="tab" data-p="${id}" aria-controls="p-${id}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${d}"/></svg><span>${name}</span></button>`).join('');
+PAGES.forEach(([id, name, , find]) => {
+  const page = document.createElement('div');
+  page.className = 'page';
+  page.id = 'p-' + id;
+  page.setAttribute('role', 'tabpanel');
+  const own = find ? [document.querySelector(find).closest('section')] : [...document.querySelectorAll(`section[data-page="${id}"]`)];
+  own.forEach((sec, i) => {
+    sec.style.setProperty('--i', i);
+    const h = sec.querySelector('h2');
+    if (h && h.textContent === name) h.hidden = true; // the page title says it
+    page.append(sec);
+  });
+  scroller.append(page);
+});
+// A section nobody placed still shows up.
+document.querySelectorAll('main > section').forEach(sec => document.getElementById('p-general').append(sec));
+let page = '';
+function openPage(id) {
+  if (page === id) return;
+  page = id;
+  PAGES.forEach(([p, name], i) => {
+    const on = p === id, b = list.querySelector(`[data-p="${p}"]`);
+    document.getElementById('p-' + p).classList.toggle('on', on);
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on);
+    b.tabIndex = on ? 0 : -1;
+    if (on) {
+      document.getElementById('title').textContent = name;
+      list.querySelector('.sel').style.transform = `translateY(${i * 38}px)`;
+    }
+  });
+  scroller.scrollTop = 0;
+  placeThumbs();
+}
+list.addEventListener('click', e => { const b = e.target.closest('[data-p]'); if (b) openPage(b.dataset.p); });
+list.addEventListener('keydown', e => {
+  const at = PAGES.findIndex(p => p[0] === page), to = {ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: PAGES.length - 1}[e.key];
+  if (to === undefined || !PAGES[to]) return;
+  e.preventDefault();
+  openPage(PAGES[to][0]);
+  list.querySelector('.on').focus();
+});
+// The window: Esc closes it (not while a field is edited), the title area moves it.
+document.addEventListener('keydown', e => {
+  const c = (e.ctrlKey || e.metaKey) && !WIN.mac; // macOS: the menu bar has the shortcuts
+  if (e.key === 'Escape' && e.target.matches('input,textarea,select')) e.target.blur();
+  else if (e.key === 'Escape' || (c && e.key.toLowerCase() === 'w')) { e.preventDefault(); send('winClose'); }
+});
+if (WIN.mac) document.querySelectorAll('.drag').forEach(d => {
+  d.addEventListener('mousedown', e => { if (e.button === 0 && e.detail === 1 && !e.target.closest('button')) send('winDrag'); });
+  d.addEventListener('dblclick', e => { if (!e.target.closest('button')) send('winMax'); });
+});
 /** Shows or hides a block; a block that appears rises in softly. */
 function show(el, on) {
   const was = el.style.display !== 'none';
@@ -226,7 +349,8 @@ function placeThumbs() {
 addEventListener('resize', placeThumbs);
 document.querySelectorAll('.seg').forEach(seg => seg.addEventListener('click', e => {
   const b = e.target.closest('button');
-  if (b) look(seg.dataset.key, b.dataset.v);
+  if (!b) return;
+  if (seg.dataset.key === 'connections') send('dl', {k: 'connections', data: b.dataset.v}); else look(seg.dataset.key, b.dataset.v);
 }));
 let colorTimer = 0;
 const throttled = (k, v) => { clearTimeout(colorTimer); colorTimer = setTimeout(() => look(k, v), 60); };
@@ -240,7 +364,7 @@ document.getElementById('wpurl').addEventListener('keydown', e => { if (e.key ==
 document.getElementById('webpanels').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) send('webPanelRemove', {id: +b.dataset.rm}); });
 function renderLook(l) {
   const val = {tabs: l.tabs, sidebar: l.sidebar || 'off', theme: l.theme, glass: String(l.glass !== false)};
-  document.querySelectorAll('.seg').forEach(seg => seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === val[seg.dataset.key])));
+  document.querySelectorAll('.seg').forEach(seg => { if (seg.dataset.key in val) seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === val[seg.dataset.key])); });
   placeThumbs();
   const native = l.glassMode === 'native';
   document.getElementById('glassnote').textContent = l.glass === false
@@ -402,10 +526,27 @@ function renderSync(y) {
   $('syncretry').disabled = !!y.busy;
   show($('syncerr'), !!err && y.available);
 }
-function goto(h) {
+// Downloads: folder and connections; the full list has its own page.
+const dl = (k, data) => send('dl', {k, data: data || ''});
+document.getElementById('dlopen').onclick = () => dl('openFolder');
+document.getElementById('dldef').onclick = () => dl('folderDefault');
+const setFolder = () => { const i = document.getElementById('dlnew'); if (i.value.trim()) { dl('folder', i.value.trim()); i.value = ''; } };
+document.getElementById('dlset').onclick = setFolder;
+document.getElementById('dlnew').addEventListener('keydown', e => { if (e.key === 'Enter') setFolder(); });
+function renderDl(d) {
+  document.getElementById('dldir').textContent = d.dir || '';
+  document.getElementById('dldef').style.display = d.dir === d.defaultDir ? 'none' : '';
+  document.getElementById('dlnote').textContent = d.note || '';
+  document.querySelectorAll('.seg[data-key="connections"] button').forEach(b => b.classList.toggle('on', b.dataset.v === String(d.connections)));
+  placeThumbs();
+}
+/** Opens a page or the page of a section ("profiles-add" = new profile); `first` = without motion. */
+function goto(h, first) {
+  if (PAGES.some(p => p[0] === h)) { openPage(h); return; }
   const sec = document.getElementById(h.startsWith('profiles') ? 'profiles' : h);
   if (!sec) return;
-  sec.scrollIntoView({block: 'start', behavior: reduced.matches ? 'auto' : 'smooth'});
+  openPage(sec.closest('.page').id.slice(2));
+  sec.scrollIntoView({block: 'nearest', behavior: first || reduced.matches ? 'auto' : 'smooth'});
   // The section asked for glows once, so the eye finds it.
   sec.classList.remove('flash');
   void sec.offsetWidth;
@@ -413,14 +554,20 @@ function goto(h) {
   setTimeout(() => sec.classList.remove('flash'), 1400);
   if (h === 'profiles-add' && profilesOk) document.getElementById('pname').focus();
 }
+openPage('general');
 window.F = {
   goto,
+  /** The window is on screen: play the entrance from its first frame. */
+  shown() {
+    document.querySelectorAll('.page.on section').forEach(sec => { sec.style.animation = 'none'; void sec.offsetWidth; sec.style.animation = ''; });
+    placeThumbs();
+  },
   state(s) {
     if (s.look) presets = s.look.presets;
     if (s.look) renderLook(s.look);
     if (s.profiles) renderProfiles(s.profiles);
     if (s.sync) renderSync(s.sync);
-    if (firstState && location.hash) { firstState = false; setTimeout(() => goto(location.hash.slice(1)), 0); }
+    if (s.dl) renderDl(s.dl);
     if (s.look) { aiOn = s.look.aiAgents !== false; document.getElementById('aitoggle').textContent = aiOn ? 'Turn off' : 'Turn on'; }
     if ('isDefault' in s) {
       document.getElementById('defstate').textContent = s.isDefault ? 'Ferrow is your default browser.' : 'Links from other apps open in your default browser.';
@@ -430,7 +577,8 @@ window.F = {
     if (s.agentStatus) document.getElementById('aistatus').textContent = s.agentStatus;
     document.getElementById('version').textContent = `Version ${s.version} · ${s.lists}`;
     document.getElementById('toggle').textContent = s.adblock ? 'Turn off' : 'Turn on';
-    if (s.status) document.getElementById('status').textContent = s.status;
+    if (s.status) ['status', 'ustatus'].forEach(id => { document.getElementById(id).textContent = s.status; });
+    if (firstState) { firstState = false; send('settingsShown'); }
   }
 };
 send('settingsReady');

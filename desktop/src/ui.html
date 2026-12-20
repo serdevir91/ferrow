@@ -517,6 +517,7 @@ document.addEventListener('keydown', e => {
   else if (c && e.key === 'w') k = 'w';
   else if (c && e.key === 'l') k = 'l';
   else if (c && !e.shiftKey && e.key === 'j') k = 'j';
+  else if (c && e.key === ',') k = 'settings';
   else if (c && e.key === 'Tab') k = e.shiftKey ? 'stab' : 'tab';
   else if (e.key === 'F5' || (c && e.key === 'r')) k = 'r';
   if (k) { e.preventDefault(); send({t: 'key', k}); }
