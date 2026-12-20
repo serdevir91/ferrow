@@ -1601,6 +1601,9 @@ fn agent_url(u: &str) -> Result<String, String> {
     }
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") || lower == "about:blank" {
+        if lower != "about:blank" && crate::load_target(&url) == "about:blank" {
+            return Err(format!("Not a valid address: {url}"));
+        }
         Ok(url)
     } else {
         Err("Only http and https addresses can be opened by AI agents.".into())

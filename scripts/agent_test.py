@@ -142,6 +142,12 @@ def client(exe, base, check, f1, f2, clip, attached):
             check(False, "a right click must be refused")
         except FerrowError:
             pass
+        if sys.platform == "darwin":  # an address macOS cannot parse: refused, and Ferrow still runs
+            try:
+                page.goto("https://a:b.c")
+                check(False, "a broken address must be refused")
+            except FerrowError as e:
+                check("Not a valid address" in str(e), "broken address")
         page.get_by_role("button", name="Trusted only").click()
         check(out.inner_text() == "trusted click" and "native input" in page.last, "client click is native")
         check(page.locator(".row").count() == 2, "count")

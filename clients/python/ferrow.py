@@ -334,12 +334,18 @@ def launch(profile: Optional[str] = None, *, timeout: float = 60_000, js_events:
     if not api._connect():
         args = [_binary(), *([] if profile in (None, "", "default") else ["--profile", profile]), "--automation"]
         flags = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+        app = args[0].partition(".app/Contents/MacOS/")[0] + ".app" if ".app/Contents/MacOS/" in args[0] else None
+        if app:  # macOS brings an app started from its binary to the front; `open -g` does not. -W: lives as long as Ferrow
+            data = os.environ.get("FERROW_DATA")
+            args = ["open", "-W", "-g", "-n", *(["--env", f"FERROW_DATA={data}"] if data else []), "-a", app, "--args", *args[1:]]
         started = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **flags)
         until = time.time() + timeout / 1000
         while not api._connect():
             code = started.poll()
             if code == 3:
                 raise FerrowError("AI agent access is turned off in this profile (Ferrow: Settings > AI agents).")
+            if app and code is not None and not api._connect():  # `open` hides Ferrow's own exit code
+                raise FerrowError("Ferrow ended while starting. Is AI agent access turned off in this profile (Settings > AI agents)?")
             if code is not None and code != 0:
                 raise FerrowError(f"Ferrow ended while starting (exit code {code}).")
             if time.time() > until:
