@@ -1,0 +1,28 @@
+{
+ "platform": "MAC_OS",
+ "bundle_id": "com.erdevirlabs.ferrow.desktop",
+ "sku": "ferrow-mac",
+ "language": "en-US",
+ "name": "Ferrow: Ad Block Browser",
+ "subtitle": "Private, light, open source",
+ "version": "1.0.0",
+ "primary_category": "UTILITIES",
+ "secondary_category": "PRODUCTIVITY",
+ "price": "Free",
+ "promotional_text": "A small, native Mac browser that blocks ads and trackers on its own. No ads, no purchases, no account.",
+ "keywords": "web browser,privacy,tracker,blocker,vertical tabs,downloads,incognito,profiles,sidebar,safe,fast",
+ "description": "Ferrow is a small, native web browser for the Mac with an ad and tracker blocker built in. It is free and open source, with no ads, no purchases and no tracking.\n\nBLOCKS ADS AND TRACKERS\n• Blocking starts with the first page. There is nothing to set up.\n• Public filter lists are compiled into WebKit's own content blocker, so blocking costs very little battery and memory.\n• See what was blocked on each page, with statistics for today, the last 7 days and all time.\n• Turn the blocker off for one site with a single click, or add your own rules and lists.\n\nTABS YOUR WAY\n• Tabs on top next to the window buttons, at the bottom, or as a vertical list on either side.\n• Tabs you are not using go to sleep and give their memory back.\n• Lock a tab so it is never closed by accident, and reopen closed tabs.\n\nSIDE PANELS\n• Bookmarks, history, notes, downloads and profiles open beside the page, not on top of it.\n• Pin any website as a web panel.\n\nDOWNLOADS\n• Pause and resume, also after a restart, with live speed and time left.\n\nPROFILES AND SYNC\n• Separate profiles, each with its own tabs, history, bookmarks and sign-ins.\n• Optional sync: bookmarks, history, notes, open tabs and settings go to a folder in your own Google Drive. Ferrow has no server and never sees them.\n\nPRIVATE BY DESIGN\n• Incognito tabs keep no history, cookies or site data.\n• No account, no analytics, nothing sent to us.\n\nFerrow shows pages with WebKit, so web security fixes arrive with macOS. The source code is public under the MIT license.",
+ "whats_new": "First release on the Mac App Store.",
+ "support_url": "https://github.com/serdevir91/ferrow/issues",
+ "marketing_url": "https://serdevir91.github.io/ferrow/",
+ "privacy_policy_url": "https://serdevir91.github.io/ferrow/privacy.html",
+ "copyright": "2026 Erdevir Labs",
+ "age_rating": {
+  "unrestrictedWebAccess": true
+ },
+ "privacy_labels": "Data Not Collected (no developer server; sync writes only to the user's own Google Drive)",
+ "review": {
+  "demoAccountRequired": false,
+  "notes": "1. WHAT THE APP IS. Ferrow is a general-purpose web browser for the Mac. It is written in Rust on top of the system WKWebView and uses no other web engine. It is not based on a template or an app generation service, and it shares no code with our other apps. The full source is public: github.com/serdevir91/ferrow\n\n2. HOW TO TEST. No sign-in is needed. Open the app, type an address or a search in the address field and press Return. Open any news site: the shield button shows how many ads and trackers were blocked. The download button opens the downloads panel, and the profile button opens the profiles panel.\n\n3. OPTIONAL GOOGLE SIGN-IN. Settings > Sync can copy bookmarks, history, notes, open tabs and settings to a folder in the user's own Google Drive (scope drive.file). It is off by default and is access to the user's own Google Drive, not an account for Ferrow: the app has no accounts and no server. Every feature except sync works without it.\n\n4. SANDBOX AND ENTITLEMENTS. network.client: loading web pages. network.server: a listener on 127.0.0.1 only. It receives the Google sign-in redirect, hands links to an already running Ferrow, and serves the optional AI tools in point 5. files.downloads and files.user-selected: downloads and \"save as\". print: printing pages.\n\n5. OPTIONAL AI TOOLS. Settings > AI agents lets an assistant that the user already runs on the same Mac open and read tabs through a local connection protected by a token. It is off until the user turns it on.\n\n6. CONTENT AND PURCHASES. No ads, no in-app purchases, no subscriptions, no analytics. The app downloads filter lists (data, not code). It does not update itself and does not install browser extensions. It works the same in every region."
+ }
+}
