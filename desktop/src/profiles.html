@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Profiles</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--on-accent:#0b1220;--soft:#38bdf822;--line:#e3ded6;--track:#ece7df;--bad:#cf4a46;--ok:#2e9d62;--warn:#b7791f}
+@media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34;--track:#262a30;--bad:#f07a76;--ok:#4caf7a;--warn:#e0a84a}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:radial-gradient(120% 46% at 50% 0%,color-mix(in srgb,var(--pc,var(--accent)) 14%,transparent),transparent 72%),var(--card);color:var(--fg);font:13px "Segoe UI",-apple-system,system-ui,sans-serif;-webkit-font-smoothing:antialiased;display:flex;flex-direction:column;overflow:hidden}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:transparent}
+svg{flex:none}
+.hide{display:none!important}
+header{display:flex;align-items:center;gap:4px;padding:10px 8px 6px 14px;flex:none}
+h1{flex:1;margin:0;font-size:15px;font-weight:600}
+.ib{width:28px;height:28px;border-radius:7px;color:var(--muted);display:grid;place-items:center;padding:0;flex:none}
+.ib:hover{background:var(--soft);color:var(--fg)}
+.ib.on{background:var(--soft);color:var(--accent)}
+main{flex:1;min-height:0;overflow-y:auto;padding:4px 12px 16px;scrollbar-width:thin}
+/* Avatars: photo or coloured initial, softly square. */
+.av{position:relative;width:40px;height:40px;border-radius:10px;display:grid;place-items:center;font-weight:700;font-size:17px;flex:none;overflow:hidden;transition:background-color .25s var(--ease)}
+.av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;animation:ferrow-fade .3s var(--ease)}
+/* Current profile. */
+.hero{display:flex;flex-direction:column;align-items:center;text-align:center;padding:10px 0 4px}
+.hero .av{width:88px;height:88px;font-size:38px;box-shadow:0 14px 30px -16px color-mix(in srgb,var(--pc) 85%,#000)}
+.hero .nm{font-size:19px;font-weight:650;margin-top:12px;max-width:100%}
+.nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.em{color:var(--muted);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.st{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:8px;font-size:12px;color:var(--muted);max-width:100%}
+.st i{width:7px;height:7px;border-radius:50%;background:var(--muted);flex:none;transition:background-color .3s}
+.st.ok i{background:var(--ok)}.st.bad i{background:var(--bad)}.st.bad{color:var(--bad)}
+.st.busy i{background:var(--accent);animation:pulse .8s ease-in-out infinite alternate}
+@keyframes pulse{to{opacity:.25}}
+.btns{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin-top:12px;width:100%}
+.b{border-radius:8px;padding:7px 12px;font-weight:550;background:color-mix(in srgb,var(--fg) 8%,transparent);white-space:nowrap}
+.b:hover{background:color-mix(in srgb,var(--fg) 14%,transparent)}
+.b.main{background:var(--accent);color:var(--on-accent);font-weight:600}
+.b.main:hover{background:color-mix(in srgb,var(--accent) 88%,var(--fg))}
+.b.sm{padding:5px 10px;font-size:12px}
+.b.danger{color:var(--bad)}
+.b.danger.sure{background:var(--bad);color:#fff}
+.b:disabled{opacity:.45;cursor:default}
+h2{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:22px 4px 8px}
+/* Other profiles. */
+.pc{border-radius:10px;background:color-mix(in srgb,var(--fg) 5%,transparent);margin-bottom:8px;transition:background-color .2s var(--ease)}
+.pc:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}
+.row{display:flex;align-items:center;gap:10px;padding:9px 8px 9px 9px}
+.go{display:flex;align-items:center;gap:10px;flex:1;min-width:0;text-align:left;padding:0}
+.tx{flex:1;min-width:0}
+.tx .nm{font-weight:600;font-size:13.5px;display:block}
+.tx small{display:block;color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.tx small.bad{color:var(--bad)}
+.tag{font-size:10.5px;font-weight:600;color:var(--ok);background:color-mix(in srgb,var(--ok) 15%,transparent);border-radius:5px;padding:2px 6px;flex:none}
+/* Edit area: height animates through the grid row. */
+.ed{display:grid;grid-template-rows:0fr;opacity:0;visibility:hidden;transition:grid-template-rows .22s var(--ease),opacity .2s var(--ease),visibility 0s .22s}
+.open>.ed{grid-template-rows:1fr;opacity:1;visibility:visible;transition:grid-template-rows .24s var(--ease),opacity .22s var(--ease)}
+.ed>div{min-height:0;overflow:hidden}
+.edin{padding:2px 9px 11px;display:flex;flex-direction:column;gap:9px;text-align:left}
+.hero .ed{width:100%}.hero .edin{padding:12px 2px 2px}
+input{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;outline:none}
+input:focus{border-color:var(--accent)}
+.sws{display:flex;flex-wrap:wrap;gap:7px;padding:2px}
+.sw{width:24px;height:24px;border-radius:7px;padding:0}
+.sw:hover{transform:scale(1.12)}
+.sw.on{box-shadow:0 0 0 2px var(--card),0 0 0 4px var(--fg)}
+.edin .btns{justify-content:flex-start;margin-top:0}
+.why{color:var(--muted);font-size:11.5px;margin:0}
+.add{display:flex;gap:6px;margin-top:4px}
+.msg{font-size:12px;line-height:1.45;color:var(--muted);margin:10px 4px 0}
+</style></head>
+<body>
+<header><h1>Profiles</h1><button class="ib" id="cfg" title="Profile settings"></button><button class="ib" id="close" title="Close panel (Esc)"></button></header>
+<main>
+<section class="hero" id="hero"></section>
+<h2 id="oh">Other profiles</h2>
+<div id="others"></div>
+<div class="add" id="add"><input id="newname" placeholder="New profile name" maxlength="40" spellcheck="false"><button class="b main" id="addb">Add</button></div>
+<p class="msg hide" id="msg"></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const post = o => window.ipc.postMessage(JSON.stringify(o));
+const act = (k, ext, data, more) => post(Object.assign({t: 'profile', k, ext: ext || '', data: data || ''}, more || {}));
+const sync = k => post({t: 'sync', k});
+const panel = k => post({t: 'profiles', k});
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const svg = (d, s = 17) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor"><path d="${d}"/></svg>`;
+const EDIT = 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z';
+const X = 'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z';
+const TUNE = 'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z';
+$('close').innerHTML = svg(X);
+$('cfg').innerHTML = svg(TUNE);
+let last = null, openId = '', sure = '', sureT = 0;
+
+function ago(ms) {
+  if (!ms) return '';
+  const m = Math.floor((Date.now() - ms) / 60000);
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ago` : `${Math.floor(m / 1440)} d ago`;
+}
+/** Sync state of a profile: [class, text]. */
+function state(p, a) {
+  if (p.current && a.signing) return ['busy', 'Waiting for Google sign-in…'];
+  if (p.relink) return ['bad', 'Sign-in expired'];
+  if (!p.email) return ['', a.available ? 'Not linked to a Google account' : ''];
+  if (p.current && a.busy) return ['busy', a.status || 'Syncing…'];
+  if (p.error) return ['bad', p.error];
+  return ['ok', p.lastSync ? `Synced ${ago(p.lastSync)}` : 'Sync is on'];
+}
+const initial = n => esc(([...String(n || '?').trim()][0] || '?').toUpperCase());
+const avatar = p => `<span class="av" style="background:${esc(p.color)};color:${esc(p.onColor)}">${initial(p.name)}${p.photo ? `<img src="/avatar/${esc(p.id)}?v=${p.photo}" alt="" onerror="this.remove()">` : ''}</span>`;
+const btn = (cls, k, text, title = '', off = false) => `<button class="b ${cls}" data-k="${k}"${title ? ` title="${esc(title)}"` : ''}${off ? ' disabled' : ''}>${text}</button>`;
+
+function editor(p, s) {
+  const sws = (s.presets || []).map(c => `<button class="sw${c.color.toLowerCase() === p.color.toLowerCase() ? ' on' : ''}" data-color="${esc(c.color)}" title="${esc(c.name)}" style="background:${esc(c.color)}"></button>`).join('');
+  let del = '', why = '';
+  if (p.default) why = 'The default profile cannot be deleted.';
+  else if (p.current) why = 'Delete this profile from another profile.';
+  else if (p.running) why = 'Close its window before deleting it.';
+  else del = btn('sm danger' + (sure === p.id ? ' sure' : ''), 'delete', sure === p.id ? 'Click again to delete' : 'Delete profile');
+  const link = !p.current && s.account.available ? btn('sm', 'signin', p.email ? 'Switch Google account' : 'Link Google account') : '';
+  return `<div class="ed"><div><div class="edin"><input class="name" value="${esc(p.name)}" maxlength="40" spellcheck="false" title="Profile name" aria-label="Profile name"><div class="sws">${sws}</div>` +
+    (link || del ? `<div class="btns">${link}${del}</div>` : '') + (why && s.supported ? `<p class="why">${why}</p>` : '') + '</div></div></div>';
+}
+
+function hero(p, s) {
+  const a = s.account, [cls, text] = state(p, a);
+  let b = '';
+  if (a.signing) b = btn('main', 'cancel', 'Cancel') + btn('', 'external', 'Use another browser');
+  else if (!a.available) b = '';
+  else if (p.relink) b = btn('main', 'signin', 'Sign in again') + btn('', 'signout', 'Sign out', '', a.busy);
+  else if (!p.email) b = btn('main', 'signin', 'Link Google account', 'Sync bookmarks, history, notes and tabs through your Google Drive');
+  else b = btn('main', 'now', 'Sync now', '', a.busy) + btn('', 'signin', 'Switch account', '', a.busy) + btn('', 'signout', 'Sign out', '', a.busy) + btn('', 'syncSettings', 'Sync settings');
+  const err = a.signinError ? `<p class="msg">${esc(a.signinError)}</p>` : '';
+  return `${avatar(p)}<div class="nm">${esc(p.name)}</div>${p.email ? `<div class="em">${esc(p.email)}</div>` : ''}` +
+    (text ? `<div class="st ${cls}" title="${esc(text)}"><i></i><span class="nm">${esc(text)}</span></div>` : '') + err +
+    `<div class="btns">${b}${btn(openId === p.id ? 'main' : '', 'edit', 'Edit profile')}</div>`;
+}
+
+function row(p, s) {
+  const [cls, text] = state(p, s.account);
+  const sub = p.email ? `${esc(p.email)}</small><small class="${cls === 'bad' ? 'bad' : ''}">${esc(text)}` : esc(text);
+  return `<div class="row"><button class="go" data-k="open" title="${p.running ? 'Switch to' : 'Open'} ${esc(p.name)}"${s.supported ? '' : ' disabled'}>${avatar(p)}<span class="tx"><span class="nm">${esc(p.name)}</span><small>${sub}</small></span></button>` +
+    `${p.running ? '<span class="tag">Open</span>' : ''}<button class="ib${openId === p.id ? ' on' : ''}" data-k="edit" title="Edit ${esc(p.name)}">${svg(EDIT, 16)}</button></div>`;
+}
+
+/** Sets a part only when its HTML changed: photos do not reload and transitions run on. */
+function put(el, html) { if (el.__html !== html) { el.__html = html; el.innerHTML = html; } }
+function card(el, p, top, s) {
+  el.dataset.id = p.id;
+  if (!el.firstElementChild) el.innerHTML = '<div class="top"></div><div class="edw"></div>';
+  put(el.querySelector('.top'), top);
+  const w = el.querySelector('.edw');
+  // Never replace a name that is being typed.
+  if (!w.contains(document.activeElement) || !document.activeElement.matches('input')) {
+    const html = editor(p, s);
+    if (w.__html !== html) { w.__html = html; w.innerHTML = html; }
+  }
+  w.classList.toggle('open', openId === p.id);
+}
+
+function render(s) {
+  last = s;
+  const me = s.list.find(p => p.current) || s.list[0];
+  document.body.style.setProperty('--pc', me.color);
+  $('hero').style.setProperty('--pc', me.color);
+  card($('hero'), me, hero(me, s), s);
+  const list = s.list.filter(p => p !== me), box = $('others');
+  const old = new Map([...box.children].map(n => [n.dataset.id, n]));
+  let i = 0;
+  for (const p of list) {
+    let n = old.get(p.id);
+    if (!n) { n = document.createElement('div'); n.className = 'pc'; }
+    old.delete(p.id);
+    card(n, p, row(p, s), s);
+    const at = box.children[i++];
+    if (at !== n) box.insertBefore(n, at || null);
+  }
+  old.forEach(n => n.remove());
+  $('oh').classList.toggle('hide', !list.length && !s.supported);
+  $('oh').textContent = list.length ? 'Other profiles' : 'Add a profile';
+  $('add').classList.toggle('hide', !s.supported);
+  const note = s.status || s.note || '';
+  $('msg').textContent = note;
+  $('msg').classList.toggle('hide', !note);
+}
+window.F = {state: render};
+
+document.addEventListener('click', e => {
+  const c = e.target.closest('[data-id]'), id = c ? c.dataset.id : '';
+  const sw = e.target.closest('[data-color]'), b = e.target.closest('[data-k]');
+  if (sw) return act('color', id, sw.dataset.color);
+  if (!b) return;
+  const k = b.dataset.k, current = last && last.list.some(p => p.id === id && p.current);
+  if (k === 'edit') { openId = openId === id ? '' : id; sure = ''; render(last); }
+  else if (k === 'open') act('open', id);
+  else if (k === 'signin') current ? sync(k) : act(k, id);
+  else if (k === 'delete') {
+    clearTimeout(sureT);
+    if (sure === id) { sure = ''; act('delete', id); }
+    else { sure = id; sureT = setTimeout(() => { sure = ''; render(last); }, 4000); }
+    render(last);
+  } else if (k === 'syncSettings') panel(k);
+  else if (current) sync(k);
+});
+const rename = i => { const v = i.value.trim(), id = i.closest('[data-id]').dataset.id; if (v && v !== i.defaultValue) act('rename', id, v); else i.value = i.defaultValue; };
+document.addEventListener('focusout', e => { if (e.target.matches('.name')) rename(e.target); });
+document.addEventListener('keydown', e => {
+  const i = e.target.matches && e.target.matches('.name') ? e.target : null;
+  if (e.key === 'Enter' && i) i.blur();
+  else if (e.key === 'Enter' && e.target === $('newname')) add();
+  else if (e.key === 'Escape') {
+    if (i) { i.value = i.defaultValue; i.blur(); }
+    else if (openId) { openId = ''; render(last); }
+    else panel('close');
+  }
+});
+function add() {
+  const v = $('newname').value.trim();
+  if (!v || !last) return;
+  const used = new Set(last.list.map(p => p.color.toLowerCase())), c = (last.presets || []).find(x => !used.has(x.color.toLowerCase()));
+  act('add', '', v, {url: c ? c.color : ''});
+  $('newname').value = '';
+}
+$('addb').onclick = add;
+$('close').onclick = () => panel('close');
+$('cfg').onclick = () => panel('settings');
+// A new open starts with the closed editors.
+addEventListener('ferrow-panel-open', () => { if (openId || sure) { openId = sure = ''; if (last) render(last); } document.querySelector('main').scrollTop = 0; });
+panel('ready');
+</script>
+</body></html>

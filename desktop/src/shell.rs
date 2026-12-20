@@ -7,20 +7,16 @@
 //! the OS draws above every webview. Menu ids are prefixed (`tab:`, `panel:`) and routed by
 //! [`App::on_menu`], so other native menus (e.g. a macOS menu bar) can share muda's event channel.
 
-#[cfg(windows)]
-use std::sync::atomic::AtomicU32;
-#[cfg(windows)]
-use std::sync::{Arc, Mutex};
-
 use tao::event_loop::EventLoopProxy;
 use tao::window::Window;
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::http::Request;
-use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
+use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::layout::{self, Edge, Layout, Px};
 use crate::look::{self, WebPanel};
 use crate::profiles;
+use crate::side_panel::{self, Kind};
 use crate::sync_ui::Line;
 use crate::{App, Ev, Msg};
 
@@ -29,11 +25,13 @@ use crate::{App, Ev, Msg};
 pub struct Views {
     pub tabs: Option<WebView>,
     pub strip: Option<WebView>,
+    /// Ferrow's own panel pages (`side_panel.rs`); stays alive and hidden while closed.
     pub panel: Option<WebView>,
-    pub panel_url: String,
-    /// Downloads panel docked without the sidebar strip (sidebar off; not saved).
-    pub dl_dock: bool,
-    panel_edge: Option<Edge>,
+    /// The open web panel.
+    pub web_panel: Option<WebView>,
+    /// Panel docked without the sidebar strip (sidebar off; not saved).
+    pub dock: Option<side_panel::Kind>,
+    pub slot: side_panel::Slot,
     /// Search text of the bookmarks/history panel.
     query: String,
     /// Maximized state last sent to the chrome (window buttons show restore or maximize).
@@ -84,6 +82,12 @@ fn chrome_paint(window: &Window) -> (u8, u8, u8, u8) {
     if dark { (0x15, 0x17, 0x1a, 255) } else { (0xe3, 0xe5, 0xe9, 255) }
 }
 
+/// Background of a webview that shows Ferrow's own panel pages: `None` = transparent over the
+/// native glass.
+pub fn chrome_background(window: &Window) -> Option<(u8, u8, u8, u8)> {
+    (!native_glass(window)).then(|| chrome_paint(window))
+}
+
 thread_local! {
     /// Theme pref ("system", "light", "dark") as last applied to the window.
     static STYLE_THEME: std::cell::RefCell<String> = std::cell::RefCell::new(String::from("system"));
@@ -132,7 +136,7 @@ pub fn chrome_view(window: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy
 
 /// Resize grip on the page-facing edge of every panel page, web panels included. Pointer capture
 /// keeps the drag alive while the pointer is over the page webview.
-fn grip_script(edge: Edge) -> String {
+pub fn grip_script(edge: Edge) -> String {
     let (side, sign) = match edge {
         Edge::Left => ("right", 1),
         Edge::Right => ("left", -1),
@@ -153,40 +157,9 @@ setInterval(mk,2000);}})();"#
     )
 }
 
-const INTERNAL_PANELS: [&str; 4] = ["bookmarks", "history", "notes", "add"];
+pub const INTERNAL_PANELS: [&str; 4] = ["bookmarks", "history", "notes", "add"];
 
 impl App {
-    pub fn layout(&self) -> Layout {
-        let s = self.window.inner_size();
-        let l = &self.look;
-        layout::compute(&layout::Input {
-            width: s.width,
-            height: s.height,
-            scale: self.window.scale_factor(),
-            tabs: l.tabs,
-            sidebar: l.sidebar,
-            panel: (self.panel_edge().is_some() && self.panel_url().is_some()).then_some(l.panel_width),
-            dock: self.panel_edge().filter(|_| l.sidebar.is_none()),
-            tab_width: l.tab_width,
-        })
-    }
-
-    /// URL of the open panel, `None` when no panel is open.
-    fn panel_url(&self) -> Option<String> {
-        let k = self.look.panel.as_str();
-        if k.is_empty() && self.panel_edge().is_some() && self.look.sidebar.is_none() {
-            return Some(crate::dl_panel::PANEL_URL.into());
-        }
-        if INTERNAL_PANELS.contains(&k) {
-            return Some(format!("ferrow://panel/{k}"));
-        }
-        if k == "downloads" {
-            return Some(crate::dl_panel::PANEL_URL.into());
-        }
-        let id: u32 = k.strip_prefix("web:")?.parse().ok()?;
-        self.look.web_panels.iter().find(|p| p.id == id).map(|p| p.url.clone())
-    }
-
     /// Places every webview; creates or drops the tab list, strip and panel webviews as needed.
     /// Windows with tabs on top draws its own frame (Chrome style): no title bar, the window
     /// buttons sit at the end of the tab row, empty tab-row space drags the window. Left, right and
@@ -223,7 +196,13 @@ impl App {
             crate::mac::unified_titlebar(&self.window, self.mac_frame());
         }
         apply_window_theme(&self.window, &self.look.theme);
+        self.sync_slot();
         let l = self.layout();
+        self.place_all(&l);
+    }
+
+    /// Gives every webview its rect from `l`.
+    pub fn place_all(&mut self, l: &Layout) {
         let _ = self.ui.set_bounds(to_rect(l.chrome));
         if let Some(v) = self.active_view() {
             let _ = v.set_bounds(to_rect(l.page));
@@ -243,62 +222,7 @@ impl App {
                 None => *view = None,
             }
         }
-        match (l.panel, self.panel_url(), self.panel_edge()) {
-            (Some(r), Some(url), Some(edge)) => {
-                if self.views.panel_edge != Some(edge) {
-                    self.views.panel = None; // the grip side is baked into the init script
-                }
-                match &self.views.panel {
-                    Some(v) => {
-                        let _ = v.set_bounds(to_rect(r));
-                        if self.views.panel_url != url {
-                            self.views.panel_url = url.clone();
-                            let _ = v.load_url(&crate::load_target(&url));
-                        }
-                    }
-                    None => match self.build_panel(&url, edge, to_rect(r)) {
-                        Ok(v) => {
-                            self.views.panel = Some(v);
-                            self.views.panel_url = url;
-                            self.views.panel_edge = Some(edge);
-                        }
-                        Err(e) => eprintln!("panel webview: {e}"),
-                    },
-                }
-            }
-            _ => {
-                self.views.panel = None;
-                self.views.panel_url.clear();
-            }
-        }
-    }
-
-    fn build_panel(&mut self, url: &str, edge: Edge, bounds: Rect) -> wry::Result<WebView> {
-        let (p1, p2) = (self.proxy.clone(), self.proxy.clone());
-        // Web panels hold logins too: the profile's own data store.
-        let builder = crate::profiles::builder(WebViewBuilder::new_with_web_context(&mut self.ctx));
-        #[cfg(windows)]
-        let builder = {
-            use wry::WebViewBuilderExtWindows;
-            builder.with_browser_extensions_enabled(true)
-        };
-        let view = builder
-            .with_bounds(bounds)
-            .with_custom_protocol("ferrow".into(), crate::serve)
-            .with_initialization_script(crate::KEYS_JS)
-            .with_initialization_script(&grip_script(edge))
-            .with_ipc_handler(move |req: Request<String>| {
-                let _ = p1.send_event(Ev::Panel(req.body().clone(), req.uri().to_string()));
-            })
-            .with_new_window_req_handler(move |url, _| {
-                let _ = p2.send_event(Ev::Open(url, 0));
-                NewWindowResponse::Deny
-            })
-            .build_as_child(&self.window)?;
-        #[cfg(windows)]
-        let _ = crate::win::attach(&view, Arc::new(Mutex::new(String::new())), Arc::new(AtomicU32::new(0)), false);
-        view.load_url(&crate::load_target(url))?;
-        Ok(view)
+        self.place_panel(l);
     }
 
     /// Adds the look and the bookmark star to the chrome state.
@@ -310,6 +234,7 @@ impl App {
         state["max"] = self.window.is_maximized().into();
         state["bookmarked"] = self.stores.is_bookmarked(url).into();
         state["glass"] = look::glass_mode().into();
+        state["side"] = self.side_open().map(Kind::key).into();
         // Window geometry in CSS px: each chrome webview places the shared background gradient at
         // its own offset, so the gradient runs on seamlessly across toolbar, tab list and strip.
         let l = self.layout();
@@ -349,6 +274,8 @@ impl App {
     pub fn on_shell_ui(&mut self, m: &Msg) -> bool {
         match m.t.as_str() {
             "tabMenu" => self.tab_menu(m.id),
+            "profiles" => self.toggle_side(Kind::Profiles),
+            "photo" => self.send_chip_photo(),
             "profileMenu" => self.profile_menu(),
             "mainMenu" => self.main_menu(),
             "win" if self.frameless() || self.mac_frame() => match m.k.as_str() {
@@ -399,7 +326,7 @@ impl App {
             }
             _ => {}
         }
-        if !crate::is_internal(uri) {
+        if !crate::is_internal(uri) || self.on_slot_msg(&m, uri) {
             return;
         }
         match m.t.as_str() {
@@ -435,8 +362,10 @@ impl App {
                     return;
                 }
                 crate::agent::ENABLED.store(self.look.ai_agents, std::sync::atomic::Ordering::Relaxed);
-                if self.look.sidebar.is_some() && std::mem::take(&mut self.views.dl_dock) {
-                    self.look.panel = "downloads".into(); // the docked panel moves next to the strip
+                if self.look.sidebar.is_some() {
+                    if let Some(kind) = self.views.dock.take() {
+                        self.look.panel = kind.key().into(); // the docked panel moves next to the strip
+                    }
                 }
                 if self.look.sidebar.is_none() {
                     self.look.panel.clear();
@@ -474,10 +403,8 @@ impl App {
                 let _ = v.evaluate_script(&js);
             }
         }
-        if let (Some(v), true) = (&self.views.panel, self.views.panel_url.starts_with("ferrow://")) {
-            let _ = v.evaluate_script(&js);
-        }
         self.relayout();
+        self.restyle_panel();
         self.render();
         self.render_settings();
         self.render_panel();
@@ -501,7 +428,7 @@ impl App {
     pub fn render_panel(&self) {
         let Some(v) = &self.views.panel else { return };
         let kind = self.look.panel.as_str();
-        if !INTERNAL_PANELS.contains(&kind) {
+        if !INTERNAL_PANELS.contains(&kind) || self.slot_url() != format!("ferrow://panel/{kind}") {
             return;
         }
         let mut s = self.stores.panel_state(kind, &self.views.query);
@@ -694,7 +621,7 @@ impl App {
                 }
             }
             ("panel", "reload") => {
-                if let Some(v) = &self.views.panel {
+                if let Some(v) = &self.views.web_panel {
                     let _ = v.evaluate_script("location.reload()");
                 }
             }
@@ -748,7 +675,8 @@ impl App {
             (false, false) => format!("Signed in as {email}"),
             (false, true) => "Sign in to sync".into(),
         };
-        serde_json::json!({"show": true, "name": p.name, "initial": initial, "color": p.color, "onColor": look::on_accent(&p.color), "sync": state, "title": title})
+        serde_json::json!({"show": true, "name": p.name, "initial": initial, "color": p.color, "onColor": look::on_accent(&p.color), "sync": state, "title": title,
+            "photo": if email.is_empty() { 0 } else { self.photo }})
     }
 
     /// Profiles section of the settings page.

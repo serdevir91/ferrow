@@ -9,8 +9,11 @@ mod agent;
 mod blocking;
 mod layout;
 mod look;
+mod photo;
 mod profiles;
+mod profiles_panel;
 mod shell;
+mod side_panel;
 mod sidebar;
 mod dl_panel;
 mod downloads;
@@ -56,6 +59,7 @@ const SETTINGS_HTML: &str = include_str!("settings.html");
 const STATS_HTML: &str = include_str!("stats.html");
 const EXTENSIONS_HTML: &str = include_str!("extensions.html");
 const DOWNLOADS_HTML: &str = include_str!("downloads.html");
+const PROFILES_HTML: &str = include_str!("profiles.html");
 
 /// Forwards browser shortcuts from web pages to the shell (pages may only send these keys).
 const KEYS_JS: &str = r#"document.addEventListener('keydown',e=>{const c=e.ctrlKey||e.metaKey;let k=null;
@@ -109,6 +113,10 @@ enum Ev {
     AgentStatus(String),
     /// Google Drive sync (`sync_ui.rs`).
     Sync(sync_ui::SyncEv),
+    /// Account photo downloaded (`photo.rs`): account email, image bytes.
+    Photo(String, Vec<u8>),
+    /// Side panel timers and loads (`side_panel.rs`).
+    Slot(side_panel::SlotEv),
     /// Chrome extensions (`ext/`).
     Ext(ext::ExtEv),
 }
@@ -213,6 +221,8 @@ struct App {
     /// More profiles than the default one exist (toolbar button).
     profile_others: bool,
     profile_read: Instant,
+    /// Change time of the cached account photo, 0 = none (`photo.rs`).
+    photo: u64,
     /// Result line of the last profile action in Settings.
     profile_status: String,
     /// Google Drive sync of this profile.
@@ -252,18 +262,28 @@ fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]
             None => Response::builder().status(404).header("Content-Type", "text/plain").body(Cow::Borrowed(&b"This file is no longer open. Open it again from your files."[..])).unwrap(),
         };
     }
+    if logical_url(&uri).starts_with("ferrow://profiles/") {
+        if uri.contains("/avatar/") {
+            return match photo::serve(&uri) {
+                Some((ctype, bytes)) => Response::builder().header("Content-Type", ctype).header("X-Content-Type-Options", "nosniff").header("Cache-Control", "no-store").body(Cow::Owned(bytes)).unwrap(),
+                None => Response::builder().status(404).body(Cow::Borrowed(&b""[..])).unwrap(),
+            };
+        }
+        return Response::builder().header("Content-Type", "text/html; charset=utf-8").header("Cache-Control", "no-store").body(Cow::Owned(look::panel_page(PROFILES_HTML).into_bytes())).unwrap();
+    }
     if uri.contains("downloads") {
         // The page reads its state once, then gets pushes (`dl_panel.rs`); actions go over IPC.
         let (ctype, body) = if uri.contains("state.json") {
             ("application/json", Cow::Owned(downloads::view_state().to_string().into_bytes()))
         } else {
-            ("text/html; charset=utf-8", Cow::Owned(look::inject(DOWNLOADS_HTML).into_bytes()))
+            ("text/html; charset=utf-8", Cow::Owned(if uri.contains("?panel") { look::panel_page(DOWNLOADS_HTML) } else { look::inject(DOWNLOADS_HTML) }.into_bytes()))
         };
         return Response::builder().header("Content-Type", ctype).header("Cache-Control", "no-store").body(body).unwrap();
     }
-    let body = if let Some(page) = sidebar::page(&uri) {
-        page
-    } else if uri.contains("settings") {
+    if let Some(page) = sidebar::page(&uri) {
+        return Response::builder().header("Content-Type", "text/html; charset=utf-8").body(Cow::Owned(look::panel_page(page).into_bytes())).unwrap();
+    }
+    let body = if uri.contains("settings") {
         SETTINGS_HTML
     } else if uri.contains("stats") {
         STATS_HTML
@@ -504,6 +524,7 @@ impl App {
         let stats = serde_json::json!({
             "stats": stats::snapshot(), "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
         });
+        self.push_profiles();
         let exts = self.extensions_state();
         for t in &self.tabs {
             let state = if t.url.starts_with(SETTINGS) {
@@ -731,6 +752,7 @@ impl App {
             "look" | "webPanelAdd" | "webPanelRemove" => self.on_look_msg(&m),
             "openDownloads" => self.open_page(DOWNLOADS),
             "profile" => self.on_profile_msg(&m),
+            "profiles" => self.on_profiles_msg(&m),
             "sync" => self.on_sync_msg(&m),
             "dl" => self.on_dl_msg(&m),
             "adblock" => self.toggle_adblock(),
@@ -982,6 +1004,7 @@ fn main() {
         profile: profiles::current_profile(),
         profile_others: profiles::Registry::load(&profiles::current_base()).has_others(),
         profile_read: Instant::now(),
+        photo: photo::stamp(&data),
         profile_status: String::new(),
         sync: sync_ui::SyncUi::load(&data),
         exts: ext::Exts::load(&data),
@@ -1305,6 +1328,8 @@ fn main() {
                 Ev::Agent(cmd, tx) => app.on_agent(cmd, tx),
                 Ev::Sync(ev) => app.on_sync_ev(ev),
                 Ev::Ext(ev) => app.on_ext_ev(ev),
+                Ev::Photo(email, bytes) => app.on_photo(&email, &bytes),
+                Ev::Slot(ev) => app.on_slot_ev(ev),
                 Ev::AgentStatus(msg) => {
                     app.agent_status = msg;
                     app.render_settings();
@@ -1338,6 +1363,9 @@ fn main() {
                 Ev::Tick => {
                     app.sync_tick();
                     app.ext_tick();
+                    if app.smoke.is_none() {
+                        app.prewarm_panel();
+                    }
                     if app.profile_read.elapsed() > Duration::from_secs(5) {
                         // Another profile's settings may have renamed or recoloured this one.
                         app.refresh_profiles();
