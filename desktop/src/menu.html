@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Menu</title>
+<style>
+/* Ferrow's popup menus (popup.rs). The window is transparent; --pad is the room for the shadow. */
+:root{--pad:36px;--bg:#fafbfc;--fg:#1b1d21;--muted:#646a73;--line:#0000001f;--accent:#38bdf8;--on-accent:#0b1220;--shade:#00000038;--shade2:#0000001f;
+--ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.34,1.45,.64,1);--solid:100%}
+:root.dark{--bg:#1f2226;--fg:#eceef1;--muted:#8f959e;--line:#ffffff1f;--shade:#0000008c;--shade2:#00000052}
+:root.glass{--solid:70%}:root.glass.dark{--solid:72%}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:transparent}
+body{color:var(--fg);font:13px "Segoe UI Variable Text","Segoe UI",-apple-system,system-ui,sans-serif;user-select:none;-webkit-user-select:none;cursor:default}
+.menu{position:absolute;visibility:hidden;min-width:236px;max-width:340px;padding:6px;border-radius:10px;overflow:hidden auto;scrollbar-width:none;
+background:radial-gradient(120% 90px at 0 0,color-mix(in srgb,var(--accent) 12%,transparent),transparent),color-mix(in srgb,var(--bg) var(--solid),transparent);
+box-shadow:0 14px 30px -10px var(--shade),0 3px 10px -3px var(--shade2)}
+.menu::-webkit-scrollbar{display:none}
+.menu.on{visibility:visible;animation:in .15s var(--ease) both}
+.menu.out{visibility:visible;animation:out .09s ease-in both}
+@keyframes in{from{opacity:0;transform:scale(.965) translateY(var(--dy,-5px))}}
+@keyframes out{to{opacity:0;transform:scale(.985)}}
+.row{position:relative;display:flex;align-items:center;gap:11px;min-height:33px;padding:5px 10px;border-radius:7px;white-space:nowrap;transition:background-color .14s var(--ease),color .14s var(--ease)}
+.row .x{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.row .k{color:var(--muted);font-size:12px;letter-spacing:.02em;padding-left:18px;transition:color .14s}
+.row .i{width:18px;height:18px;flex:none;display:grid;place-items:center;color:var(--muted);transition:color .14s,transform .25s var(--spring)}
+.row .i svg{width:17px;height:17px}
+.row .i img{width:17px;height:17px;border-radius:4px}
+.dot{width:19px;height:19px;border-radius:50%;display:grid;place-items:center;font-size:10.5px;font-weight:700}
+.let{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;font-size:10.5px;font-weight:700;background:color-mix(in srgb,var(--accent) 24%,transparent);color:var(--fg)}
+.row .e{width:14px;height:14px;flex:none;color:var(--muted);margin-right:-3px}
+.row .c{width:16px;height:16px;flex:none;color:var(--accent)}
+.row.cur{background:color-mix(in srgb,var(--accent) 20%,transparent)}
+.row.cur .i{color:var(--accent);transform:scale(1.06)}
+.row.cur .k{color:var(--fg)}
+.row.hit{background:color-mix(in srgb,var(--accent) 38%,transparent)}
+.row.open{background:color-mix(in srgb,var(--accent) 13%,transparent)}
+.row.open .i{color:var(--accent)}
+.row.danger.cur{background:color-mix(in srgb,#ff4d5e 20%,transparent)}
+.row.danger.cur .i{color:#ff4d5e}
+.row.off{color:var(--muted)}
+.row.off .i{opacity:.6}
+.cap{padding:7px 10px 4px;font-size:11.5px;font-weight:600;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sep{height:1px;margin:6px 10px;background:linear-gradient(90deg,transparent,var(--line) 12%,var(--line) 88%,transparent)}
+@media (prefers-reduced-motion:reduce){*{animation-duration:1ms!important;transition-duration:0s!important}}
+</style></head>
+<body>
+<script>
+const send = o => window.ipc.postMessage(JSON.stringify(o));
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const svg = (d, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${d}"/></svg>`;
+const P = {
+  add: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z',
+  mask: 'M17.5 11.75c-1.9 0-3.48 1.31-3.92 3.07-.99-.42-1.9-.31-2.58-.03C10.55 13.05 8.97 11.75 7.5 11.75c-2.21 0-4 1.79-4 4s1.79 4 4 4c2.1 0 3.8-1.63 3.97-3.69.34-.24 1.25-.69 2.06.02.18 2.04 1.88 3.67 3.97 3.67 2.21 0 4-1.79 4-4s-1.79-4-4-4zM22 10.5H2V12h20v-1.5zm-6.47-7.87c-.22-.49-.78-.75-1.31-.58L12 2.79l-2.23-.74-.05-.01c-.53-.15-1.09.13-1.29.64L6 9h12l-2.44-6.32-.03-.05z',
+  person: 'M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z',
+  people: 'M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z',
+  personAdd: 'M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm-9-2V7H4v3H1v2h3v3h2v-3h3v-2H6zm9 4c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z',
+  star: 'M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z',
+  history: 'M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z',
+  notes: 'M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z',
+  download: 'M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z',
+  puzzle: 'M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5a2.5 2.5 0 0 0-5 0V5H4c-1.1 0-2 .9-2 2v3.8h1.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7s2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5a2.5 2.5 0 0 0 0-5z',
+  shield: 'M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z',
+  gear: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z',
+  sync: 'M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z',
+  cloudOff: 'M19.35 10.04A7.49 7.49 0 0 0 12 4c-1.48 0-2.85.43-4.01 1.17l1.46 1.46a5.5 5.5 0 0 1 8.04 4.87v.5H19a3 3 0 0 1 1.64 5.51l1.43 1.43A4.98 4.98 0 0 0 24 15c0-2.64-2.05-4.78-4.65-4.96zM3 5.27l2.75 2.74A6 6 0 0 0 6 20h11.73l2 2L21 20.73 4.27 4 3 5.27zM7.73 10l8 8H6a4 4 0 0 1 0-8h1.73z',
+  logout: 'M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5-5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z',
+  open: 'M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z',
+  x: 'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
+  closeAll: 'M3 13h2v-2H3v2zm0 4h2v-2H3v2zm2 4v-2H3a2 2 0 0 0 2 2zM3 9h2V7H3v2zm12 12h2v-2h-2v2zm4-18H9a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 12H9V5h10v10zm-8 6h2v-2h-2v2zm-4 0h2v-2H7v2z',
+  lock: 'M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1v2z',
+  unlock: 'M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h1.9c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm0 12H6V10h12v10z',
+  reload: 'M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z',
+  trash: 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z',
+  play: 'M8 5v14l11-7z',
+  tune: 'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z',
+  power: 'M13 3h-2v10h2V3zm4.83 2.17-1.42 1.42A6.92 6.92 0 0 1 19 12c0 3.87-3.13 7-7 7s-7-3.13-7-7c0-2.19 1.01-4.14 2.58-5.42L6.17 5.17A8.93 8.93 0 0 0 3 12a9 9 0 0 0 18 0c0-2.74-1.23-5.18-3.17-6.83z',
+  store: 'M20 4H4v2h16V4zm1 10v-2l-1-5H4l-1 5v2h1v6h10v-6h4v6h2v-6h1zm-9 4H6v-4h6v4z',
+  link: 'M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z',
+  clock: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67V7z',
+  chev: 'M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z',
+  check: 'M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z',
+};
+/** Icon by item id (without its last number or extension id) or, for submenus, by first item. */
+const ICONS = {
+  'main:new': 'add', 'main:incognito': 'mask', 'main:panel:bookmarks': 'star', 'main:panel:history': 'history', 'main:panel:notes': 'notes',
+  'main:downloads': 'download', 'main:extensions': 'puzzle', 'main:stats': 'shield', 'main:settings': 'gear',
+  'sync:signin': 'person', 'sync:now': 'sync', 'sync:settings': 'gear', 'sync:signout': 'logout', 'sync:external': 'open', 'sync:cancel': 'x',
+  'profile:add': 'personAdd', 'profile:manage': 'people', 'profile:open': 'people', 'profile:signin': 'link',
+  'tab:lock': 'lock', 'tab:unlock': 'unlock', 'tab:close': 'x', 'tab:others': 'closeAll',
+  'panel:open': 'open', 'panel:reload': 'reload', 'panel:remove': 'trash',
+  'ext:action': 'play', 'ext:options': 'tune', 'ext:toggle': 'power', 'ext:remove': 'trash', 'ext:store': 'store', 'ext:manage': 'puzzle', 'ext:none': 'puzzle',
+};
+const KEYS = {'main:new': ['⌘T', 'Ctrl+T'], 'main:incognito': ['⇧⌘N', 'Ctrl+Shift+N'], 'main:downloads': ['⌘J', 'Ctrl+J'], 'main:stats': ['⇧⌘B', ''], 'main:settings': ['⌘,', 'Ctrl+,']};
+const DANGER = /^(panel|ext):remove/;
+const iconOf = id => ICONS[id] || ICONS[String(id || '').split(':').slice(0, 2).join(':')];
+
+let S = null; // the open menu: {gen, items, mac, el, subs: Map(index -> {el, items, rect}), path}
+let timers = [];
+const later = (f, ms) => timers.push(setTimeout(f, ms));
+
+function picture(it) {
+  const m = it.meta || {};
+  if (m.icon) return `<img src="${esc(m.icon)}" alt="">`;
+  if (m.letter && m.color) return `<span class="dot" style="background:${esc(m.color)};color:${esc(m.onColor)}">${esc(m.letter)}</span>`;
+  if (m.letter) return `<span class="let">${esc(m.letter)}</span>`;
+  if (it.t === 'sub' && /^ext:/.test(it.first || '')) return `<span class="let">${esc((it.text.trim()[0] || '?').toUpperCase())}</span>`;
+  if (it.id === 'sync:none') return svg(P[/Waiting/.test(it.text) ? 'clock' : /expired/.test(it.text) ? 'cloudOff' : 'person']);
+  if (it.id === 'sync:settings' && !it.on) return svg(P.cloudOff);
+  const n = iconOf(it.id || it.first);
+  return n ? svg(P[n]) : '';
+}
+
+function build(items, mac, root) {
+  const el = document.createElement('div');
+  el.className = 'menu';
+  el.setAttribute('role', 'menu');
+  el.innerHTML = items.map((it, i) => {
+    if (it.t === 'sep') return '<div class="sep" role="separator"></div>';
+    if (it.t === 'title') return `<div class="cap">${esc(it.text)}</div>`;
+    const key = (KEYS[it.id] || [])[mac ? 0 : 1];
+    const role = it.t === 'check' ? `menuitemradio" aria-checked="${!!it.checked}` : 'menuitem';
+    return `<div class="row${it.on ? '' : ' off'}${DANGER.test(it.id) ? ' danger' : ''}" data-i="${i}" role="${role}" aria-disabled="${!it.on}"${it.t === 'sub' ? ' aria-haspopup="menu" aria-expanded="false"' : ''}>` +
+      `<span class="i">${picture(it)}</span><span class="x">${esc(it.text)}</span>` +
+      (key ? `<span class="k">${esc(key)}</span>` : '') + (it.t === 'check' && it.checked ? svg(P.check, 'c') : '') + (it.t === 'sub' ? svg(P.chev, 'e') : '') + '</div>';
+  }).join('');
+  // No separator at the ends and never two in a row (a section may be empty).
+  [...el.children].forEach(n => { if (n.matches('.sep') && (!n.previousElementSibling || n.previousElementSibling.matches('.sep') || !n.nextElementSibling)) n.remove(); });
+  el.__root = root;
+  document.body.appendChild(el);
+  return el;
+}
+
+/** Levels: 0 = the menu, 1 = the open submenu. */
+const levels = () => [S, S.sub != null ? S.subs.get(S.sub) : null].filter(Boolean);
+const rowsOf = l => [...l.el.querySelectorAll('.row')];
+const usable = l => rowsOf(l).filter(r => !r.classList.contains('off'));
+const itemOf = (l, r) => l.items[+r.dataset.i];
+
+function setCur(l, r) {
+  if (l.cur === r) return;
+  if (l.cur) l.cur.classList.remove('cur');
+  l.cur = r && !r.classList.contains('off') ? r : null;
+  if (l.cur) l.cur.classList.add('cur');
+}
+
+function glass() {
+  const on = levels().map(l => l.rect);
+  send({t: 'glass', gen: S.gen, rects: on});
+}
+
+function openSub(i, focus) {
+  if (S.sub !== i) {
+    closeSub();
+    const s = S.subs.get(i);
+    if (!s) return;
+    S.sub = i;
+    S.cur0 = S.el.querySelector(`[data-i="${i}"]`);
+    S.cur0.classList.add('open');
+    S.cur0.setAttribute('aria-expanded', 'true');
+    s.el.classList.remove('out');
+    s.el.classList.add('on');
+    glass();
+  }
+  if (focus) { const s = S.subs.get(i); setCur(s, usable(s)[0]); }
+}
+
+function closeSub() {
+  if (S.sub == null) return;
+  const s = S.subs.get(S.sub);
+  setCur(s, null);
+  s.el.classList.remove('on');
+  s.el.classList.add('out');
+  S.cur0.classList.remove('open');
+  S.cur0.setAttribute('aria-expanded', 'false');
+  S.sub = null;
+  glass();
+}
+
+function pick(l, r) {
+  if (!r || r.classList.contains('off') || S.done) return;
+  const it = itemOf(l, r);
+  if (it.t === 'sub') { openSub(+r.dataset.i, true); return; }
+  r.classList.add('hit');
+  finish({id: it.id});
+}
+
+/** Fades everything out, then tells Ferrow (a pick runs after the menu is gone). */
+function finish(extra) {
+  if (!S || S.done) return;
+  S.done = true;
+  const gen = S.gen;
+  send({t: 'glass', gen, rects: []});
+  levels().forEach(l => { l.el.classList.remove('on'); l.el.classList.add('out'); });
+  later(() => send(Object.assign({t: 'closed', gen}, extra || {})), matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 95);
+}
+
+const inside = (r, x, y) => r && x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3];
+let hoverTimer = 0, last = null;
+function point(x, y) {
+  if (!S || S.done || !S.rect) return;
+  const prev = last;
+  last = [x, y];
+  if (prev && prev[0] === x && prev[1] === y) return;
+  const l = levels().reverse().find(l => inside(l.rect, x, y));
+  if (!l) { if (S.sub == null) setCur(S, null); return; }
+  const r = document.elementsFromPoint(x, y).map(e => e.closest && e.closest('.row')).find(r => r && l.el.contains(r)) || null;
+  if (l !== S) { clearTimeout(hoverTimer); hoverTimer = 0; setCur(S, null); }
+  else if (S.sub != null && l.cur !== r) setCur(S.subs.get(S.sub), null);
+  if (l.cur === r) return;
+  setCur(l, r);
+  if (l !== S) return;
+  clearTimeout(hoverTimer);
+  // On the way to an open submenu the pointer crosses other rows: give it time to arrive.
+  const i = r ? +r.dataset.i : null, toward = S.sub != null && prev && (S.left ? x < prev[0] : x > prev[0]);
+  hoverTimer = setTimeout(() => {
+    hoverTimer = 0;
+    if (!S || S.done || S.cur !== r) return;
+    if (r && S.subs.has(i)) openSub(i, false); else if (r) closeSub();
+  }, toward ? 260 : S.sub != null ? 90 : 110);
+}
+
+function key(k) {
+  if (!S || S.done || !S.rect) return;
+  const ls = levels();
+  // Keys work in the submenu once it has a current row, else in the menu.
+  const l = ls[1] && ls[1].cur ? ls[1] : S, rows = usable(l), at = rows.indexOf(l.cur);
+  const go = r => { if (r) { setCur(l, r); r.scrollIntoView({block: 'nearest'}); if (l === S && S.sub != null && +r.dataset.i !== S.sub) closeSub(); } };
+  if (k === 'ArrowDown') go(rows[(at + 1) % rows.length]);
+  else if (k === 'ArrowUp') go(rows[at < 0 ? rows.length - 1 : (at - 1 + rows.length) % rows.length]);
+  else if (k === 'Home') go(rows[0]);
+  else if (k === 'End') go(rows[rows.length - 1]);
+  else if (k === 'Enter' || k === ' ') pick(l, l.cur);
+  else if (k === 'ArrowRight' && l === S && l.cur && itemOf(l, l.cur).t === 'sub') openSub(+l.cur.dataset.i, true);
+  else if ((k === 'ArrowLeft' || k === 'Escape') && l !== S) { const back = S.cur0; closeSub(); setCur(S, back); }
+  else if (k === 'Escape' || k === 'Tab') finish({esc: true});
+  else if (k && k.length === 1 && /\S/.test(k)) {
+    // First letter: the next row that starts with it.
+    const c = k.toLocaleLowerCase(), order = rows.slice(at + 1).concat(rows.slice(0, at + 1));
+    go(order.find(r => itemOf(l, r).text.trim().toLocaleLowerCase().startsWith(c)));
+  }
+}
+
+window.M = {
+  key, point,
+  /** Builds the menu hidden and reports its size. */
+  open(d) {
+    timers.forEach(clearTimeout); timers = [];
+    clearTimeout(hoverTimer);
+    document.body.innerHTML = '';
+    last = null;
+    const l = d.look, r = document.documentElement, st = r.style;
+    let dark = d.dark;
+    ['--bg', '--fg', '--muted'].forEach(v => st.removeProperty(v));
+    if (l.chromeBg) { // same rules as the toolbar (ui.html applyLook)
+      dark = l.chromeFg === '#ECEEF1';
+      st.setProperty('--bg', `color-mix(in srgb,${l.chromeBg} ${dark ? 92 : 60}%,#fff)`);
+      st.setProperty('--fg', l.chromeFg);
+      st.setProperty('--muted', `color-mix(in srgb,${l.chromeFg} 62%,${l.chromeBg})`);
+    }
+    r.classList.toggle('dark', dark);
+    r.classList.toggle('glass', !!d.glass);
+    st.setProperty('--accent', l.accent);
+    st.setProperty('--on-accent', l.onAccent);
+    S = {gen: d.gen, items: d.items, el: build(d.items, d.mac, true), subs: new Map(), sub: null, cur: null};
+    d.items.forEach((it, i) => { if (it.t === 'sub') S.subs.set(i, {items: it.items, el: build(it.items, d.mac, false), cur: null}); });
+    const size = e => [Math.ceil(e.getBoundingClientRect().width), Math.ceil(e.getBoundingClientRect().height)];
+    const [w, h] = size(S.el);
+    const subs = [...S.subs].map(([i, s]) => [S.el.querySelector(`[data-i="${i}"]`).offsetTop, ...size(s.el)]);
+    send({t: 'size', gen: d.gen, w, h, subs});
+  },
+  /** The window is in place: lay the menus out in it and fade in. */
+  show(p) {
+    if (!S || S.gen !== p.gen) return;
+    const put = (l, r) => {
+      l.rect = r;
+      Object.assign(l.el.style, {left: r[0] + 'px', top: r[1] + 'px', width: r[2] + 'px', height: r[3] + 'px', maxWidth: 'none'});
+    };
+    put(S, p.main);
+    S.left = p.left;
+    [...S.subs.values()].forEach((s, i) => { put(s, p.subs[i]); s.el.style.transformOrigin = p.left ? 'right top' : 'left top'; });
+    S.el.style.transformOrigin = `${p.right ? 'right' : 'left'} ${p.bottom ? 'bottom' : 'top'}`;
+    document.documentElement.style.setProperty('--dy', p.bottom ? '5px' : '-5px');
+    const t0 = performance.now(), gen = p.gen;
+    (function start() {
+      if (!S || S.gen !== gen || S.done) return;
+      // The webview follows its window a moment later: no first frames with the old size.
+      if (Math.abs(innerWidth - p.win) > 2 && performance.now() - t0 < 120) { setTimeout(start, 4); return; }
+      S.el.classList.add('on');
+      glass();
+      later(() => send({t: 'shown', gen}), 0);
+    })();
+  },
+  close() { finish(); },
+};
+addEventListener('mousemove', e => point(e.clientX, e.clientY));
+addEventListener('mousedown', e => {
+  e.preventDefault();
+  if (S && S.rect && !levels().some(l => inside(l.rect, e.clientX, e.clientY))) send({t: 'dismiss', force: true});
+});
+addEventListener('mouseup', e => {
+  if (!S || !S.rect || S.done) return;
+  const l = levels().reverse().find(l => inside(l.rect, e.clientX, e.clientY));
+  const r = l && e.target.closest('.row');
+  if (r && l.el.contains(r)) { point(e.clientX, e.clientY); pick(l, r); }
+});
+addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) { if (e.key.length === 1) finish({esc: true}); return; }
+  if (/^(Shift|F\d+)$/.test(e.key)) return;
+  e.preventDefault();
+  key(e.key);
+});
+send({t: 'ready'});
+</script>
+</body></html>

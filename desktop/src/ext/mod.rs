@@ -1,6 +1,6 @@
 //! Chrome extensions on the desktop, both platforms: one-click install from the Chrome Web Store
 //! (an "Add to Ferrow" button on the store page), install from a pasted link or a .crx/.zip file,
-//! a native install question with the permissions, the toolbar extensions menu (native `muda`
+//! a native install question with the permissions, the toolbar extensions menu (`popup.rs`
 //! menu, ids `ext:`), the popup window, a daily update check and the state behind
 //! `ferrow://extensions/`.
 //!
@@ -23,12 +23,40 @@ use ferrow_core::extension::{self as fx, Manifest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::sync_ui::Line;
 use crate::{App, Ev, Msg};
 
 /// Store page script (tabs, page world, main frame): the "Add to Ferrow" button.
 pub const STORE_JS: &str = include_str!("store.js");
 
 const DAY: Duration = Duration::from_secs(24 * 3600);
+
+/// An extension's own icon for its menu row: the smallest one with at least 32 px (or the largest
+/// there is), from inside its folder only.
+fn icon_data_url(dir: &Path) -> Option<String> {
+    use base64::Engine as _;
+    let m: Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).ok()?).ok()?;
+    let mut icons: Vec<(u32, &str)> = m["icons"].as_object()?.iter().filter_map(|(k, v)| Some((k.parse().ok()?, v.as_str()?))).collect();
+    icons.sort();
+    let rel = icons.iter().find(|i| i.0 >= 32).or(icons.last())?.1.trim_start_matches('/');
+    let path = Path::new(rel);
+    if path.components().any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+        return None;
+    }
+    let mime = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "svg" => "image/svg+xml",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return None,
+    };
+    let file = dir.join(path);
+    if std::fs::metadata(&file).ok()?.len() > 200_000 {
+        return None;
+    }
+    Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(std::fs::read(file).ok()?)))
+}
 
 #[derive(Debug)]
 pub enum ExtEv {
@@ -376,43 +404,44 @@ impl App {
 
     // ---------------------------------------------------------------- toolbar menu
 
-    /// Toolbar extensions button: native menu of the installed extensions. `rect` = the button
+    /// Toolbar extensions button: menu of the installed extensions. `rect` = the button
     /// in the chrome webview ("x,y,w,h", CSS px) for the popup position.
     pub fn ext_menu(&mut self, rect: &str) {
         let r: Vec<f64> = rect.split(',').filter_map(|s| s.trim().parse().ok()).collect();
         if r.len() == 4 {
             self.exts.anchor = Some((r[0], r[1], r[2], r[3]));
         }
-        let menu = muda::Menu::new();
+        let mut lines = Vec::new();
+        let mut meta = serde_json::Map::new();
         let list = ferrow_core::crx::list(&self.ext_root());
         let ids = self.ext_ids();
-        let mut any = false;
         for u in list.iter().filter(|u| u.id != "smoke-test") {
-            any = true;
             let wid = ids.get(&u.id).cloned().unwrap_or_else(|| u.id.clone());
             let on = self.ext_is_on(&u.id, &wid);
             let badge = self.exts.badge.get(&u.id).filter(|b| !b.is_empty()).map(|b| format!("  [{b}]")).unwrap_or_default();
-            let label = format!("{}{badge}", u.name);
-            let sub = muda::Submenu::new(&label, true);
             let has_popup = self.exts.popup_override.get(&u.id).map(|p| !p.is_empty()).unwrap_or(u.popup.is_some());
-            let _ = sub.append_items(&[
-                &muda::MenuItem::with_id(format!("ext:action:{}", u.id), if has_popup { "Open" } else { "Run on this page" }, on, None),
-                &muda::MenuItem::with_id(format!("ext:options:{}", u.id), "Options", on && u.options.is_some(), None),
-                &muda::PredefinedMenuItem::separator(),
-                &muda::MenuItem::with_id(format!("ext:toggle:{}", u.id), if on { "Turn off" } else { "Turn on" }, true, None),
-                &muda::MenuItem::with_id(format!("ext:remove:{}", u.id), "Remove…", true, None),
-            ]);
-            let _ = menu.append(&sub);
+            let action = format!("ext:action:{}", u.id);
+            if let Some(icon) = icon_data_url(&u.dir) {
+                meta.insert(format!("sub:{action}"), json!({"icon": icon}));
+            }
+            lines.push(Line::Sub(
+                format!("{}{badge}", u.name),
+                vec![
+                    Line::Item(action, if has_popup { "Open" } else { "Run on this page" }.into(), on),
+                    Line::Item(format!("ext:options:{}", u.id), "Options".into(), on && u.options.is_some()),
+                    Line::Sep,
+                    Line::Item(format!("ext:toggle:{}", u.id), if on { "Turn off" } else { "Turn on" }.into(), true),
+                    Line::Item(format!("ext:remove:{}", u.id), "Remove…".into(), true),
+                ],
+            ));
         }
-        if !any {
-            let _ = menu.append(&muda::MenuItem::with_id("ext:none", "No extensions yet", false, None));
+        if lines.is_empty() {
+            lines.push(Line::Item("ext:none".into(), "No extensions yet".into(), false));
         }
-        let _ = menu.append_items(&[
-            &muda::PredefinedMenuItem::separator(),
-            &muda::MenuItem::with_id("ext:store", "Get extensions (Chrome Web Store)", true, None),
-            &muda::MenuItem::with_id("ext:manage", "Manage extensions", true, None),
-        ]);
-        self.popup(&menu);
+        lines.push(Line::Sep);
+        lines.push(Line::Item("ext:store".into(), "Get extensions (Chrome Web Store)".into(), true));
+        lines.push(Line::Item("ext:manage".into(), "Manage extensions".into(), true));
+        self.show_menu("ext", self.button_anchor(rect), lines, meta.into());
     }
 
     #[cfg_attr(windows, allow(unused_variables))]

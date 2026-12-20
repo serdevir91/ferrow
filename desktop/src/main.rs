@@ -9,7 +9,10 @@ mod agent;
 mod blocking;
 mod layout;
 mod look;
+mod popup;
 mod profiles;
+mod screen;
+mod settings_win;
 mod shell;
 mod sidebar;
 mod dl_panel;
@@ -21,6 +24,7 @@ mod stats;
 mod sync;
 mod sync_ui;
 mod system;
+mod ui_test;
 mod update;
 #[cfg(windows)]
 mod win;
@@ -62,7 +66,7 @@ const DOWNLOADS_HTML: &str = include_str!("downloads.html");
 
 /// Forwards browser shortcuts from web pages to the shell (pages may only send these keys).
 const KEYS_JS: &str = r#"document.addEventListener('keydown',e=>{const c=e.ctrlKey||e.metaKey;let k=null;
-if(c&&e.shiftKey&&(e.key==='N'||e.key==='n'))k='n';else if(c&&e.key==='t')k='t';else if(c&&!e.shiftKey&&e.key==='j')k='j';else if(c&&e.key==='w')k='w';else if(c&&e.key==='l')k='l';
+if(c&&e.shiftKey&&(e.key==='N'||e.key==='n'))k='n';else if(c&&e.key==='t')k='t';else if(c&&!e.shiftKey&&e.key==='j')k='j';else if(c&&e.key===',')k='settings';else if(c&&e.key==='w')k='w';else if(c&&e.key==='l')k='l';
 else if(c&&e.key==='Tab')k=e.shiftKey?'stab':'tab';else if(e.altKey&&e.key==='ArrowLeft')k='back';
 else if(e.altKey&&e.key==='ArrowRight')k='fwd';
 if(k&&window.ipc){e.preventDefault();window.ipc.postMessage(JSON.stringify({t:'key',k}))}},true);"#;
@@ -114,6 +118,12 @@ enum Ev {
     Sync(sync_ui::SyncEv),
     /// Chrome extensions (`ext/`).
     Ext(ext::ExtEv),
+    /// Message of the menu popup (`popup.rs`).
+    Popup(String),
+    /// Message of the settings window: (body, page URL).
+    Settings(String, String),
+    /// The tab's first web page has painted: its base colour becomes white.
+    Paper(u32),
 }
 
 #[derive(Deserialize)]
@@ -156,6 +166,8 @@ struct Tab {
     private: bool,
     /// Locked tabs cannot be closed until unlocked.
     locked: bool,
+    /// The view has no white base yet (`shell::first_paint`, `mac::white_base`).
+    themed: bool,
 }
 
 impl Tab {
@@ -170,6 +182,7 @@ impl Tab {
             page: Arc::new(Mutex::new(String::new())),
             private,
             locked: false,
+            themed: true,
         }
     }
 }
@@ -182,6 +195,8 @@ struct Smoke {
     ext: Option<Result<String, String>>,
     ext_ran: Option<bool>,
     private_tab: Option<u32>,
+    /// Menu popup and settings window check (`ui_test.rs`).
+    ui: ui_test::UiCheck,
     loaded: bool,
 }
 
@@ -222,6 +237,11 @@ struct App {
     sync: sync_ui::SyncUi,
     /// Chrome extensions: install/update state, macOS runtime state.
     exts: ext::Exts,
+    /// Own menus (`popup.rs`); `None` = native menus.
+    popup: Option<popup::Popup>,
+    settings: Option<settings_win::SettingsWin>,
+    /// When the main window was created; `None` once it is on screen.
+    hidden: Option<Instant>,
 }
 
 
@@ -312,6 +332,7 @@ impl App {
         let id = self.tabs[idx].id;
         let private = self.tabs[idx].private;
         let bounds = self.content_rect();
+        let dark = shell::is_dark(&self.window);
         let (p1, p2, p3, p4, p5) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
         let builder = profiles::builder(WebViewBuilder::new_with_web_context(&mut self.ctx)).with_incognito(private);
         #[cfg(windows)]
@@ -322,7 +343,7 @@ impl App {
         };
         #[cfg(target_os = "macos")]
         let builder = ext::rt_mac::tab_builder(mac::tab_builder(builder));
-        let view = builder
+        let view = shell::first_paint(builder, dark)
             .with_bounds(bounds)
             .with_custom_protocol("ferrow".into(), serve)
             .with_initialization_script(KEYS_JS)
@@ -355,6 +376,7 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         {
+            mac::white_base(&view, false);
             mac::attach_rules(&view);
             ext::rt_mac::attach_tab(&view, id, private);
         }
@@ -368,6 +390,9 @@ impl App {
     }
 
     fn open_tab(&mut self, url: &str, private: bool) {
+        if let Some(section) = settings_win::section_of(url) {
+            return self.open_settings_at(section);
+        }
         let id = self.next_id;
         self.next_id += 1;
         let url = if private && url == HOME { HOME_PRIVATE } else { url };
@@ -396,6 +421,7 @@ impl App {
         self.active = idx;
         self.tabs[idx].last = Instant::now();
         if self.tabs[idx].view.is_none() {
+            self.tabs[idx].themed = true;
             match self.build_view(idx) {
                 Ok(v) => self.tabs[idx].view = Some(v),
                 Err(e) => eprintln!("webview: {e}"),
@@ -497,21 +523,22 @@ impl App {
         });
     }
 
-    /// Sends fresh state to every open settings, stats and extensions page.
+    /// Sends fresh state to the settings window and every open stats and extensions page.
     fn render_settings(&self) {
         let settings = serde_json::json!({
             "version": VERSION, "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
             "look": self.look.json(), "isDefault": system::is_default(), "mcp": agent::config_json(),
-            "agentStatus": self.agent_status, "profiles": self.profiles_state(), "sync": self.sync_state(),
+            "agentStatus": self.agent_status, "profiles": self.profiles_state(), "sync": self.sync_state(), "dl": downloads::settings_state(),
         });
+        if let Some(w) = &self.settings {
+            w.eval(&format!("window.F&&F.state({settings})"));
+        }
         let stats = serde_json::json!({
             "stats": stats::snapshot(), "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
         });
         let exts = self.extensions_state();
         for t in &self.tabs {
-            let state = if t.url.starts_with(SETTINGS) {
-                &settings
-            } else if t.url.starts_with(STATS) {
+            let state = if t.url.starts_with(STATS) {
                 &stats
             } else if t.url.starts_with(EXTENSIONS) {
                 &exts
@@ -592,6 +619,7 @@ impl App {
             "back" => self.eval_active("history.back()"),
             "fwd" => self.eval_active("history.forward()"),
             "j" => self.toggle_downloads(),
+            "settings" => self.open_settings(),
             _ => {}
         }
     }
@@ -606,10 +634,13 @@ impl App {
     }
 
     fn open_settings(&mut self) {
-        self.open_page(SETTINGS);
+        self.open_settings_at("");
     }
 
     fn load_in_active(&mut self, url: &str) {
+        if let Some(section) = settings_win::section_of(url) {
+            return self.open_settings_at(section);
+        }
         if self.tabs.is_empty() {
             self.new_tab(url);
             return;
@@ -626,6 +657,14 @@ impl App {
         self.render();
     }
 
+    /// Shows the main window, with its first picture ready (no white or empty window at start).
+    fn show_window(&mut self) {
+        if self.hidden.take().is_some() {
+            self.window.set_visible(true);
+            self.window.set_focus();
+        }
+    }
+
     fn on_ui(&mut self, body: &str) {
         let Ok(m) = serde_json::from_str::<Msg>(body) else { return };
         if self.on_shell_ui(&m) {
@@ -636,7 +675,13 @@ impl App {
                 // The chrome reports the webviews' user agent; the download engine sends it too.
                 downloads::set_user_agent(&m.data);
                 ext::set_user_agent(&m.data);
-                self.render()
+                self.render();
+                // Runs after the state above was drawn.
+                let _ = self.ui.evaluate_script("window.ipc.postMessage('{\"t\":\"painted\"}')");
+            }
+            "painted" => {
+                self.show_window();
+                self.popup_prewarm();
             }
             "new" => self.new_tab(HOME),
             "close" => {
@@ -804,13 +849,15 @@ impl App {
         #[cfg(not(target_os = "macos"))]
         let extra = String::new();
         let report = format!(
-            "loaded={} blocked={} engine={} ext={} ext_ran={} incognito={} stats_total={}{extra}\n",
+            "loaded={} blocked={} engine={} ext={} ext_ran={} incognito={} popup={} settings={} stats_total={}{extra}\n",
             s.loaded as u8,
             blocked,
             blocking::info(),
             ext,
             s.ext_ran.unwrap_or(false) as u8,
             private_ok as u8,
+            s.ui.menu as u8,
+            s.ui.settings as u8,
             stats::snapshot()["total"],
         );
         let _ = std::fs::write(self.data.join("smoke.txt"), &report);
@@ -827,6 +874,8 @@ impl App {
             8
         } else if !private_ok {
             9
+        } else if cfg!(target_os = "macos") && !(s.ui.menu && s.ui.settings) {
+            10
         } else {
             0
         }
@@ -939,6 +988,7 @@ fn main() {
     let look = look::Prefs::load(&data.join("ui.json"));
     let window = WindowBuilder::new()
         .with_title("Ferrow")
+        .with_visible(false) // shown once the toolbar has painted (`show_window`)
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(LogicalSize::new(480.0, 320.0));
     // Ferrow has its own tabs: no macOS window tabs ("Show Tab Bar").
@@ -959,6 +1009,8 @@ fn main() {
 
     // Extension popup (and on macOS the options and hidden background windows).
     ext::create_windows(&event_loop, &proxy);
+    let popup = popup::Popup::create(&event_loop, &window);
+    let settings = settings_win::SettingsWin::create(&event_loop, &window);
     let mut ctx = WebContext::new(Some(data.join("WebView2")));
     look::set_current(&look);
     let ui = shell::chrome_view(&window, &mut ctx, &proxy, "bar", shell::to_rect(layout::Px { x: 0, y: 0, w: 1, h: 1 })).expect("ui webview");
@@ -994,6 +1046,9 @@ fn main() {
         profile_status: String::new(),
         sync: sync_ui::SyncUi::load(&data),
         exts: ext::Exts::load(&data),
+        popup,
+        settings,
+        hidden: Some(Instant::now()),
     };
     app.relayout();
     // Extensions first, so the session's tabs get their scripts from the first page load.
@@ -1008,24 +1063,26 @@ fn main() {
     let smoke_run = smoke_url.is_some();
     if smoke_url.is_some() {
         // The test page opens once the test extension is installed (Ev::SmokeExt).
-        app.smoke = Some(Smoke { tab: 0, started: Instant::now(), ext: None, ext_ran: None, private_tab: None, loaded: false });
+        app.smoke = Some(Smoke { tab: 0, started: Instant::now(), ext: None, ext_ran: None, private_tab: None, ui: ui_test::UiCheck::default(), loaded: false });
         smoke_install_extension(&app);
     } else {
         let session: Session = std::fs::read_to_string(data.join("session.json"))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        for (i, url) in session.tabs.iter().enumerate() {
-            let id = app.next_id;
+        // Older versions kept settings in a tab: those open nothing.
+        let (saved, active) = settings_win::session_tabs(&session);
+        for (url, locked) in &saved {
+            let mut t = Tab::new(app.next_id, url, false);
+            t.locked = *locked;
             app.next_id += 1;
-            app.tabs.push(Tab::new(id, url, false));
-            app.tabs[i].locked = session.locked.get(i).copied().unwrap_or(false);
+            app.tabs.push(t);
         }
         if app.tabs.is_empty() {
             app.new_tab(HOME);
         } else {
             app.active = usize::MAX;
-            app.switch_to(session.active.min(app.tabs.len() - 1));
+            app.switch_to(active);
         }
         for t in &targets {
             if let Some(u) = system::target_url(t) {
@@ -1107,11 +1164,14 @@ fn main() {
             }
             // Extension windows (popup, options, background host) are not the browser window.
             Event::WindowEvent { window_id, ref event, .. } if ext::window_event(window_id, event) => {}
+            // Nor the menu popup and the settings window; some main window events close an open menu.
+            Event::WindowEvent { window_id, ref event, .. } if app.popup_window_event(window_id, event) || app.settings_window_event(window_id, event) => {}
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Ev::Quit) => {
                 app.save_session();
                 stats::save();
                 app.stores.flush(true);
                 downloads::shutdown();
+                app.save_settings_frame();
                 if app.smoke.is_none() {
                     agent::shutdown(&app.data);
                 }
@@ -1121,11 +1181,29 @@ fn main() {
             Event::UserEvent(ev) => match ev {
                 Ev::Quit => {} // handled with CloseRequested above
                 Ev::Ui(body) => app.on_ui(&body),
+                Ev::Popup(body) => app.on_popup(&body),
+                Ev::Paper(id) => {
+                    // Pages without their own background expect white.
+                    if let Some(v) = app.index_of(id).and_then(|i| app.tabs[i].view.as_ref()) {
+                        #[cfg(target_os = "macos")]
+                        mac::white_base(v, true);
+                        #[cfg(not(target_os = "macos"))]
+                        let _ = v.set_background_color((255, 255, 255, 255));
+                    }
+                }
+                Ev::Settings(body, uri) => app.on_settings_ipc(&body, &uri),
                 Ev::TabIpc(id, body, uri) => app.on_tab_ipc(id, &body, &uri),
                 Ev::Panel(body, uri) => app.on_panel_ipc(&body, &uri),
                 Ev::Load(id, finished, url) => {
                     if let Some(i) = app.index_of(id) {
                         app.tabs[i].url = logical_url(&url);
+                        if !finished && (!is_internal(&url) || logical_url(&url).starts_with("ferrow://file/")) && std::mem::take(&mut app.tabs[i].themed) {
+                            let p = app.proxy.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(300));
+                                let _ = p.send_event(Ev::Paper(id));
+                            });
+                        }
                         // Mac counts blocked requests per page (Windows resets at NavigationStarting).
                         #[cfg(target_os = "macos")]
                         if !finished {
@@ -1173,6 +1251,9 @@ fn main() {
                 Ev::Open(url, opener) => {
                     // Links from an incognito tab stay incognito.
                     let private = app.index_of(opener).is_some_and(|i| app.tabs[i].private);
+                    if app.settings_focused() {
+                        app.window.set_focus(); // a link in the settings window
+                    }
                     app.open_tab(&url, private)
                 }
                 Ev::Download(id, url, hint) => {
@@ -1265,12 +1346,8 @@ fn main() {
                     if let Some(s) = app.smoke.as_mut() {
                         s.ext_ran = Some(ran);
                     }
-                    // Last check: an incognito tab must open and load.
-                    let id = app.next_id;
-                    app.open_tab(HOME, true);
-                    if let Some(s) = app.smoke.as_mut() {
-                        s.private_tab = Some(id);
-                    }
+                    // Then the menu popup and the settings window, last an incognito tab.
+                    app.smoke_ui_start();
                 }
                 Ev::Lists(changed) => {
                     // Mac: WebKit rule lists follow the new lists (recompiled on the main thread).
@@ -1350,6 +1427,12 @@ fn main() {
                     }
                 }
                 Ev::Tick => {
+                    app.popup_tick();
+                    app.settings_tick();
+                    if app.hidden.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) {
+                        app.show_window(); // the toolbar page did not report
+                    }
+                    app.ui_test_tick();
                     app.sync_tick();
                     app.ext_tick();
                     if app.profile_read.elapsed() > Duration::from_secs(5) {
@@ -1367,6 +1450,7 @@ fn main() {
                             app.render_settings();
                         }
                     }
+                    app.smoke_ui_tick();
                     if app.smoke.as_ref().is_some_and(|s| s.started.elapsed() > Duration::from_secs(90)) {
                         let code = app.finish_smoke();
                         *control_flow = ControlFlow::ExitWithCode(code);

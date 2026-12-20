@@ -67,6 +67,10 @@ jobs:
           $report = Get-ChildItem -Recurse "$env:LOCALAPPDATA\Ferrow" -Filter smoke.txt -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($report) { Get-Content $report.FullName } else { Write-Host "no smoke.txt" }
           Write-Host "exit code: $($p.ExitCode)"
+          # Menu popup and settings window: reported, not fatal (native menus are the fallback).
+          foreach ($k in 'popup', 'settings') {
+            if ($report -and (Get-Content $report.FullName -Raw) -match "\b$k=0") { Write-Host "::warning::the $k window did not open" }
+          }
           if ($p.ExitCode -ne 0) { throw "smoke test failed (3 = nothing blocked, 4 = page did not load, 7 = test extension did not install, 8 = its content script did not run, 9 = incognito tab did not load)" }
       - name: AI agents (ferrow --mcp over piped stdio, cold start)
         shell: pwsh
