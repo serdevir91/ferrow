@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +51,8 @@ pub struct Prefs {
     pub ai_agents: bool,
     /// The default-browser question was shown once.
     pub default_asked: bool,
+    /// Translucent window (macOS vibrancy, Windows 11 Mica) behind the chrome. Read at start.
+    pub glass: bool,
 }
 
 impl Default for Prefs {
@@ -66,6 +69,7 @@ impl Default for Prefs {
             web_panels: Vec::new(),
             ai_agents: true,
             default_asked: false,
+            glass: true,
         }
     }
 }
@@ -115,6 +119,7 @@ impl Prefs {
             "accent" => self.accent = value.into(),
             "chromeBg" => self.chrome_bg = value.into(),
             "aiAgents" => self.ai_agents = value == "true",
+            "glass" => self.glass = value == "true",
             _ => return false,
         }
         self.sanitize();
@@ -127,7 +132,7 @@ impl Prefs {
             "tabs": self.tabs, "sidebar": self.sidebar, "panel": self.panel, "theme": self.theme,
             "accent": self.accent, "onAccent": on_accent(&self.accent), "chromeBg": self.chrome_bg,
             "chromeFg": if self.chrome_bg.is_empty() { "" } else { on_background(&self.chrome_bg) },
-            "webPanels": self.web_panels, "aiAgents": self.ai_agents, "presets": PRESETS.iter().map(|(n, c)| serde_json::json!({"name": n, "color": c})).collect::<Vec<_>>(),
+            "webPanels": self.web_panels, "aiAgents": self.ai_agents, "glass": self.glass, "glassMode": glass_mode(), "presets": PRESETS.iter().map(|(n, c)| serde_json::json!({"name": n, "color": c})).collect::<Vec<_>>(),
         })
     }
 }
@@ -158,15 +163,47 @@ pub fn on_background(bg: &str) -> &'static str {
 
 static STYLE: RwLock<String> = RwLock::new(String::new());
 
+/// Shared motion and glass base for every internal page: registered colour tokens (so theme and
+/// accent changes crossfade), spring easings, hover/press transitions, reduced motion. Only
+/// zero-specificity rules (`:where`), so a page's own styles always win.
+pub const MOTION_CSS: &str = include_str!("motion.css");
+
+static THEME: RwLock<String> = RwLock::new(String::new());
+
+/// Theme pref of the current look ("system", "light", "dark").
+pub fn current_theme() -> String {
+    THEME.read().map(|t| t.clone()).unwrap_or_default()
+}
+
+/// `glass` pref at start (the chrome webviews are built transparent or not once).
+static GLASS_WANTED: AtomicBool = AtomicBool::new(true);
+/// 0 = not decided yet, 1 = native backdrop under transparent chrome, 2 = CSS only.
+static GLASS: AtomicU8 = AtomicU8::new(0);
+
+/// Whether the chrome should try a native backdrop (pref on, `FERROW_GLASS` not `0`).
+pub fn glass_wanted() -> bool {
+    GLASS_WANTED.load(Ordering::Relaxed) && std::env::var("FERROW_GLASS").map_or(true, |v| v != "0")
+}
+
+pub fn set_native_glass(on: bool) {
+    GLASS.store(if on { 1 } else { 2 }, Ordering::Relaxed);
+}
+
+/// "native" (system backdrop shows through the chrome) or "css" (opaque gradient chrome).
+pub fn glass_mode() -> &'static str {
+    if GLASS.load(Ordering::Relaxed) == 1 { "native" } else { "css" }
+}
+
 /// CSS for the internal pages (settings, stats, extensions, home, panels): accent, text on accent
 /// and, for a fixed theme, the full palette (overrides the pages' own `prefers-color-scheme` rules).
 pub fn page_css(p: &Prefs) -> String {
     let (r, g, b) = parse_hex(&p.accent).unwrap_or((0x38, 0xBD, 0xF8));
-    let mut css = format!(
+    let mut css = String::from(MOTION_CSS);
+    css.push_str(&format!(
         ":root{{--accent:{};--on-accent:{};--soft:rgba({r},{g},{b},.14)}}",
         p.accent,
         on_accent(&p.accent)
-    );
+    ));
     match p.theme.as_str() {
         "light" => css.push_str(":root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--line:#e3ded6;--track:#ece7df;color-scheme:light}"),
         "dark" => css.push_str(":root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34;--track:#262a30;color-scheme:dark}"),
@@ -177,6 +214,12 @@ pub fn page_css(p: &Prefs) -> String {
 
 /// Makes `p` the look the protocol handler injects into internal pages from now on.
 pub fn set_current(p: &Prefs) {
+    if GLASS.load(Ordering::Relaxed) == 0 {
+        GLASS_WANTED.store(p.glass, Ordering::Relaxed);
+    }
+    if let Ok(mut t) = THEME.write() {
+        *t = p.theme.clone();
+    }
     if let Ok(mut s) = STYLE.write() {
         *s = page_css(p);
     }
@@ -241,6 +284,34 @@ mod tests {
         let i = out.find("ferrow-theme").unwrap();
         assert!(i > out.find("a{}").unwrap() && i < out.find("</head>").unwrap());
         assert!(out.contains("--on-accent:#FFFFFF") && out.contains("color-scheme:dark"));
+    }
+
+    #[test]
+    fn desktop_pages_keep_radius_at_most_10px() {
+        // Owner rule: every corner radius <= 10 px (circles in % are fine).
+        let pages = [("ui.html", include_str!("ui.html")), ("settings.html", include_str!("settings.html")), ("stats.html", include_str!("stats.html")),
+            ("extensions.html", include_str!("extensions.html")), ("downloads.html", include_str!("downloads.html")), ("panel.html", include_str!("panel.html")), ("motion.css", MOTION_CSS)];
+        for (name, text) in pages {
+            for part in text.split("border-radius:").skip(1) {
+                let value: String = part.chars().take_while(|c| *c != ';' && *c != '}' && *c != '"' && *c != '\'').collect();
+                for v in value.split_whitespace() {
+                    if let Some(px) = v.strip_suffix("px") {
+                        let n: f64 = px.parse().unwrap_or(0.0);
+                        assert!(n <= 10.0, "{name}: border-radius:{value}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn page_css_has_motion_base_and_glass_pref() {
+        let css = page_css(&Prefs::default());
+        assert!(css.starts_with("@property --bg") && css.contains("prefers-reduced-motion"));
+        let mut p = Prefs::default();
+        assert!(p.glass);
+        assert!(p.set("glass", "false") && !p.glass);
+        assert_eq!(p.json()["glass"], false);
     }
 
     #[test]

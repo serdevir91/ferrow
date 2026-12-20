@@ -28,6 +28,8 @@ pub enum SyncEv {
     /// A sync finished; the local fingerprint when it started.
     Done(Box<Outcome>, u64),
     SignedOut(Result<(), String>),
+    /// Start the Google sign-in (another profile's menu, or the `--sync-signin` start argument).
+    SignInRequest,
 }
 
 pub struct SyncUi {
@@ -41,6 +43,8 @@ pub struct SyncUi {
     signing: u64,
     generation: u64,
     signin_url: String,
+    /// Why the last sign-in failed, in plain words (Settings shows it with "Try again").
+    signin_error: String,
     /// The tab that shows Google's sign-in page.
     pub signin_tab: Option<u32>,
     /// Sync at this time (local change or start).
@@ -64,6 +68,7 @@ impl SyncUi {
             signing: 0,
             generation: 0,
             signin_url: String::new(),
+            signin_error: String::new(),
             signin_tab: None,
             due: None,
             next: Instant::now() + PERIOD,
@@ -74,6 +79,55 @@ impl SyncUi {
     pub fn signed_in(&self) -> bool {
         self.tokens.is_some() && self.api.is_some()
     }
+
+    /// Linked Google account of this profile (empty when signed out).
+    pub fn email(&self) -> &str {
+        if self.signed_in() { &self.state.email } else { "" }
+    }
+
+    /// The account part of the native menus (toolbar menu, profile menu, macOS "Account" menu).
+    /// Ids `sync:<action>` go to [`App::sync_action`].
+    pub fn menu_lines(&self) -> Vec<Line> {
+        let item = |id: &str, text: &str, on: bool| Line::Item(id.into(), text.into(), on);
+        if self.api.is_none() {
+            return vec![item("sync:settings", "Sync is not available in this build", false)];
+        }
+        if self.signing != 0 {
+            return vec![
+                item("sync:none", "Waiting for Google sign-in…", false),
+                item("sync:external", "Open sign-in in another browser", true),
+                item("sync:cancel", "Cancel sign-in", true),
+            ];
+        }
+        if !self.signed_in() {
+            return vec![item("sync:signin", "Sign in to sync…", true)];
+        }
+        let email = if self.state.email.is_empty() { "your Google account" } else { self.state.email.as_str() };
+        if self.state.relink {
+            return vec![
+                item("sync:none", &format!("{email}: sign-in expired"), false),
+                item("sync:signin", "Sign in again…", true),
+                item("sync:settings", "Sync settings…", true),
+            ];
+        }
+        vec![
+            item("sync:none", &format!("Signed in as {email}"), false),
+            item("sync:now", if self.busy { "Syncing…" } else { "Sync now" }, !self.busy),
+            item("sync:settings", "Sync settings…", true),
+            item("sync:signout", "Sign out", !self.busy),
+        ]
+    }
+}
+
+/// One native menu line (built into muda items by `shell::append_lines`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Line {
+    /// id, text, enabled.
+    Item(String, String, bool),
+    /// id, text, checked, enabled.
+    Check(String, String, bool, bool),
+    Sub(String, Vec<Line>),
+    Sep,
 }
 
 /// The look settings that sync (`desktop.<key>`), with "is default".
@@ -99,6 +153,10 @@ fn look_settings(l: &look::Prefs) -> Vec<(String, Value, bool)> {
 impl App {
     /// After start (not in `--smoke`): finishes merge results a crash left, schedules a sync.
     pub fn sync_init(&mut self) {
+        // `--sync-signin`: started from another profile's "Link Google account".
+        if std::env::args().any(|a| a == crate::profiles::SIGNIN_ARG) {
+            let _ = self.proxy.send_event(crate::Ev::Sync(SyncEv::SignInRequest));
+        }
         let signed = self.sync.signed_in();
         self.stores.track_removals(signed);
         if !signed {
@@ -194,7 +252,14 @@ impl App {
             let out = sync::run(job);
             let _ = p.send_event(crate::Ev::Sync(SyncEv::Done(Box::new(out), fp)));
         });
+        self.sync_refresh();
+    }
+
+    /// Sync state changed: Settings, the toolbar chip and the native account menus.
+    fn sync_refresh(&self) {
         self.render_settings();
+        self.render();
+        self.update_account_menu();
     }
 
     /// Applies merge results to the stores and the look; refreshes what shows them.
@@ -244,9 +309,14 @@ impl App {
                     Ok(t) => {
                         // Saved only here, after the generation check: a cancelled sign-in
                         // leaves no tokens behind.
-                        if let Err(e) = sync::save_tokens(&self.data, &t) {
-                            self.sync.status = format!("Could not save the sign-in: {e}");
-                            self.render_settings();
+                        if sync::save_tokens(&self.data, &t).is_err() {
+                            self.sync.signin_error = "Ferrow could not save the sign-in on this computer. Check the free disk space, then try again.".into();
+                            self.sync.status.clear();
+                            if let Some(i) = tab.and_then(|id| self.index_of(id)) {
+                                self.close_tab(i);
+                            }
+                            self.open_settings_at("sync");
+                            self.sync_refresh();
                             return;
                         }
                         let email = t.email.clone().unwrap_or_default();
@@ -258,6 +328,7 @@ impl App {
                         self.sync.state.email = email;
                         self.sync.state.relink = false;
                         self.sync.state.error.clear();
+                        self.sync.signin_error.clear();
                         self.sync.state.save(&self.data);
                         self.sync.tokens = Some(t);
                         self.sync.status = "Signed in. Syncing…".into();
@@ -265,14 +336,20 @@ impl App {
                         if let Some(i) = tab.and_then(|id| self.index_of(id)) {
                             self.close_tab(i);
                         }
-                        self.open_page(crate::SETTINGS);
+                        self.open_settings_at("sync");
                         self.sync_start();
                     }
                     Err(e) => {
-                        self.sync.status = e;
+                        // Plain words from `sync::plain_error`; Settings shows them with "Try again".
+                        self.sync.signin_error = e;
+                        self.sync.status.clear();
+                        if let Some(i) = tab.and_then(|id| self.index_of(id)) {
+                            self.close_tab(i);
+                        }
+                        self.open_settings_at("sync");
                     }
                 }
-                self.render_settings();
+                self.sync_refresh();
             }
             SyncEv::Done(out, fp_start) => {
                 self.sync.busy = false;
@@ -315,7 +392,7 @@ impl App {
                     }
                 }
                 self.sync.state.save(&self.data);
-                self.render_settings();
+                self.sync_refresh();
             }
             SyncEv::SignedOut(res) => {
                 self.sync.busy = false;
@@ -334,16 +411,49 @@ impl App {
                     }
                     Err(e) => self.sync.status = e,
                 }
-                self.render_settings();
+                self.sync_refresh();
+            }
+            SyncEv::SignInRequest => {
+                if self.sync.signed_in() && !self.sync.state.relink {
+                    // Already linked: show which account.
+                    self.open_settings_at("sync");
+                } else if self.sync.api.is_none() {
+                    self.open_settings_at("sync");
+                } else {
+                    self.sync_action("signin", "", false);
+                }
             }
         }
     }
 
     /// Settings page messages `{t:'sync', k, ext, on}`.
     pub fn on_sync_msg(&mut self, m: &Msg) {
-        match m.k.as_str() {
+        self.sync_action(&m.k, &m.ext, m.on);
+    }
+
+    /// Native menu picks `sync:<action>` (toolbar menu, profile menu, macOS "Account" menu).
+    pub fn on_sync_menu(&mut self, action: &str) {
+        match action {
+            "settings" => self.open_settings_at("sync"),
+            "signout" => self.sync_action("signout", "", false),
+            a => self.sync_action(a, "", false),
+        }
+    }
+
+    /// One sync action from Settings or a menu: `signin`, `external`, `cancel`, `now`, `kind`
+    /// (`ext` = kind, `on`), `signout` (`on` = also delete the Drive data).
+    pub fn sync_action(&mut self, k: &str, ext: &str, on: bool) {
+        match k {
             "signin" => {
                 let Some(api) = self.sync.api.clone() else { return };
+                if self.sync.signing != 0 {
+                    // Already waiting: show the sign-in tab again.
+                    if let Some(i) = self.sync.signin_tab.and_then(|id| self.index_of(id)) {
+                        self.switch_to(i);
+                    }
+                    return;
+                }
+                self.sync.signin_error.clear();
                 match sync::begin(&api) {
                     Ok(s) => {
                         self.sync.generation += 1;
@@ -361,13 +471,16 @@ impl App {
                         self.open_tab(&url, false);
                         self.sync.signin_tab = Some(id);
                     }
-                    Err(e) => self.sync.status = format!("Could not start sign-in: {e}"),
+                    Err(_) => {
+                        self.sync.signin_error = "Ferrow could not start the sign-in (no free local port). Try again.".into();
+                        self.open_settings_at("sync");
+                    }
                 }
             }
             "external" if self.sync.signing != 0 => {
                 let url = self.sync.signin_url.clone();
-                if let Err(e) = open_external(&url) {
-                    self.sync.status = format!("Could not open another browser: {e}");
+                if open_external(&url).is_err() {
+                    self.sync.status = "Ferrow could not open another browser. Finish the sign-in in the Ferrow tab.".into();
                 }
             }
             "cancel" => {
@@ -377,6 +490,13 @@ impl App {
                 }
                 self.sync.status.clear();
             }
+            "retry" => {
+                // "Try again" next to an error: a failed sync runs again, an expired link signs in again.
+                if self.sync.signed_in() && !self.sync.state.relink {
+                    return self.sync_action("now", "", false);
+                }
+                return self.sync_action("signin", "", false);
+            }
             "now" if self.sync.signed_in() => {
                 if !self.sync.busy {
                     self.sync.state.relink = false;
@@ -384,7 +504,7 @@ impl App {
                 }
             }
             "kind" => {
-                if self.sync.state.kinds.set(&m.ext, m.on) {
+                if self.sync.state.kinds.set(ext, on) {
                     self.sync.state.save(&self.data);
                     if self.sync.signed_in() {
                         self.sync.due = Some(Instant::now() + Duration::from_secs(2));
@@ -393,8 +513,8 @@ impl App {
             }
             "signout" if self.sync.signed_in() && !self.sync.busy => {
                 self.sync.busy = true;
-                self.sync.status = if m.on { "Deleting sync data from Google Drive…".into() } else { "Signing out…".into() };
-                let (api, tokens, data, p, del) = (self.sync.api.clone(), self.sync.tokens.clone(), self.data.clone(), self.proxy.clone(), m.on);
+                self.sync.status = if on { "Deleting sync data from Google Drive…".into() } else { "Signing out…".into() };
+                let (api, tokens, data, p, del) = (self.sync.api.clone(), self.sync.tokens.clone(), self.data.clone(), self.proxy.clone(), on);
                 std::thread::spawn(move || {
                     let r = sync::sign_out(api.as_ref(), &data, tokens, del);
                     let _ = p.send_event(crate::Ev::Sync(SyncEv::SignedOut(r)));
@@ -402,7 +522,7 @@ impl App {
             }
             _ => return,
         }
-        self.render_settings();
+        self.sync_refresh();
     }
 
     /// Settings page state.
@@ -411,7 +531,7 @@ impl App {
         json!({
             "available": s.api.is_some(), "signedIn": s.signed_in(), "email": s.state.email, "busy": s.busy,
             "signing": s.signing != 0, "lastSync": s.state.last_sync, "status": s.status, "error": s.state.error,
-            "relink": s.state.relink, "kinds": s.state.kinds,
+            "relink": s.state.relink, "kinds": s.state.kinds, "signinError": s.signin_error,
         })
     }
 

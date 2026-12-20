@@ -21,6 +21,7 @@ use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
 use crate::layout::{self, Edge, Layout, Px};
 use crate::look::{self, WebPanel};
 use crate::profiles;
+use crate::sync_ui::Line;
 use crate::{App, Ev, Msg};
 
 /// Chrome webviews besides the toolbar, created and dropped as the layout needs them.
@@ -41,10 +42,72 @@ pub fn to_rect(p: Px) -> Rect {
     Rect { position: PhysicalPosition::new(p.x, p.y).into(), size: PhysicalSize::new(p.w.max(1), p.h.max(1)).into() }
 }
 
+/// Native backdrop behind the chrome (macOS vibrancy, Windows 11 Mica), installed once with the
+/// first chrome webview. False = the chrome draws its own opaque gradient (older systems, the
+/// "Translucent window" setting off, `FERROW_GLASS=0`).
+fn native_glass(window: &Window) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let ok = look::glass_wanted() && {
+            #[cfg(target_os = "macos")]
+            {
+                crate::mac::vibrancy(window)
+            }
+            #[cfg(windows)]
+            {
+                crate::win::mica(window)
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
+            {
+                let _ = window;
+                false
+            }
+        };
+        look::set_native_glass(ok);
+        ok
+    })
+}
+
+/// First paint colour of a chrome webview without native glass (no white flash).
+fn chrome_paint(window: &Window) -> (u8, u8, u8, u8) {
+    let dark = match look::current_theme().as_str() {
+        "light" => false,
+        "dark" => true,
+        _ => window.theme() == tao::window::Theme::Dark,
+    };
+    if dark { (0x15, 0x17, 0x1a, 255) } else { (0xe3, 0xe5, 0xe9, 255) }
+}
+
+thread_local! {
+    /// Theme pref ("system", "light", "dark") as last applied to the window.
+    static STYLE_THEME: std::cell::RefCell<String> = std::cell::RefCell::new(String::from("system"));
+}
+
+/// Makes the system-drawn parts (title bar, native menus, vibrancy material) follow Ferrow's
+/// theme, so they never flash the other theme next to the chrome.
+pub fn apply_window_theme(window: &Window, theme: &str) {
+    let changed = STYLE_THEME.with(|t| {
+        let mut t = t.borrow_mut();
+        let c = *t != theme;
+        *t = theme.to_string();
+        c
+    });
+    if changed {
+        window.set_theme(match theme {
+            "light" => Some(tao::window::Theme::Light),
+            "dark" => Some(tao::window::Theme::Dark),
+            _ => None,
+        });
+    }
+}
+
 /// A chrome webview running `ui.html` in `role` ("bar", "tabs" or "strip"); messages go to `Ev::Ui`.
+/// With native glass the webview is transparent and the system backdrop shows through.
 pub fn chrome_view(window: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, role: &str, bounds: Rect) -> wry::Result<WebView> {
     let p = proxy.clone();
+    let native = native_glass(window);
     let builder = crate::profiles::builder(WebViewBuilder::new_with_web_context(ctx));
+    let builder = if native { builder.with_transparent(true) } else { builder.with_background_color(chrome_paint(window)) };
     #[cfg(windows)]
     let builder = {
         use wry::WebViewBuilderExtWindows;
@@ -53,7 +116,7 @@ pub fn chrome_view(window: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy
     };
     builder
         .with_bounds(bounds)
-        .with_initialization_script(&format!("window.FERROW_ROLE='{role}';"))
+        .with_initialization_script(&format!("window.FERROW_ROLE='{role}';window.FERROW_GLASS='{}';", look::glass_mode()))
         .with_html(crate::UI_HTML)
         .with_ipc_handler(move |req: Request<String>| {
             let _ = p.send_event(Ev::Ui(req.body().clone()));
@@ -137,6 +200,7 @@ impl App {
         if self.frameless() == self.window.is_decorated() {
             self.window.set_decorations(!self.frameless());
         }
+        apply_window_theme(&self.window, &self.look.theme);
         let l = self.layout();
         let _ = self.ui.set_bounds(to_rect(l.chrome));
         if let Some(v) = self.active_view() {
@@ -222,6 +286,32 @@ impl App {
         state["frame"] = self.frameless().into();
         state["max"] = self.window.is_maximized().into();
         state["bookmarked"] = self.stores.is_bookmarked(url).into();
+        state["glass"] = look::glass_mode().into();
+        // Window geometry in CSS px: each chrome webview places the shared background gradient at
+        // its own offset, so the gradient runs on seamlessly across toolbar, tab list and strip.
+        let l = self.layout();
+        let sc = self.window.scale_factor().max(0.1);
+        let size = self.window.inner_size();
+        let pos = |p: Px| serde_json::json!([f64::from(p.x) / sc, f64::from(p.y) / sc]);
+        state["geo"] = serde_json::json!({
+            "w": f64::from(size.width) / sc, "h": f64::from(size.height) / sc,
+            "bar": pos(l.chrome), "tabs": pos(l.tabs), "strip": l.strip.map(pos),
+        });
+        #[cfg(target_os = "macos")]
+        if !crate::mac::account_menu_ready() {
+            self.update_account_menu();
+        }
+    }
+
+    /// macOS menu bar "Account" menu: same lines as the toolbar profile chip.
+    pub fn update_account_menu(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            let mut lines = self.sync.menu_lines();
+            lines.push(Line::Sep);
+            lines.extend(self.profile_lines());
+            crate::mac::set_account_menu(lines);
+        }
     }
 
     /// Runs `js` in every chrome webview (toolbar, tab list, strip).
@@ -237,6 +327,7 @@ impl App {
         match m.t.as_str() {
             "tabMenu" => self.tab_menu(m.id),
             "profileMenu" => self.profile_menu(),
+            "mainMenu" => self.main_menu(),
             "win" if self.frameless() => match m.k.as_str() {
                 "min" => self.window.set_minimized(true),
                 "max" => self.window.set_maximized(!self.window.is_maximized()),
@@ -466,6 +557,59 @@ impl App {
         self.popup(&menu);
     }
 
+    /// Native popup built from [`Line`]s.
+    fn popup_lines(&mut self, lines: &[Line]) {
+        let menu = muda::Menu::new();
+        append_lines(&mut |i| {
+            let _ = menu.append(i);
+        }, lines);
+        self.popup(&menu);
+    }
+
+    /// The toolbar menu button (⋯): new tabs, the Google account and sync, panels, settings.
+    /// Native, so it opens above the page.
+    fn main_menu(&mut self) {
+        self.refresh_profiles();
+        let item = |id: &str, text: &str| Line::Item(format!("main:{id}"), text.into(), true);
+        let mut lines = vec![item("new", "New tab"), item("incognito", "New incognito tab"), Line::Sep];
+        lines.extend(self.sync.menu_lines());
+        if profiles::supported() {
+            lines.push(Line::Sub("Profiles".into(), self.profile_lines()));
+        }
+        lines.push(Line::Sep);
+        if self.look.sidebar.is_some() {
+            lines.push(item("panel:bookmarks", "Bookmarks"));
+            lines.push(item("panel:history", "History"));
+            lines.push(item("panel:notes", "Notes"));
+        }
+        lines.push(item("downloads", "Downloads"));
+        if cfg!(windows) {
+            lines.push(item("extensions", "Extensions"));
+        }
+        lines.push(item("stats", "Blocking statistics"));
+        lines.push(Line::Sep);
+        lines.push(item("settings", "Settings"));
+        self.popup_lines(&lines);
+    }
+
+    fn on_main_menu(&mut self, rest: &str) {
+        match rest {
+            "new" => self.new_tab(crate::HOME),
+            "incognito" => self.open_tab(crate::HOME, true),
+            "downloads" => self.open_page(crate::DOWNLOADS),
+            "extensions" => self.open_page(crate::EXTENSIONS),
+            "stats" => self.open_page(crate::STATS),
+            "settings" => self.open_settings(),
+            r => {
+                if let Some(k) = r.strip_prefix("panel:") {
+                    if self.look.panel != k {
+                        self.toggle_panel(k);
+                    }
+                }
+            }
+        }
+    }
+
     /// Shows a native popup menu at the cursor (modal on both platforms), then handles the pick.
     fn popup(&mut self, menu: &muda::Menu) {
         #[cfg(any(windows, target_os = "macos"))]
@@ -486,10 +630,19 @@ impl App {
         }
     }
 
-    /// Handles a native menu pick with a `tab:`, `panel:` or `profile:` id; returns false for other ids.
+    /// Handles a native menu pick with a `tab:`, `panel:`, `profile:`, `sync:` or `main:` id;
+    /// returns false for other ids.
     pub fn on_menu(&mut self, id: &str) -> bool {
         if let Some(rest) = id.strip_prefix("profile:") {
             self.on_profile_menu(rest);
+            return true;
+        }
+        if let Some(rest) = id.strip_prefix("sync:") {
+            self.on_sync_menu(rest);
+            return true;
+        }
+        if let Some(rest) = id.strip_prefix("main:") {
+            self.on_main_menu(rest);
             return true;
         }
         let mut it = id.splitn(3, ':');
@@ -536,16 +689,36 @@ impl App {
         if let Some(p) = reg.get(profiles::current_id()) {
             self.profile = p.clone();
         }
+        // Other profiles may have signed in or out.
+        self.update_account_menu();
     }
 
-    /// Toolbar profile button: hidden while only the default profile exists.
+    /// Toolbar profile/account button: shown when other profiles exist or sync is available
+    /// (signed out it is the way to "Sign in to sync").
     pub fn profile_chip(&self) -> serde_json::Value {
-        if !self.profile_others || !profiles::supported() {
+        let profiles = self.profile_others && profiles::supported();
+        if !profiles && self.sync.api.is_none() {
             return serde_json::json!({"show": false});
         }
         let p = &self.profile;
-        let initial: String = p.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-        serde_json::json!({"show": true, "name": p.name, "initial": initial, "color": p.color, "onColor": look::on_accent(&p.color)})
+        let email = self.sync.email();
+        // One profile only: the chip is the account (its first letter, or a person icon).
+        let name = if profiles { p.name.as_str() } else { email };
+        let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+        let state = if self.sync.api.is_none() || (email.is_empty() && !self.sync.state.relink) {
+            "off"
+        } else if self.sync.state.relink || !self.sync.state.error.is_empty() {
+            "error"
+        } else {
+            "on"
+        };
+        let title = match (profiles, email.is_empty()) {
+            (true, false) => format!("Profile: {} · {email}", p.name),
+            (true, true) => format!("Profile: {}. Click to sign in to sync or switch profiles.", p.name),
+            (false, false) => format!("Signed in as {email}"),
+            (false, true) => "Sign in to sync".into(),
+        };
+        serde_json::json!({"show": true, "name": p.name, "initial": initial, "color": p.color, "onColor": look::on_accent(&p.color), "sync": state, "title": title})
     }
 
     /// Profiles section of the settings page.
@@ -557,15 +730,17 @@ impl App {
             .iter()
             .map(|p| {
                 let current = p.id == profiles::current_id();
+                let email = if current { self.sync.email().to_string() } else { crate::sync::State::load(&profiles::dir(&base, &p.id)).email };
                 serde_json::json!({
                     "id": p.id, "name": p.name, "color": p.color, "default": p.id == profiles::DEFAULT_ID,
                     "current": current, "running": current || crate::agent::running(&profiles::dir(&base, &p.id)),
+                    "email": email,
                 })
             })
             .collect();
         serde_json::json!({
             "supported": profiles::supported(), "note": if profiles::supported() { "" } else { profiles::UNSUPPORTED_NOTE },
-            "current": profiles::current_id(), "list": list, "status": self.profile_status,
+            "current": profiles::current_id(), "list": list, "status": self.profile_status, "sync": self.sync.api.is_some(),
         })
     }
 
@@ -592,8 +767,10 @@ impl App {
         let msg = match m.k.as_str() {
             "add" => match reg.add(&m.data, &m.url) {
                 Some(p) => {
-                    let s = saved(&reg, format!("Added {}. It opens in its own window.", p.name));
-                    if let Err(e) = profiles::open(&p.id) {
+                    // `on`: "Link a Google account" was ticked, the new window starts the sign-in.
+                    let link = m.on && self.sync.api.is_some();
+                    let s = saved(&reg, if link { format!("Added {}. Sign in with Google in its window.", p.name) } else { format!("Added {}. It opens in its own window.", p.name) });
+                    if let Err(e) = if link { profiles::open_signin(&p.id) } else { profiles::open(&p.id) } {
                         format!("Added {}. {e}", p.name)
                     } else {
                         s
@@ -602,6 +779,16 @@ impl App {
                 None => "Type a name for the new profile.".into(),
             },
             "open" => match profiles::open(id) {
+                Ok(()) => String::new(),
+                Err(e) => e,
+            },
+            // "Link Google account" on a profile row: this window signs in itself, another
+            // profile is opened (or brought to the front) and starts its own sign-in.
+            "signin" if id == profiles::current_id() => {
+                self.sync_action("signin", "", false);
+                String::new()
+            }
+            "signin" => match profiles::open_signin(id) {
                 Ok(()) => String::new(),
                 Err(e) => e,
             },
@@ -707,29 +894,69 @@ impl App {
         format!("Copied {} from {}.", done.join(", "), src.name)
     }
 
+    /// Toolbar profile chip: this profile's Google account and sync, then the profiles.
     fn profile_menu(&mut self) {
         self.refresh_profiles();
-        let reg = profiles::Registry::load(&profiles::current_base());
-        let ok = profiles::supported();
-        let menu = muda::Menu::new();
-        for p in &reg.profiles {
-            let current = p.id == profiles::current_id();
-            let _ = menu.append(&muda::CheckMenuItem::with_id(format!("profile:open:{}", p.id), &p.name, ok, current, None));
-        }
-        let _ = menu.append_items(&[
-            &muda::PredefinedMenuItem::separator(),
-            &muda::MenuItem::with_id("profile:add", "Add profile…", ok, None),
-            &muda::MenuItem::with_id("profile:manage", "Manage profiles…", true, None),
-        ]);
-        self.popup(&menu);
+        let mut lines = self.sync.menu_lines();
+        lines.push(Line::Sep);
+        lines.extend(self.profile_lines());
+        self.popup_lines(&lines);
     }
 
-    /// `profile:open:<id>`, `profile:add`, `profile:manage`.
+    /// Profiles with their linked Google account, "Link a Google account" per other profile
+    /// (opens it and starts its sign-in: one profile = one account), add and manage.
+    pub fn profile_lines(&self) -> Vec<Line> {
+        let base = profiles::current_base();
+        let reg = profiles::Registry::load(&base);
+        let ok = profiles::supported();
+        let email_of = |p: &profiles::Profile| {
+            if p.id == profiles::current_id() {
+                self.sync.email().to_string()
+            } else {
+                crate::sync::State::load(&profiles::dir(&base, &p.id)).email
+            }
+        };
+        let mut lines = Vec::new();
+        let mut link = Vec::new();
+        for p in &reg.profiles {
+            let current = p.id == profiles::current_id();
+            let email = email_of(p);
+            let label = if email.is_empty() { format!("{} · not signed in", p.name) } else { format!("{} · {email}", p.name) };
+            lines.push(Line::Check(format!("profile:open:{}", p.id), label, current, ok));
+            if !current && ok && self.sync.api.is_some() {
+                let text = if email.is_empty() { format!("{}…", p.name) } else { format!("{} (now {email})…", p.name) };
+                link.push(Line::Item(format!("profile:signin:{}", p.id), text, true));
+            }
+        }
+        lines.push(Line::Sep);
+        if !link.is_empty() {
+            lines.push(Line::Sub("Link a Google account to".into(), link));
+        }
+        lines.push(Line::Item("profile:add".into(), "Add profile…".into(), ok));
+        lines.push(Line::Item("profile:manage".into(), "Manage profiles…".into(), true));
+        lines
+    }
+
+    /// `profile:open:<id>`, `profile:signin:<id>`, `profile:add`, `profile:manage`.
     fn on_profile_menu(&mut self, rest: &str) {
         match rest {
             "add" => self.open_settings_at("profiles-add"),
             "manage" => self.open_settings_at("profiles"),
             r => {
+                if let Some(id) = r.strip_prefix("signin:") {
+                    let res = if id == profiles::current_id() {
+                        self.sync_action("signin", "", false);
+                        Ok(())
+                    } else {
+                        profiles::open_signin(id)
+                    };
+                    if let Err(e) = res {
+                        self.profile_status = e;
+                        self.open_settings_at("profiles");
+                        self.render_settings();
+                    }
+                    return;
+                }
                 let Some(id) = r.strip_prefix("open:") else { return };
                 if id == profiles::current_id() {
                     return;
@@ -744,7 +971,7 @@ impl App {
     }
 
     /// Opens (or switches to) Settings and scrolls to a section.
-    fn open_settings_at(&mut self, section: &str) {
+    pub fn open_settings_at(&mut self, section: &str) {
         match self.tabs.iter().position(|t| t.url.starts_with(crate::SETTINGS) && !t.private) {
             Some(i) => {
                 self.switch_to(i);
@@ -753,6 +980,24 @@ impl App {
                 }
             }
             None => self.new_tab(&format!("{}#{section}", crate::SETTINGS)),
+        }
+    }
+}
+
+/// Adds [`Line`]s to a muda menu or submenu through `add`.
+pub fn append_lines(add: &mut dyn FnMut(&dyn muda::IsMenuItem), lines: &[Line]) {
+    for l in lines {
+        match l {
+            Line::Item(id, text, on) => add(&muda::MenuItem::with_id(id.as_str(), text, *on, None)),
+            Line::Check(id, text, checked, on) => add(&muda::CheckMenuItem::with_id(id.as_str(), text, *on, *checked, None)),
+            Line::Sep => add(&muda::PredefinedMenuItem::separator()),
+            Line::Sub(text, inner) => {
+                let sub = muda::Submenu::new(text, true);
+                append_lines(&mut |i| {
+                    let _ = sub.append(i);
+                }, inner);
+                add(&sub);
+            }
         }
     }
 }

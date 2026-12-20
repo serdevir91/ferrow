@@ -47,10 +47,11 @@ window.addEventListener('error',function(e){var el=e.target,k=el&&K[el.tagName];
 var u=el.currentSrc||el.src||el.href||el.data;if(typeof u!=='string'||!/^https?:/.test(u))return;n++;q.push([u,k]);if(!t)t=setTimeout(send,300)},true);})();"#;
 
 /// Find bar inside the page (shadow DOM, CSS Custom Highlights; window.find on older WebKit).
+/// Glass card that slides in; follows the light/dark appearance; no motion with reduced motion.
 const FIND_JS: &str = r#"(function(){var F=window.__ferrowFind;if(!F){
 var h=document.createElement('div');h.style.cssText='all:initial;position:fixed;top:10px;right:18px;z-index:2147483647';
 var r=h.attachShadow({mode:'closed'});
-r.innerHTML='<style>div{display:flex;gap:4px;align-items:center;background:#1f2226;color:#eceef1;font:13px -apple-system,system-ui,sans-serif;padding:6px 8px;border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.35)}input{width:220px;height:26px;border:1px solid #38bdf8;border-radius:7px;background:#15171a;color:#eceef1;padding:0 8px;outline:none;font:inherit}button{all:unset;cursor:default;width:24px;height:24px;display:grid;place-items:center;border-radius:6px;color:#eceef1}button:hover{background:#2b2f35}span{color:#8a9099;min-width:70px;text-align:center}</style><div><input placeholder="Find in page" spellcheck="false"><span></span><button title="Previous (Shift+Cmd+G)">&#9650;</button><button title="Next (Cmd+G)">&#9660;</button><button title="Close (Esc)">&#10005;</button></div>';
+r.innerHTML='<style>div{display:flex;gap:4px;align-items:center;background:rgba(31,34,38,.74);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);color:#eceef1;font:13px -apple-system,system-ui,sans-serif;padding:6px 8px;border-radius:10px;border:1px solid rgba(255,255,255,.08);box-shadow:0 10px 30px -8px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06);animation:in .32s cubic-bezier(.34,1.45,.64,1)}@keyframes in{from{opacity:0;transform:translateY(-10px) scale(.97)}}input{width:220px;height:26px;border:1px solid rgba(56,189,248,.8);border-radius:7px;background:rgba(0,0,0,.25);color:inherit;padding:0 8px;outline:none;font:inherit;transition:box-shadow .25s}input:focus{box-shadow:0 0 0 3px rgba(56,189,248,.25)}button{all:unset;cursor:default;width:24px;height:24px;display:grid;place-items:center;border-radius:6px;color:inherit;transition:background-color .18s}button:hover{background:rgba(255,255,255,.1)}span{color:#8a9099;min-width:70px;text-align:center}@media (prefers-color-scheme:light){div{background:rgba(250,251,252,.78);color:#1b1d21;border-color:rgba(0,0,0,.08)}input{background:rgba(255,255,255,.7)}button:hover{background:rgba(0,0,0,.06)}span{color:#646a73}}@media (prefers-reduced-motion:reduce){div{animation:none}}</style><div><input placeholder="Find in page" spellcheck="false"><span></span><button title="Previous (Shift+Cmd+G)">&#9650;</button><button title="Next (Cmd+G)">&#9660;</button><button title="Close (Esc)">&#10005;</button></div>';
 var st=document.createElement('style');st.textContent='::highlight(ferrow-find){background:#fde68a;color:#111}::highlight(ferrow-find-cur){background:#fb923c;color:#111}';
 var i=r.querySelector('input'),s=r.querySelector('span'),b=r.querySelectorAll('button'),R=[],cur=-1,HL=!!(window.Highlight&&window.CSS&&CSS.highlights);
 function clear(){R=[];cur=-1;if(HL){CSS.highlights.delete('ferrow-find');CSS.highlights.delete('ferrow-find-cur')}}
@@ -145,6 +146,9 @@ struct State {
     zoom: HashMap<u32, f64>,
     probe: Option<String>,
     menu: Option<Menu>,
+    /// Menu bar "Account": this profile's Google account + the profiles; lines last shown.
+    account: Option<Submenu>,
+    account_lines: Option<Vec<crate::sync_ui::Line>>,
 }
 
 thread_local! {
@@ -587,16 +591,75 @@ pub fn build_menu() {
         let _ = w.append(&PredefinedMenuItem::bring_all_to_front(None));
     }
     let help = Submenu::with_items("Help", true, &[&item("help", "Ferrow on GitHub", None)]);
+    // Filled by `set_account_menu` (sign in to sync, account, profiles).
+    let account = Submenu::new("Account", true);
     let (Ok(app), Ok(file), Ok(edit), Ok(view), Ok(history), Ok(window), Ok(help)) = (app, file, edit, view, history, window, help)
     else {
         eprintln!("ferrow: menu could not be built");
         return;
     };
-    let Ok(menu) = Menu::with_items(&[&app, &file, &edit, &view, &history, &window, &help]) else { return };
+    let Ok(menu) = Menu::with_items(&[&app, &file, &edit, &view, &history, &account, &window, &help]) else { return };
     menu.init_for_nsapp();
     window.set_as_windows_menu_for_nsapp();
     help.set_as_help_menu_for_nsapp();
-    ST.with(|s| s.borrow_mut().menu = Some(menu));
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        s.menu = Some(menu);
+        s.account = Some(account);
+        s.account_lines = None;
+    });
+}
+
+/// Native glass: an `NSVisualEffectView` (behind-window blur, sidebar material) at the bottom of
+/// the window's content view, under every webview. Only the chrome webviews are transparent, so
+/// it shows through the toolbar, tab list, sidebar strip and nowhere else. It is not a webview and
+/// never moves: the layout rule (no overlapping webviews, rects from `layout::compute`) still holds.
+pub fn vibrancy(window: &tao::window::Window) -> bool {
+    use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowOrderingMode};
+    use tao::platform::macos::WindowExtMacOS;
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    // SAFETY: tao's content view lives as long as the window; we only add a subview on the main thread.
+    let Some(view) = (unsafe { (window.ns_view() as *const NSView).as_ref() }) else { return false };
+    let fx = NSVisualEffectView::initWithFrame(mtm.alloc(), view.bounds());
+    fx.setMaterial(NSVisualEffectMaterial::Sidebar);
+    fx.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+    fx.setState(NSVisualEffectState::FollowsWindowActiveState);
+    fx.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    view.addSubview_positioned_relativeTo(&fx, NSWindowOrderingMode::Below, None);
+    true
+}
+
+/// True once the menu bar exists and its "Account" menu was filled.
+pub fn account_menu_ready() -> bool {
+    ST.with(|s| {
+        let s = s.borrow();
+        s.account.is_none() || s.account_lines.is_some()
+    })
+}
+
+/// Rebuilds the menu bar "Account" menu when its lines changed.
+pub fn set_account_menu(lines: Vec<crate::sync_ui::Line>) {
+    use muda::MenuItemKind as K;
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.account_lines.as_ref() == Some(&lines) {
+            return;
+        }
+        let Some(sub) = s.account.clone() else { return };
+        for k in sub.items() {
+            let _ = match &k {
+                K::MenuItem(i) => sub.remove(i),
+                K::Submenu(i) => sub.remove(i),
+                K::Predefined(i) => sub.remove(i),
+                K::Check(i) => sub.remove(i),
+                K::Icon(i) => sub.remove(i),
+            };
+        }
+        crate::shell::append_lines(&mut |i| {
+            let _ = sub.append(i);
+        }, &lines);
+        s.account_lines = Some(lines);
+    });
 }
 
 /// `--update-marker <path>`: tell the updating Ferrow that this one started.
