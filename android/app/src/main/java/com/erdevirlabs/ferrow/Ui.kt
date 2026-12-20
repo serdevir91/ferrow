@@ -63,6 +63,9 @@ data class Palette(
 
 /** Small view helpers shared by the activities (no androidx). */
 class Ui(val ctx: Activity, val pal: Palette) {
+    /** [systemBars] ran once: later colour changes fade. */
+    private var barsSet = false
+
     fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), ctx.resources.displayMetrics).toInt()
 
     fun round(color: Int, radius: Int, stroke: Int = 0, strokeColor: Int = 0) = GradientDrawable().apply {
@@ -89,6 +92,7 @@ class Ui(val ctx: Activity, val pal: Palette) {
             background = ripple(radius = sizeDp / 2)
             isClickable = true
             setOnClickListener { onClick() }
+            Motion.press(this, 0.86f)
         }
     }
 
@@ -105,13 +109,31 @@ class Ui(val ctx: Activity, val pal: Palette) {
         views.forEach { addView(it) }
     }
 
-    fun dialog(): AlertDialog.Builder = AlertDialog.Builder(ctx,
-        if (pal.light) android.R.style.Theme_DeviceDefault_Light_Dialog_Alert else android.R.style.Theme_DeviceDefault_Dialog_Alert)
+    /** Alert dialog on a glass card (radius 10, no outline) with the screen behind it blurred where the device can. */
+    fun dialog(): AlertDialog.Builder = object : AlertDialog.Builder(ctx,
+        if (pal.light) android.R.style.Theme_DeviceDefault_Light_Dialog_Alert else android.R.style.Theme_DeviceDefault_Dialog_Alert) {
+        override fun create(): AlertDialog = super.create().also { d ->
+            val w = d.window ?: return@also
+            val blurred = Glass.blurBehind(w, this@Ui)
+            w.setBackgroundDrawable(android.graphics.drawable.InsetDrawable(
+                Glass.surface(this@Ui, pal.card, opacity = Glass.opacity(pal, blurred)), dp(16), dp(24), dp(16), dp(24)))
+            w.setDimAmount(if (blurred) 0.28f else 0.5f)
+        }
+    }
 
     /** Colors the system bars and pads [root] for them (edge to edge on Android 15+). */
     fun systemBars(root: View, statusColor: Int = pal.bar, navColor: Int = pal.bar) {
-        @Suppress("DEPRECATION") ctx.window.statusBarColor = statusColor
-        @Suppress("DEPRECATION") ctx.window.navigationBarColor = navColor
+        // Later colour changes fade (ArgbEvaluator); the first call sets them at once (no fade from the theme default
+        // at every start). Android 15+ draws the bars over our own root background instead.
+        if (Build.VERSION.SDK_INT < 35) {
+            @Suppress("DEPRECATION") val w = ctx.window
+            if (!barsSet) { @Suppress("DEPRECATION") run { w.statusBarColor = statusColor; w.navigationBarColor = navColor } }
+            else {
+                @Suppress("DEPRECATION") Motion.color(w.statusBarColor, statusColor) { @Suppress("DEPRECATION") w.statusBarColor = it }
+                @Suppress("DEPRECATION") Motion.color(w.navigationBarColor, navColor) { @Suppress("DEPRECATION") w.navigationBarColor = it }
+            }
+            barsSet = true
+        }
         if (Build.VERSION.SDK_INT >= 30) {
             val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             ctx.window.insetsController?.setSystemBarsAppearance(if (pal.light) mask else 0, mask)

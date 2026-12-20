@@ -42,7 +42,7 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
     val view = LinearLayout(ui.ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setBackgroundColor(pal.bar)
+        // No own fill: it sits on the chrome group's glass bar surface (MainActivity).
         setPadding(0, ui.dp(4), 0, 0)
         addView(scroll, LinearLayout.LayoutParams(0, ui.dp(40), 1f))
         // Ferrow look: "+" is a small accent disc, not a bare icon.
@@ -51,6 +51,10 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
             layoutParams = LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)).apply { setMargins(ui.dp(4), 0, ui.dp(10), 0) }
         })
     }
+
+    /** Tab that was current and tabs that were there at the last [refresh]: new ones grow in, a new current one fades its tint in. */
+    private var lastActive: Tab? = null
+    private val known = HashSet<Tab>()
 
     // Drag state: index the dragged chip started at and where it is now.
     private var dragFrom = -1
@@ -63,7 +67,17 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
     fun refresh() {
         if (dragFrom >= 0) return
         chips.removeAllViews()
-        host.tabs.forEachIndexed { i, t -> chips.addView(chip(i, t)) }
+        val first = known.isEmpty()
+        host.tabs.forEachIndexed { i, t ->
+            val c = chip(i, t)
+            chips.addView(c)
+            if (!first && t !in known && Motion.on) {
+                c.alpha = 0f; c.scaleX = 0.7f; c.scaleY = 0.7f
+                c.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(340).setInterpolator(Motion.spring).start()
+            }
+        }
+        known.clear(); known.addAll(host.tabs)
+        lastActive = host.tabs.getOrNull(host.active)
         scrollToActive()
     }
 
@@ -93,14 +107,25 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             // Capsules: the current tab is tinted with the accent (no outline), the rest are quiet.
-            background = if (isActive) ui.ripple(ui.round(ui.tint(pal.accent, 0x24), 17), 17)
-                else ui.ripple(ui.round(ui.tint(pal.fg, 0x0A), 17), 17)
+            val quiet = ui.tint(pal.fg, 0x0A)
+            val lit = ui.tint(pal.accent, 0x24)
+            val fill = ui.round(if (isActive) lit else quiet, 17)
+            background = ui.ripple(fill, 17)
+            // A tab that just became current fades its tint in instead of jumping.
+            if (isActive && lastActive != null && t !== lastActive) Motion.color(quiet, lit) { fill.setColor(it) }
             addView(icon)
             addView(title, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = ui.dp(if (isActive || t.locked) 0 else 10) })
             if (t.locked) addView(ui.icon(R.drawable.ic_lock, if (isActive) 32 else 26, 9, pal.accent, "Locked tab, tap to unlock") { host.toggleLock(host.tabs.indexOf(t)) })
-            else if (isActive) addView(ui.icon(R.drawable.ic_close, 32, 9, pal.dim, "Close tab") { host.closeTab(host.tabs.indexOf(t)) })
+            else if (isActive) addView(ui.icon(R.drawable.ic_close, 32, 9, pal.dim, "Close tab") {
+                // The capsule folds away, then the tab closes.
+                if (!Motion.on) { host.closeTab(host.tabs.indexOf(t)); return@icon }
+                isEnabled = false
+                animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(160).setInterpolator(Motion.exit)
+                    .withEndAction { host.closeTab(host.tabs.indexOf(t)) }.start()
+            })
             contentDescription = "Tab: " + t.label(host.homeUrl) + (if (t.locked) " (locked)" else "") + if (isActive) " (current)" else ""
             setOnClickListener { host.switchTo(host.tabs.indexOf(t)) }
+            Motion.press(this, 0.95f)
             setOnLongClickListener { v ->
                 dragFrom = host.tabs.indexOf(t)
                 dragNow = dragFrom
