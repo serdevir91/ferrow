@@ -190,9 +190,20 @@ try:
     check(wait(lambda: any(h.get("p") == SECRET and h["u"] == "ada@example.com" for h in hits)), "the page got user and password")
     f.shot("fill-page")
     # 2. Agents cannot look at the filled page until it loads again.
-    for t, args in (("read_page", {}), ("evaluate", {"script": "return document.querySelector('[name=pw]').value"}), ("screenshot", {}), ("find", {"text": "Password"})):
+    for t, args in (("read_page", {}), ("evaluate", {"script": "return document.querySelector('[name=pw]').value"}), ("screenshot", {}), ("find", {"text": "Password"}),
+                    ("network_log", {}), ("console_logs", {}), ("wait_for", {"text": "Shop", "timeout": 1}), ("click", {"text": "Sign in"}),
+                    ("type", {"field": "Email", "text": "x"}), ("press_key", {"key": "Tab"}), ("hover", {"text": "Sign in"}), ("scroll", {"direction": "down"})):
         r = f.tool(t, **args)
         check(r.startswith("error") and SECRET not in r, f"agent {t} is refused on a filled page")
+    # Going back may bring the filled document back as it was.
+    f.tool("navigate", url=f"{BASE}/done")
+    check("Signed in" in f.tool("read_page"), "the agent works on the next page")
+    for step in ("go_back", "go_forward", "go_back"):
+        f.tool(step)
+    time.sleep(1)
+    r = f.tool("evaluate", script="return 'value:'+document.querySelector('[name=pw]').value")
+    s = f.tool("screenshot")
+    check(SECRET not in r and SECRET not in f.tool("read_page") and (s.startswith("error") or r.strip() == '"value:"'), f"nothing to read after going back ({r[:60]})")
     f.tool("reload")
     time.sleep(2)
     f.lines.clear()

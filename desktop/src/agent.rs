@@ -783,6 +783,10 @@ fn run_tool(proxy: &EventLoopProxy<Ev>, name: &str, a: &Value) -> Value {
                 }
             }
             "screenshot" => {
+                // Going back can bring a filled document back as it was: ask the page as well.
+                if eval(proxy, tab, "return 1".into()).is_err_and(|e| e == FILLED) {
+                    return Err(FILLED.into());
+                }
                 let v = call(proxy, Cmd::Screenshot(tab), Duration::from_secs(20))?;
                 json!({"content": [{"type": "image", "data": v["png"], "mimeType": "image/png"}]})
             }
