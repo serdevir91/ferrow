@@ -414,7 +414,7 @@
         try { href = G.parent !== G ? String(parent.location.href) : href; } catch (e) { return false; }
       }
       const t = list => list.some(s => R(s).test(href));
-      const ok = t(g.m) && !t(g.x) && (!g.ig.length || t(g.ig)) && !t(g.xg);
+      const ok = (g.h == null || t(g.h)) && t(g.m) && !t(g.x) && (!g.ig.length || t(g.ig)) && !t(g.xg);
       if (ok && !hello) { hello = true; post({ t: 'hello', url: href }).catch(() => {}); }
       return ok;
     };

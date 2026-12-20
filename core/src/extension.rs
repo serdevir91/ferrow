@@ -179,6 +179,9 @@ pub struct ContentScript {
     pub match_about_blank: bool,
     /// `world: "MAIN"`: runs in the page's own JavaScript world, without the extension API.
     pub main_world: bool,
+    /// Registered scripts (`scripting.registerContentScripts`) only run where the extension
+    /// has host access (Chrome); `None` for the manifest's own scripts.
+    pub host_limit: Option<Vec<MatchPattern>>,
 }
 
 impl ContentScript {
@@ -201,6 +204,7 @@ impl ContentScript {
             match_about_blank: c.get("match_about_blank").and_then(Value::as_bool).unwrap_or(false)
                 || c.get("match_origin_as_fallback").and_then(Value::as_bool).unwrap_or(false),
             main_world: c.get("world").and_then(Value::as_str) == Some("MAIN"),
+            host_limit: None,
         }
     }
 
@@ -221,7 +225,8 @@ impl ContentScript {
 
     /// Whether this entry runs on `url` (top-level check; about:blank frames are handled in JS).
     pub fn applies(&self, url: &str) -> bool {
-        self.matches.iter().any(|m| m.matches(url))
+        self.host_limit.as_ref().is_none_or(|l| l.iter().any(|m| m.matches(url)))
+            && self.matches.iter().any(|m| m.matches(url))
             && !self.exclude_matches.iter().any(|m| m.matches(url))
             && (self.include_globs.is_empty() || self.include_globs.iter().any(|g| glob_with(g, url, true)))
             && !self.exclude_globs.iter().any(|g| glob_with(g, url, true))
@@ -235,6 +240,7 @@ impl ContentScript {
             "ig": self.include_globs.iter().map(|g| glob_js_regex(g)).collect::<Vec<_>>(),
             "xg": self.exclude_globs.iter().map(|g| glob_js_regex(g)).collect::<Vec<_>>(),
             "blank": self.match_about_blank,
+            "h": self.host_limit.as_ref().map(|l| l.iter().map(MatchPattern::js_regex).collect::<Vec<_>>()),
         })
     }
 }
@@ -270,7 +276,10 @@ pub struct Manifest {
     pub raw: Value,
     pub version: u8,
     pub name: String,
+    /// The manifest's content scripts, then registered ones (see `add_registered`).
     pub content_scripts: Vec<ContentScript>,
+    /// How many of `content_scripts` come from manifest.json.
+    pub static_scripts: usize,
     pub background: Background,
     pub popup: Option<String>,
     pub options: Option<String>,
@@ -300,7 +309,7 @@ impl Manifest {
         let version = raw.get("manifest_version").and_then(Value::as_u64).unwrap_or(2) as u8;
         let s = |k: &str| raw.get(k).and_then(Value::as_str).map(str::to_string);
         let pats = |v: Option<&Value>| strs(v).iter().filter_map(|p| MatchPattern::parse(p)).collect::<Vec<_>>();
-        let content_scripts = raw.get("content_scripts").and_then(Value::as_array).map(|a| a.iter().map(ContentScript::from_manifest).collect()).unwrap_or_default();
+        let content_scripts: Vec<ContentScript> = raw.get("content_scripts").and_then(Value::as_array).map(|a| a.iter().map(ContentScript::from_manifest).collect()).unwrap_or_default();
         let bg = raw.get("background");
         let background = if let Some(w) = bg.and_then(|b| b.get("service_worker")).and_then(Value::as_str) {
             Background::Worker(clean_path(w), bg.and_then(|b| b.get("type")).and_then(Value::as_str) == Some("module"))
@@ -370,6 +379,7 @@ impl Manifest {
         Manifest {
             version,
             name: s("name").unwrap_or_default(),
+            static_scripts: content_scripts.len(),
             content_scripts,
             background,
             popup,
@@ -403,7 +413,19 @@ impl Manifest {
     /// Whether the extension may read pages at `url` without CORS (host permissions or
     /// content-script matches, as Chrome grants both).
     pub fn has_host(&self, url: &str) -> bool {
-        self.host_permissions.iter().chain(self.content_scripts.iter().flat_map(|c| c.matches.iter())).any(|m| m.matches(url))
+        self.host_patterns().any(|m| m.matches(url))
+    }
+
+    /// Host permissions plus the manifest's content-script matches (not registered scripts).
+    fn host_patterns(&self) -> impl Iterator<Item = &MatchPattern> {
+        self.host_permissions.iter().chain(self.content_scripts[..self.static_scripts].iter().flat_map(|c| c.matches.iter()))
+    }
+
+    /// Adds scripts registered with `chrome.scripting.registerContentScripts` (Chrome format),
+    /// limited to the hosts the extension has access to.
+    pub fn add_registered(&mut self, list: &[Value]) {
+        let limit: Vec<MatchPattern> = self.host_patterns().cloned().collect();
+        self.content_scripts.extend(list.iter().map(|c| ContentScript { host_limit: Some(limit.clone()), ..ContentScript::from_registered(c) }));
     }
 
     /// Readable permission lines for the install question.
@@ -862,6 +884,18 @@ mod tests {
         assert!(c.applies("https://b.example.com/p") && !c.applies("https://a.example.com/p"));
         let d = ContentScript::from_registered(&json!({"id": "x", "matches": ["<all_urls>"], "js": ["m.js"], "world": "MAIN"}));
         assert!(d.main_world && d.run_at == RunAt::Idle && !d.all_frames);
+        // A registered <all_urls> script must not widen the extension's host access.
+        let mut m = Manifest::parse(json!({"manifest_version": 3, "name": "a", "permissions": ["scripting"], "host_permissions": ["https://example.com/*"]}));
+        m.add_registered(&[json!({"id": "all", "matches": ["<all_urls>"], "js": ["a.js"]})]);
+        assert!(!m.has_host("https://other.test/"));
+        assert!(m.has_host("https://example.com/x"));
+        let r = &m.content_scripts[m.static_scripts];
+        assert!(r.applies("https://example.com/x") && !r.applies("https://other.test/"));
+        assert_eq!(r.js_guard()["h"].as_array().map(Vec::len), Some(1));
+        let none = Manifest::parse(json!({"manifest_version": 3, "name": "b", "permissions": ["scripting"]}));
+        let mut none = none;
+        none.add_registered(&[json!({"id": "all", "matches": ["<all_urls>"], "js": ["a.js"]})]);
+        assert!(!none.content_scripts[0].applies("https://example.com/"));
     }
 
     #[test]

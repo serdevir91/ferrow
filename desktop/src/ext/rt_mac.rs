@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use block2::{DynBlock, RcBlock};
-use ferrow_core::extension::{self as fx, Background, ContentScript, Manifest, RunAt};
+use ferrow_core::extension::{self as fx, Background, Manifest, RunAt};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -359,7 +359,7 @@ fn starts_strict(src: &str) -> bool {
 /// Guard of a MAIN-world entry (no shim there): the same test as `__ferrowExt.go`.
 fn main_guard(g: &Value) -> String {
     format!(
-        "if(!(function(g){{var h=String(location.href);if(/^(about:|data:|blob:|javascript:)/.test(h)){{if(!g.blank)return false;try{{h=window.parent!==window?String(parent.location.href):h}}catch(e){{return false}}}}var t=function(l){{return l.some(function(s){{return new RegExp(s).test(h)}})}};return t(g.m)&&!t(g.x)&&(!g.ig.length||t(g.ig))&&!t(g.xg)}})({g}))throw new Error('Ferrow: content script not for this page');"
+        "if(!(function(g){{var h=String(location.href);if(/^(about:|data:|blob:|javascript:)/.test(h)){{if(!g.blank)return false;try{{h=window.parent!==window?String(parent.location.href):h}}catch(e){{return false}}}}var t=function(l){{return l.some(function(s){{return new RegExp(s).test(h)}})}};return (g.h==null||t(g.h))&&t(g.m)&&!t(g.x)&&(!g.ig.length||t(g.ig))&&!t(g.xg)}})({g}))throw new Error('Ferrow: content script not for this page');"
     )
 }
 
@@ -403,7 +403,7 @@ fn build_scripts(l: &Loaded) -> Vec<Retained<WKUserScript>> {
 /// with `scripting.registerContentScripts` (Chrome format), after the manifest's own.
 pub fn load(id: &str, dir: PathBuf, dynamic: &[Value]) -> Result<Arc<Loaded>, String> {
     let mut m = Manifest::load(&dir).ok_or("manifest.json is missing or broken")?;
-    m.content_scripts.extend(dynamic.iter().map(ContentScript::from_registered));
+    m.add_registered(dynamic);
     let lang = ui_language();
     let msgs = fx::messages(&dir, m.default_locale.as_deref(), &lang);
     let l = Arc::new(Loaded { id: id.to_string(), dir, m, msgs });
@@ -419,7 +419,7 @@ pub fn load(id: &str, dir: PathBuf, dynamic: &[Value]) -> Result<Arc<Loaded>, St
 pub fn set_dynamic(id: &str, dynamic: &[Value]) {
     let Some(old) = get(id) else { return };
     let Some(mut m) = Manifest::load(&old.dir) else { return };
-    m.content_scripts.extend(dynamic.iter().map(ContentScript::from_registered));
+    m.add_registered(dynamic);
     let l = Arc::new(Loaded { id: id.to_string(), dir: old.dir.clone(), m, msgs: old.msgs.clone() });
     if let Ok(mut map) = loaded().lock() {
         map.insert(id.to_string(), l.clone());
