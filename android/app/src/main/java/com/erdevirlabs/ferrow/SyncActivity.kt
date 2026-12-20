@@ -41,6 +41,7 @@ open class SyncActivity : Activity() {
         setContentView(root)
         ui.systemBars(root)
         build()
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_SIGNIN, false) && Sync.available && !Sync.signedIn) signIn()
     }
 
     override fun onResume() { super.onResume(); Sync.addListener(refresh); rebuild() }
@@ -63,6 +64,7 @@ open class SyncActivity : Activity() {
         val status = when {
             Sync.busy -> "Syncing…"
             Sync.error().isNotEmpty() -> Sync.error() + if (last > 0) "\nLast sync " + DateUtils.getRelativeTimeSpanString(last) else ""
+            last > 0 && System.currentTimeMillis() - last < 60_000 -> "Last sync just now"
             last > 0 -> "Last sync " + DateUtils.getRelativeTimeSpanString(last)
             else -> "Not synced yet"
         }
@@ -139,7 +141,7 @@ open class SyncActivity : Activity() {
                 val b = f.result
                 if (b.getString(AccountManager.KEY_AUTHTOKEN).isNullOrEmpty()) "Google did not give access" else null
             } catch (e: android.accounts.OperationCanceledException) { "Sign-in cancelled"
-            } catch (e: Exception) { "Sign-in failed: ${e.message ?: e.javaClass.simpleName}" }
+            } catch (e: Exception) { Sync.signInError(e) }
             if (isFinishing) return@getAuthToken
             if (err != null) toast(err) else { Sync.signIn(account.name); toast("Signed in as ${account.name}") }
             rebuild()
@@ -236,5 +238,9 @@ open class SyncActivity : Activity() {
         item(title, subtitle, sw) { sw.isChecked = !sw.isChecked; set(sw.isChecked) }
     }
 
-    companion object { private const val REQ_ACCOUNT = 41 }
+    companion object {
+        private const val REQ_ACCOUNT = 41
+        /** Boolean extra: start the Google account picker right away when not signed in. */
+        const val EXTRA_SIGNIN = "ferrow.signin"
+    }
 }
