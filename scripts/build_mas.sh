@@ -73,4 +73,7 @@ codesign --force --timestamp=none --sign "Apple Distribution: Soner Erdevir ($TE
 codesign --verify --strict $APP
 PKG=$OUT/Ferrow-$V-$B.pkg
 productbuild --component $APP /Applications --sign "3rd Party Mac Developer Installer: Soner Erdevir ($TEAM)" $PKG >/dev/null
+# The signed app has the real bundle id: do not leave it where LaunchServices could pick it for links.
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$ROOT/$APP" 2>/dev/null || true
+rm -rf $APP
 pkgutil --check-signature $PKG | sed -n 2p; ls -la $PKG
