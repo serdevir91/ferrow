@@ -125,7 +125,7 @@ class Ferrow:
     def tool(self, name, **args):
         """Result text of an agent tool, or `error: ...`."""
         if not self.mcp:
-            self.mcp = subprocess.Popen([a.exe, "--mcp"], env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            self.mcp = subprocess.Popen([a.exe, "--mcp"], env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
             self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})
         r = self.rpc("tools/call", {"name": name, "arguments": args})
         text = " ".join(c.get("text", c["type"]) for c in r["content"])

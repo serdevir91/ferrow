@@ -176,6 +176,7 @@ def switch_off(exe, check):
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows: the console code page has no emoji
     ap = argparse.ArgumentParser()
     ap.add_argument("exe")
     ap.add_argument("--port", type=int, default=0)
@@ -195,7 +196,7 @@ def main() -> int:
         if a.cold or (Path(os.environ["FERROW_DATA"]) / "bridge.json").exists():
             break
         time.sleep(0.2)
-    p = subprocess.Popen([a.exe, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    p = subprocess.Popen([a.exe, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
     n = 0
 
     def call(method, params=None):

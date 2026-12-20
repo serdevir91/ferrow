@@ -3,7 +3,7 @@
 //! `<data>/ui-test` is read and deleted, one command per line:
 //! `ui <JSON>` (toolbar message), `menu <JS>` / `settings-js <JS>` (run in that page),
 //! `settings [section]`, `pointer x,y` (right-click menus open there, CSS px in the toolbar view),
-//! `hold` (menus stay open while the window is not active).
+//! `hold` (menus stay open while the window is not active), `size w,h` (main window).
 
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
@@ -43,6 +43,11 @@ impl App {
                     let at = self.button_anchor(&format!("{arg},0,0")).rect;
                     if let Ok(mut p) = crate::popup::POINTER.lock() {
                         *p = Some((at.x, at.y));
+                    }
+                }
+                "size" => {
+                    if let Some((w, h)) = arg.split_once(',').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))) {
+                        self.window.set_inner_size(tao::dpi::LogicalSize::<f64>::new(w, h));
                     }
                 }
                 "hold" => crate::popup::HOLD.store(true, Ordering::Relaxed),
