@@ -314,11 +314,47 @@ pub fn profile_args() -> Vec<String> {
 /// Every webview of this profile is built through this (tabs, chrome views, panel).
 pub fn builder(b: wry::WebViewBuilder<'_>) -> wry::WebViewBuilder<'_> {
     #[cfg(target_os = "macos")]
+    let b = b.with_user_agent(user_agent());
+    #[cfg(target_os = "macos")]
     if let Some(id) = current_store() {
         use wry::WebViewBuilderExtDarwin;
         return b.with_data_store_identifier(id);
     }
     b
+}
+
+/// WKWebView's own user agent stops after "(KHTML, like Gecko)". Sites that look for a Safari version then call the
+/// browser outdated (YouTube Studio shows its "unsupported browser" page), so tabs send what Safari on this Mac sends:
+/// it is the same engine.
+#[cfg(target_os = "macos")]
+pub fn user_agent() -> &'static str {
+    static UA: OnceLock<String> = OnceLock::new();
+    UA.get_or_init(|| safari_ua(&safari_version()))
+}
+
+#[cfg(target_os = "macos")]
+fn safari_ua(version: &str) -> String {
+    format!("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{version} Safari/605.1.15")
+}
+
+/// The installed Safari's version, or the one that came with this macOS (same number since 26, three ahead before).
+#[cfg(target_os = "macos")]
+fn safari_version() -> String {
+    use objc2_foundation::{NSDictionary, NSProcessInfo, NSString};
+    let path = NSString::from_str("/Applications/Safari.app/Contents/Info.plist");
+    #[allow(deprecated)]
+    // SAFETY: reads a property list; a missing or broken file gives None.
+    let read = unsafe { NSDictionary::<NSString, objc2::runtime::AnyObject>::dictionaryWithContentsOfFile(&path) }
+        .and_then(|d| d.objectForKey(&NSString::from_str("CFBundleShortVersionString")))
+        .and_then(|v| v.downcast::<NSString>().ok())
+        .map(|v| v.to_string());
+    match read {
+        Some(v) if v.starts_with(|c: char| c.is_ascii_digit()) && v.chars().all(|c| c.is_ascii_digit() || c == '.') => v,
+        _ => {
+            let os = NSProcessInfo::processInfo().operatingSystemVersion().majorVersion;
+            format!("{}.0", if os >= 26 { os } else { os + 3 })
+        }
+    }
 }
 
 /// The profile's name and colour from the list (re-read: another profile may have renamed it).
@@ -649,5 +685,14 @@ mod tests {
         copy_look(&mut dst, &src);
         assert_eq!((dst.theme.as_str(), dst.accent.as_str(), dst.ai_agents, dst.default_asked, dst.panel.as_str()), ("dark", "#FF4D5E", false, true, "notes"));
         assert_eq!(Kinds::parse("bookmarks, notes,bogus"), Kinds { bookmarks: true, notes: true, ..Kinds::default() });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn user_agent_names_a_safari_version() {
+        let ua = user_agent();
+        let v = ua.split("Version/").nth(1).and_then(|r| r.split(' ').next()).unwrap();
+        assert!(v.split('.').next().unwrap().parse::<u32>().unwrap() >= 14, "{ua}");
+        assert!(ua.ends_with(" Safari/605.1.15"));
     }
 }
