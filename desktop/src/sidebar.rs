@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub const PANEL_HTML: &str = include_str!("panel.html");
 /// Shown at `ferrow://downloads/` until the download manager page exists.
 
-const HISTORY_MAX: usize = 3000;
+pub const HISTORY_MAX: usize = 3000;
 /// Entries sent to the history panel at once.
 const HISTORY_SHOWN: usize = 400;
 
@@ -181,6 +181,14 @@ impl Stores {
     pub fn delete_note(&mut self, id: u32) {
         self.notes.retain(|n| n.id != id);
         self.save_notes();
+    }
+
+    /// Writes every store now (after data was copied in from another profile).
+    pub fn save_all(&mut self) {
+        self.save_bookmarks();
+        self.save_notes();
+        self.history_dirty = true;
+        self.flush(true);
     }
 
     fn save_notes(&self) {

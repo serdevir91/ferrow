@@ -20,6 +20,7 @@ use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::layout::{self, Edge, Layout, Px};
 use crate::look::{self, WebPanel};
+use crate::profiles;
 use crate::{App, Ev, Msg};
 
 /// Chrome webviews besides the toolbar, created and dropped as the layout needs them.
@@ -43,7 +44,7 @@ pub fn to_rect(p: Px) -> Rect {
 /// A chrome webview running `ui.html` in `role` ("bar", "tabs" or "strip"); messages go to `Ev::Ui`.
 pub fn chrome_view(window: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, role: &str, bounds: Rect) -> wry::Result<WebView> {
     let p = proxy.clone();
-    let builder = WebViewBuilder::new_with_web_context(ctx);
+    let builder = crate::profiles::builder(WebViewBuilder::new_with_web_context(ctx));
     #[cfg(windows)]
     let builder = {
         use wry::WebViewBuilderExtWindows;
@@ -188,7 +189,8 @@ impl App {
 
     fn build_panel(&mut self, url: &str, edge: Edge, bounds: Rect) -> wry::Result<WebView> {
         let (p1, p2) = (self.proxy.clone(), self.proxy.clone());
-        let builder = WebViewBuilder::new_with_web_context(&mut self.ctx);
+        // Web panels hold logins too: the profile's own data store.
+        let builder = crate::profiles::builder(WebViewBuilder::new_with_web_context(&mut self.ctx));
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
@@ -234,6 +236,7 @@ impl App {
     pub fn on_shell_ui(&mut self, m: &Msg) -> bool {
         match m.t.as_str() {
             "tabMenu" => self.tab_menu(m.id),
+            "profileMenu" => self.profile_menu(),
             "win" if self.frameless() => match m.k.as_str() {
                 "min" => self.window.set_minimized(true),
                 "max" => self.window.set_maximized(!self.window.is_maximized()),
@@ -480,8 +483,12 @@ impl App {
         }
     }
 
-    /// Handles a native menu pick with a `tab:` or `panel:` id; returns false for other ids.
+    /// Handles a native menu pick with a `tab:`, `panel:` or `profile:` id; returns false for other ids.
     pub fn on_menu(&mut self, id: &str) -> bool {
+        if let Some(rest) = id.strip_prefix("profile:") {
+            self.on_profile_menu(rest);
+            return true;
+        }
         let mut it = id.splitn(3, ':');
         let (scope, action, n) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().and_then(|n| n.parse::<u32>().ok()));
         let Some(n) = n else { return false };
@@ -512,5 +519,237 @@ impl App {
             _ => return false,
         }
         true
+    }
+}
+
+// ---------------------------------------------------------------- profiles (`profiles.rs`)
+
+impl App {
+    /// Re-reads this profile's name/colour and whether other profiles exist.
+    pub fn refresh_profiles(&mut self) {
+        self.profile_read = std::time::Instant::now();
+        let reg = profiles::Registry::load(&profiles::current_base());
+        self.profile_others = reg.has_others();
+        if let Some(p) = reg.get(profiles::current_id()) {
+            self.profile = p.clone();
+        }
+    }
+
+    /// Toolbar profile button: hidden while only the default profile exists.
+    pub fn profile_chip(&self) -> serde_json::Value {
+        if !self.profile_others || !profiles::supported() {
+            return serde_json::json!({"show": false});
+        }
+        let p = &self.profile;
+        let initial: String = p.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+        serde_json::json!({"show": true, "name": p.name, "initial": initial, "color": p.color, "onColor": look::on_accent(&p.color)})
+    }
+
+    /// Profiles section of the settings page.
+    pub fn profiles_state(&self) -> serde_json::Value {
+        let base = profiles::current_base();
+        let reg = profiles::Registry::load(&base);
+        let list: Vec<_> = reg
+            .profiles
+            .iter()
+            .map(|p| {
+                let current = p.id == profiles::current_id();
+                serde_json::json!({
+                    "id": p.id, "name": p.name, "color": p.color, "default": p.id == profiles::DEFAULT_ID,
+                    "current": current, "running": current || crate::agent::running(&profiles::dir(&base, &p.id)),
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "supported": profiles::supported(), "note": if profiles::supported() { "" } else { profiles::UNSUPPORTED_NOTE },
+            "current": profiles::current_id(), "list": list, "status": self.profile_status,
+        })
+    }
+
+    fn profile_status(&mut self, s: String) {
+        self.profile_status = s;
+        self.refresh_profiles();
+        self.render();
+        self.render_settings();
+    }
+
+    /// Settings page profile actions: `k` = action, `ext` = profile id, `data` = name, colour or
+    /// the comma-separated kinds to copy, `url` = colour of a new profile.
+    pub fn on_profile_msg(&mut self, m: &Msg) {
+        if !profiles::supported() {
+            return self.profile_status(profiles::UNSUPPORTED_NOTE.into());
+        }
+        let base = profiles::current_base();
+        let mut reg = profiles::Registry::load(&base);
+        let id = m.ext.as_str();
+        let saved = |reg: &profiles::Registry, ok: String| match reg.save(&base) {
+            Ok(()) => ok,
+            Err(e) => format!("Could not save the profile list: {e}"),
+        };
+        let msg = match m.k.as_str() {
+            "add" => match reg.add(&m.data, &m.url) {
+                Some(p) => {
+                    let s = saved(&reg, format!("Added {}. It opens in its own window.", p.name));
+                    if let Err(e) = profiles::open(&p.id) {
+                        format!("Added {}. {e}", p.name)
+                    } else {
+                        s
+                    }
+                }
+                None => "Type a name for the new profile.".into(),
+            },
+            "open" => match profiles::open(id) {
+                Ok(()) => String::new(),
+                Err(e) => e,
+            },
+            "rename" => {
+                if reg.rename(id, &m.data) {
+                    saved(&reg, String::new())
+                } else {
+                    "Type a name.".into()
+                }
+            }
+            "color" => {
+                if reg.set_color(id, &m.data) {
+                    saved(&reg, String::new())
+                } else {
+                    String::new()
+                }
+            }
+            "delete" => self.delete_profile(&mut reg, id),
+            "copy" => self.copy_profile_data(&reg, id, profiles::Kinds::parse(&m.data)),
+            _ => return,
+        };
+        self.profile_status(msg);
+    }
+
+    fn delete_profile(&mut self, reg: &mut profiles::Registry, id: &str) -> String {
+        let base = profiles::current_base();
+        let Some(p) = reg.get(id).cloned() else { return "That profile no longer exists.".into() };
+        if p.id == profiles::DEFAULT_ID {
+            return "The default profile cannot be deleted.".into();
+        }
+        if p.id == profiles::current_id() {
+            return "This profile is open in this window. Delete it from another profile.".into();
+        }
+        let dir = profiles::dir(&base, &p.id);
+        if crate::agent::running(&dir) {
+            return format!("{} is open. Close its window first.", p.name);
+        }
+        // Folder first: if it cannot be removed (files in use) the profile stays in the list, so a
+        // new profile never adopts the old data.
+        let trashed = match profiles::trash(&dir) {
+            Ok(t) => t,
+            Err(e) => return format!("Could not remove {}: {e}. Try again after closing apps that use its files.", p.name),
+        };
+        reg.remove(&p.id);
+        if let Err(e) = reg.save(&base) {
+            return format!("Could not save the profile list: {e}");
+        }
+        // macOS keeps the profile's cookies and site data in its WKWebsiteDataStore, outside the folder.
+        #[cfg(target_os = "macos")]
+        if let Some(store) = profiles::store_id(&base, &p) {
+            use wry::WebViewExtDarwin;
+            let name = p.name.clone();
+            <WebView as WebViewExtDarwin>::remove_data_store(&store, move |r| {
+                if let Err(e) = r {
+                    eprintln!("profile {name}: website data not removed: {e}");
+                }
+            });
+        }
+        if trashed {
+            format!("Deleted {}. Its folder is in the {}.", p.name, if cfg!(windows) { "Recycle Bin" } else { "Trash" })
+        } else {
+            format!("Deleted {}.", p.name)
+        }
+    }
+
+    /// Merges another profile's bookmarks, history, notes, look and web panels into this one.
+    fn copy_profile_data(&mut self, reg: &profiles::Registry, id: &str, kinds: profiles::Kinds) -> String {
+        let Some(src) = reg.get(id) else { return "Pick a profile to copy from.".into() };
+        if src.id == profiles::current_id() {
+            return "Pick another profile to copy from.".into();
+        }
+        if !kinds.any() {
+            return "Pick what to copy.".into();
+        }
+        let dir = profiles::dir(&profiles::current_base(), &src.id);
+        let mut done = Vec::new();
+        if kinds.bookmarks {
+            let n = profiles::merge_entries(&mut self.stores.bookmarks, profiles::read_json(&dir.join("bookmarks.json")), false, usize::MAX);
+            done.push(format!("{n} bookmarks"));
+        }
+        if kinds.history {
+            let n = profiles::merge_entries(&mut self.stores.history, profiles::read_json(&dir.join("history.json")), true, crate::sidebar::HISTORY_MAX);
+            done.push(format!("{n} history entries"));
+        }
+        if kinds.notes {
+            let n = profiles::merge_notes(&mut self.stores.notes, profiles::read_json(&dir.join("notes.json")));
+            done.push(format!("{n} notes"));
+        }
+        self.stores.save_all();
+        let src_look = look::Prefs::load(&dir.join("ui.json"));
+        if kinds.look {
+            profiles::copy_look(&mut self.look, &src_look);
+            done.push("the look".into());
+        }
+        if kinds.panels {
+            let n = profiles::merge_panels(&mut self.look.web_panels, src_look.web_panels.clone());
+            done.push(format!("{n} web panels"));
+        }
+        if kinds.look || kinds.panels {
+            self.apply_look();
+        }
+        self.render_panel();
+        format!("Copied {} from {}.", done.join(", "), src.name)
+    }
+
+    fn profile_menu(&mut self) {
+        self.refresh_profiles();
+        let reg = profiles::Registry::load(&profiles::current_base());
+        let ok = profiles::supported();
+        let menu = muda::Menu::new();
+        for p in &reg.profiles {
+            let current = p.id == profiles::current_id();
+            let _ = menu.append(&muda::CheckMenuItem::with_id(format!("profile:open:{}", p.id), &p.name, ok, current, None));
+        }
+        let _ = menu.append_items(&[
+            &muda::PredefinedMenuItem::separator(),
+            &muda::MenuItem::with_id("profile:add", "Add profile…", ok, None),
+            &muda::MenuItem::with_id("profile:manage", "Manage profiles…", true, None),
+        ]);
+        self.popup(&menu);
+    }
+
+    /// `profile:open:<id>`, `profile:add`, `profile:manage`.
+    fn on_profile_menu(&mut self, rest: &str) {
+        match rest {
+            "add" => self.open_settings_at("profiles-add"),
+            "manage" => self.open_settings_at("profiles"),
+            r => {
+                let Some(id) = r.strip_prefix("open:") else { return };
+                if id == profiles::current_id() {
+                    return;
+                }
+                if let Err(e) = profiles::open(id) {
+                    self.profile_status = e;
+                    self.open_settings_at("profiles");
+                    self.render_settings();
+                }
+            }
+        }
+    }
+
+    /// Opens (or switches to) Settings and scrolls to a section.
+    fn open_settings_at(&mut self, section: &str) {
+        match self.tabs.iter().position(|t| t.url.starts_with(crate::SETTINGS) && !t.private) {
+            Some(i) => {
+                self.switch_to(i);
+                if let Some(v) = &self.tabs[i].view {
+                    let _ = v.evaluate_script(&format!("window.F&&F.goto&&F.goto('{section}')"));
+                }
+            }
+            None => self.new_tab(&format!("{}#{section}", crate::SETTINGS)),
+        }
     }
 }
