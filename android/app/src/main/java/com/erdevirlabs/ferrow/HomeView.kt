@@ -379,12 +379,13 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
     private val cells = HomeCells(ctx, ui.dp(12)) { if (it >= ui.dp(600)) 4 else 2 }
     private val column = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
+        clipChildren = false // widgets glide in from outside the new size
         addView(brand, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = ui.dp(18) })
         addView(cells, LinearLayout.LayoutParams(-1, -2))
     }
     private val scroll = object : ScrollView(ctx) {
         override fun onLayout(c: Boolean, l: Int, t: Int, r: Int, b: Int) { super.onLayout(c, l, t, r, b); post { tuneLabel() } }
-    }.apply { isFillViewport = true; clipToPadding = false; isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS }
+    }.apply { isFillViewport = true; clipToPadding = false; clipChildren = false; isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS }
     private val tuneText = ui.text("Customize", 14f, pal.fg, bold = true).apply { setPadding(ui.dp(8), 0, ui.dp(2), 0) }
     private val tune = ui.row(ui.icon(R.drawable.ic_home_tune, 20, 0), tuneText).apply {
         setPadding(ui.dp(12), 0, ui.dp(12), 0)
@@ -423,6 +424,28 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
     }
 
     // ------------------------------------------------------------ life
+
+    /** Fading out over the web page; touches already go to that page. */
+    var leaving = false
+        private set
+
+    /** Fades in over the web page, from where a running fade left it. */
+    fun appear(animated: Boolean = true) {
+        leaving = false
+        if (!animated) { animate().cancel(); alpha = 1f; visibility = VISIBLE } else Motion.fade(this, true)
+    }
+
+    /** Fades out, then GONE. */
+    fun leave() {
+        if (visibility != VISIBLE || leaving) return
+        animate().cancel()
+        val end = Runnable { leaving = false; visibility = GONE; alpha = 1f }
+        if (!Motion.on || !isAttachedToWindow) { end.run(); return }
+        leaving = true
+        animate().alpha(0f).setDuration(Motion.FAST).setInterpolator(Motion.standard).withEndAction(end).start()
+    }
+
+    override fun dispatchTouchEvent(e: MotionEvent) = !(leaving && e.actionMasked == MotionEvent.ACTION_DOWN) && super.dispatchTouchEvent(e)
 
     private var full = 0
 
@@ -510,7 +533,7 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
         dirty = true
         main.removeCallbacks(saveSoon); main.postDelayed(saveSoon, 400)
         back.set(l.getJSONObject("bg"))
-        frame(); render()
+        if (panelToo) morph { frame(); render() } else { frame(); render() }
         if (panelToo && editing) fillPanel()
     }
 
@@ -582,7 +605,11 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
         val left = l.optString("align") == "left"
         scroll.setPadding(side, if (editing) ui.dp(20) else max(ui.dp(24), (full * .08f).toInt()), side + if (editing && wide) p + ui.dp(12) else 0, if (editing && !wide) p + ui.dp(24) else ui.dp(76))
         column.layoutParams = FrameLayout.LayoutParams(min(free, maxW), -2, if (left) Gravity.START else Gravity.CENTER_HORIZONTAL)
-        brand.visibility = if (l.optBoolean("brand") && !(editing && !wide)) VISIBLE else GONE
+        val named = l.optBoolean("brand") && !(editing && !wide)
+        if (named != (brand.visibility == VISIBLE)) {
+            if (named) { brand.visibility = VISIBLE; if (morphing) { brand.alpha = 0f; brand.animate().alpha(1f).setDuration(Motion.MID).setInterpolator(Motion.standard).start() } }
+            else { if (morphing) picture(brand); brand.animate().cancel(); brand.alpha = 1f; brand.visibility = GONE }
+        }
         (brand.layoutParams as LinearLayout.LayoutParams).gravity = if (left) Gravity.START else Gravity.CENTER_HORIZONTAL
         cells.visibility = if (l.optBoolean("show")) VISIBLE else GONE
         val t = back.tone
@@ -611,7 +638,7 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
         brand.setTextColor(fg)
         val want = widgets().filter { it.optString("type") in TYPES }
         val types = want.map { it.getString("type") }
-        views.keys.filter { it !in types }.forEach { cells.removeView(views.remove(it)); sigs.remove(it) }
+        views.keys.filter { it !in types }.forEach { k -> views.remove(k)?.let { if (morphing) picture(it); cells.removeView(it) }; sigs.remove(k) }
         for (w in want) {
             val t = w.getString("type")
             val sig = "$w|$editing|$wide|${back.tone?.light}|${state(t)}"
@@ -625,12 +652,16 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
             }
             val size = w.getString("size")
             frame.layoutParams = HomeCells.Span(when (size) { "small" -> 1; "wide" -> 4; else -> 2 })
+            val had = frame.childCount == 2
+            if (had && !editing && morphing) picture(frame.getChildAt(0))
             frame.removeAllViews()
+            paintFrame(frame)
             if (editing) {
-                frame.background = ui.round(Glass.alpha(pal.accent, if (back.tone == null) 0x18 else 0x30), Ui.MAX_RADIUS)
                 frame.setPadding(ui.dp(6), 0, ui.dp(6), ui.dp(6))
-                frame.addView(controls(t, frame), LinearLayout.LayoutParams(-1, ui.dp(40)))
-            } else { frame.background = null; frame.setPadding(0, 0, 0, 0) }
+                val bar = controls(t, frame)
+                frame.addView(bar, LinearLayout.LayoutParams(-1, ui.dp(40)))
+                if (!had && morphing) { bar.alpha = 0f; bar.animate().alpha(1f).setStartDelay(60).setDuration(Motion.FAST).setInterpolator(Motion.standard).start() }
+            } else frame.setPadding(0, 0, 0, 0)
             val body = body(w, t)
             // While editing, only shortcuts react (a tap edits them).
             val shell = object : FrameLayout(ctx) { override fun onInterceptTouchEvent(e: MotionEvent) = editing && t != "shortcuts" }
@@ -640,6 +671,71 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
         }
         val order = types.mapNotNull { views[it] }
         if (cells.order != order) { cells.order.clear(); cells.order.addAll(order); cells.requestLayout() }
+    }
+
+    /** Accent tint of a widget while editing: fades in and out. */
+    private fun paintFrame(frame: LinearLayout) {
+        val to = if (editing) Glass.alpha(pal.accent, if (back.tone == null) 0x18 else 0x30) else Glass.alpha(pal.accent, 0)
+        val fill = frame.background as? android.graphics.drawable.GradientDrawable
+        if (fill == null && !editing) return
+        val from = fill?.color?.defaultColor ?: Glass.alpha(pal.accent, 0)
+        val d = fill ?: ui.round(from, Ui.MAX_RADIUS).also { frame.background = it }
+        tints.remove(frame)?.cancel()
+        if (morphing) Motion.color(from, to, Motion.MID) { d.setColor(it) }?.let { tints[frame] = it } else d.setColor(to)
+    }
+
+    private val tints = HashMap<View, android.animation.ValueAnimator>()
+
+    // ------------------------------------------------------------ one layout, then a glide
+
+    /** A [morph] is recording: what [frame] and [render] change is animated. */
+    private var morphing = false
+
+    /** Where the content of a widget is on screen: its body, without the edit controls above it. */
+    private fun spot(f: LinearLayout): RectF? {
+        val body = f.getChildAt(f.childCount - 1) ?: return null
+        if (f.width == 0 || body.width == 0) return null
+        val r = Rect(); offsetDescendantRectToMyCoords(f, r)
+        val x = r.left + f.translationX + f.pivotX + (body.left - f.pivotX) * f.scaleX
+        val y = r.top + f.translationY + f.pivotY + (body.top - f.pivotY) * f.scaleY
+        return RectF(x, y, x + body.width * f.scaleX, y + body.height * f.scaleY)
+    }
+
+    /** Leaves a fading picture of [v] where it is now. */
+    private fun picture(v: View) {
+        if (!v.isShown) return
+        val r = Rect(); offsetDescendantRectToMyCoords(v, r)
+        val p = v.parent as? View // a control row moves with its widget
+        Motion.ghost(this, v, r.left + v.translationX + if (p?.parent === cells) p.translationX else 0f, r.top + v.translationY + if (p?.parent === cells) p.translationY else 0f)
+    }
+
+    /**
+     * Runs [change] (new padding, width, widgets) with one layout, then lets every widget glide and scale from
+     * where its content was on screen to the new place. Started again half way it goes on from there.
+     */
+    private fun morph(change: () -> Unit) {
+        if (!Motion.on || !isShown || width == 0 || morphing) { change(); return }
+        val old = HashMap<View, RectF>()
+        views.values.forEach { v -> if (v is LinearLayout && v.isShown) spot(v)?.let { old[v] = it } }
+        morphing = true
+        try { change() } finally { morphing = false }
+        Motion.beforeDraw(this) {
+            for ((v, o) in old) {
+                if (v.parent !== cells || v === cells.dragged) continue
+                v.animate().cancel()
+                v.translationX = 0f; v.translationY = 0f; v.scaleX = 1f; v.scaleY = 1f
+                val n = spot(v as LinearLayout) ?: continue
+                if (n.width() < 1f || n.height() < 1f) continue
+                val body = v.getChildAt(v.childCount - 1)
+                val sx = (o.width() / n.width()).coerceIn(.4f, 2.5f); val sy = (o.height() / n.height()).coerceIn(.4f, 2.5f)
+                // Scaled around the content's corner, so the content starts exactly where it was.
+                v.pivotX = body.left.toFloat(); v.pivotY = body.top.toFloat()
+                v.scaleX = sx; v.scaleY = sy
+                v.translationX = o.left - n.left; v.translationY = o.top - n.top
+                v.animate().translationX(0f).translationY(0f).translationZ(0f).scaleX(1f).scaleY(1f).alpha(1f).setStartDelay(0).setDuration(Motion.SLOW).setInterpolator(Motion.enter)
+                    .withEndAction { if (android.os.Build.VERSION.SDK_INT >= 28) v.resetPivot() else { v.pivotX = v.width / 2f; v.pivotY = v.height / 2f } }.start()
+            }
+        }
     }
 
     /** Everything [body] reads besides the layout, as text: the widget is built again when it changes. */
@@ -992,14 +1088,15 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
     fun edit(on: Boolean) {
         if (editing == on) return
         editing = on; note = ""
-        tune.visibility = if (on) GONE else VISIBLE
+        Motion.fade(tune, !on)
         if (on) {
             placePanel(); fillPanel()
+            val fresh = panel.visibility != VISIBLE // else it is still sliding out: turn around from there
             panel.visibility = VISIBLE
             val off = panelSize() + ui.dp(24).toFloat()
             if (Motion.on) {
-                if (wide) { panel.translationX = off; panel.translationY = 0f } else { panel.translationY = off; panel.translationX = 0f }
-                panel.animate().translationX(0f).translationY(0f).setDuration(340).setInterpolator(Motion.enter).withEndAction(null).start()
+                if (fresh) { if (wide) { panel.translationX = off; panel.translationY = 0f } else { panel.translationY = off; panel.translationX = 0f } }
+                panel.animate().translationX(0f).translationY(0f).setDuration(Motion.SLOW).setInterpolator(Motion.enter).withEndAction(null).start()
             }
         } else {
             flush()
@@ -1007,8 +1104,8 @@ class HomeView(private val ui: Ui, private val host: HomeHost) : FrameLayout(ui.
             val end = Runnable { if (!editing) { panel.visibility = GONE; panel.translationX = 0f; panel.translationY = 0f } }
             if (!Motion.on) end.run() else panel.animate().setDuration(220).setInterpolator(Motion.exit).withEndAction(end).apply { if (wide) translationX(off) else translationY(off) }.start()
         }
-        frame(); render()
-        if (on) scroll.smoothScrollTo(0, 0)
+        // The new scroll position is part of the same glide.
+        morph { frame(); render(); if (on) scroll.scrollTo(0, 0) }
     }
 
     private fun fillPanel() {

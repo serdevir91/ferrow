@@ -1,18 +1,26 @@
 //! Ferrow for Windows (WebView2) and macOS (WKWebView, see `mac.rs`): tabs with the Rust core for ad blocking.
 //! The browser chrome (tab strip + toolbar) is its own small HTML webview; every tab is a child
-//! webview below it. Inactive tabs drop to WebView2's low-memory mode; beyond `MAX_LIVE` they are
+//! webview below it. Inactive tabs drop to WebView2's low-memory mode; beyond `App::max_live` they are
 //! closed and reloaded on demand.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod address;
 mod agent;
 mod ask_ai;
 mod blocking;
+mod clear;
 mod connect;
+mod favicon;
 mod frames;
 mod home;
 mod layout;
+mod loading;
+mod keys;
 mod look;
+mod nav;
+#[cfg(target_os = "macos")]
+mod nav_mac;
 mod photo;
 mod popup;
 mod profiles;
@@ -32,6 +40,7 @@ mod input_win;
 #[cfg(target_os = "macos")]
 mod mac;
 mod stats;
+mod suggest;
 mod sync;
 mod sync_ui;
 mod system;
@@ -48,6 +57,8 @@ mod page_popup;
 mod panel_close_mac;
 mod pw_js;
 mod pw_ui;
+mod web_engine;
+mod window_state;
 #[cfg(windows)]
 mod win;
 
@@ -66,11 +77,12 @@ use wry::http::{Request, Response};
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 #[cfg(not(feature = "mas"))]
-const VERSION: &str = "0.0.26-beta";
+const VERSION: &str = "0.0.27-beta";
 /// The App Store has its own version numbers (no "beta"): scripts/build_mas.sh sets it.
 #[cfg(feature = "mas")]
 const VERSION: &str = env!("FERROW_MAS_VERSION");
-const MAX_LIVE: usize = 6;
+/// Live tabs per 8 GB of memory; more go to sleep.
+const MAX_LIVE: u64 = 6;
 const HOME: &str = "ferrow://home/";
 const HOME_PRIVATE: &str = "ferrow://home/?incognito";
 const SETTINGS: &str = "ferrow://settings/";
@@ -85,13 +97,7 @@ const STATS_HTML: &str = include_str!("stats.html");
 const EXTENSIONS_HTML: &str = include_str!("extensions.html");
 const DOWNLOADS_HTML: &str = include_str!("downloads.html");
 const PROFILES_HTML: &str = include_str!("profiles.html");
-
-/// Forwards browser shortcuts from web pages to the shell (pages may only send these keys).
-const KEYS_JS: &str = r#"document.addEventListener('keydown',e=>{const c=e.ctrlKey||e.metaKey;let k=null;
-if(c&&e.shiftKey&&(e.key==='N'||e.key==='n'))k='n';else if(c&&e.key==='t')k='t';else if(c&&!e.shiftKey&&e.key==='j')k='j';else if(c&&e.key===',')k='settings';else if(c&&e.key==='w')k='w';else if(c&&e.key==='l')k='l';
-else if(c&&e.key==='Tab')k=e.shiftKey?'stab':'tab';else if(e.altKey&&e.key==='ArrowLeft')k='back';
-else if(e.altKey&&e.key==='ArrowRight')k='fwd';
-if(k&&window.ipc){e.preventDefault();window.ipc.postMessage(JSON.stringify({t:'key',k}))}},true);"#;
+const ERROR_HTML: &str = include_str!("error.html");
 
 #[derive(Debug)]
 enum Ev {
@@ -101,10 +107,13 @@ enum Ev {
     /// IPC from a tab: (tab id, body, page URL).
     TabIpc(u32, String, String),
     Load(u32, bool, String),
+    /// A tab started (true) or stopped loading; last flag = one of Ferrow's own pages (`loading.rs`).
+    Loading(u32, bool, bool),
     Title(u32, String),
     /// A page asked for a new window: (url, opener tab id).
     Open(String, u32),
     /// A popup window of a page was closed (`page_popup.rs`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     PopupClosed,
     /// A tab started a download: (tab id, url, file name the webview suggested).
     Download(u32, String, String),
@@ -140,6 +149,8 @@ enum Ev {
     AskAi(u32, String),
     /// Once after start: offer to become the default browser.
     AskDefault,
+    /// `web_engine::check` is done.
+    WebEngine,
     /// Result line of an "Add to ..." button of the AI agents section.
     AgentStatus(String),
     /// Google Drive sync (`sync_ui.rs`).
@@ -158,6 +169,8 @@ enum Ev {
     Paper(u32),
     /// New tab page (`home.rs`).
     Home(home::HomeEv),
+    /// Failed and crashed pages, other apps, shortcuts, full screen (`nav.rs`).
+    Nav(nav::NavEv),
 }
 
 #[derive(Deserialize)]
@@ -182,6 +195,9 @@ struct Msg {
 struct Session {
     tabs: Vec<String>,
     active: usize,
+    /// Page titles, for tabs that have not loaded yet (missing in older files).
+    #[serde(default)]
+    titles: Vec<String>,
     /// Lock flag per entry of `tabs` (missing in older files).
     #[serde(default)]
     locked: Vec<bool>,
@@ -202,6 +218,16 @@ struct Tab {
     locked: bool,
     /// The view has no white base yet (`shell::first_paint`, `mac::white_base`).
     themed: bool,
+    /// A web page is on its way (`loading.rs`).
+    loading: bool,
+    /// Ferrow's "did not load" page is shown for `url` (`nav.rs`).
+    failed: bool,
+    /// Address the user typed without a scheme, until it has loaded.
+    typed: Option<String>,
+    /// Crashes of the page's process in a row, and the last one.
+    crashes: (u32, Instant),
+    /// Site icon: its number (0 = none) and the site it belongs to (`favicon.rs`).
+    icon: (u32, String),
 }
 
 impl Tab {
@@ -217,6 +243,11 @@ impl Tab {
             private,
             locked: false,
             themed: true,
+            loading: false,
+            failed: false,
+            typed: None,
+            crashes: (0, Instant::now()),
+            icon: (0, String::new()),
         }
     }
 }
@@ -280,8 +311,17 @@ struct App {
     settings: Option<settings_win::SettingsWin>,
     /// When the main window was created; `None` once it is on screen.
     hidden: Option<Instant>,
+    /// Its size and place, as saved.
+    place: window_state::Saved,
     /// New tab page: layout, to-dos, closed tabs, weather.
     home: home::Home,
+    nav: nav::Nav,
+    icons: favicon::Icons,
+    started: Instant,
+    /// Tabs that keep their page, by this computer's memory (`MAX_LIVE`).
+    max_live: usize,
+    /// `session.json` as last written.
+    saved_session: std::cell::RefCell<String>,
 }
 
 
@@ -333,10 +373,36 @@ fn broken_addresses_do_not_crash() {
     assert_eq!(load_target("https://a:b.c"), "about:blank");
 }
 
+/// Ferrow's own pages (`ferrow://<page>/`, on Windows `http://ferrow.<page>/`).
+pub const PAGES: [&str; 11] = ["home", "settings", "stats", "extensions", "downloads", "panel", "file", "profiles", "passwords", "import", "error"];
+
+/// Messages a page of Ferrow may send. A script that gets into one page (an opened file, a title on the
+/// downloads page) must not reach what belongs to the others.
+fn page_may(uri: &str, t: &str) -> bool {
+    let u = logical_url(uri);
+    let page = u.strip_prefix("ferrow://").and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("");
+    match page {
+        "settings" => matches!(
+            t,
+            "adblock" | "aiConnect" | "checkUpdate" | "dl" | "engineUpdate" | "engineRestart" | "engine" | "look" | "makeDefault" | "open" | "openDownloads" | "openExtensions" | "openImport" | "openPasswords" | "profile" | "profiles" | "settingsReady" | "sync"
+                | "updateLists" | "webPanelAdd" | "webPanelRemove" | "clearData"
+        ),
+        "stats" => matches!(t, "adblock" | "openExtensions" | "statsReady" | "statsReset" | "updateLists"),
+        "extensions" => t.starts_with("ext") || t == "open",
+        "downloads" => t == "dl",
+        "home" => t == "home",
+        "profiles" => matches!(t, "profile" | "profiles" | "sync"),
+        "passwords" => t == "pwPage",
+        "import" => t == "import",
+        // `ui_script.rs`, only with FERROW_DATA and FERROW_UI_TEST.
+        "ui-test" => ui_script::on(),
+        _ => false,
+    }
+}
+
 /// Inverse of [`load_target`]: maps what a webview reports back to Ferrow's own URL.
 fn logical_url(url: &str) -> String {
     // Only Ferrow's own pages: `http://ferrow.<any site>/` is a web page on the internet.
-    const PAGES: [&str; 10] = ["home", "settings", "stats", "extensions", "downloads", "panel", "file", "profiles", "passwords", "import"];
     if let Some(rest) = url.strip_prefix("http://ferrow.").filter(|_| cfg!(any(windows, test))) {
         if PAGES.contains(&rest.split(['/', '?', '#']).next().unwrap_or("")) {
             return format!("ferrow://{rest}");
@@ -349,7 +415,27 @@ fn is_internal(url: &str) -> bool {
     logical_url(url).starts_with("ferrow://")
 }
 
-fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+fn serve(id: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let own_policy = req.uri().to_string();
+    let mut r = serve_page(id, req);
+    let html = r.headers().get("Content-Type").and_then(|c| c.to_str().ok()).unwrap_or("").to_string();
+    let h = r.headers_mut();
+    let val = wry::http::HeaderValue::from_static;
+    h.insert("X-Content-Type-Options", val("nosniff"));
+    h.insert("X-Frame-Options", val("DENY"));
+    h.insert("Referrer-Policy", val("no-referrer"));
+    if logical_url(&own_policy).starts_with("ferrow://file/") {
+        // A file of the user is a web page like any other: its own origin, no access to Ferrow's pages.
+        if html.starts_with("text/html") || html.starts_with("image/svg") {
+            h.insert("Content-Security-Policy", val("sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; frame-ancestors 'none'"));
+        }
+    } else if !h.contains_key("Content-Security-Policy") {
+        h.insert("Content-Security-Policy", val("frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'"));
+    }
+    r
+}
+
+fn serve_page(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let uri = req.uri().to_string();
     if logical_url(&uri).starts_with(HOME) {
         return home::serve(&uri);
@@ -381,6 +467,9 @@ fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]
         };
         return Response::builder().header("Content-Type", ctype).header("Cache-Control", "no-store").body(body).unwrap();
     }
+    if logical_url(&uri).starts_with(nav::ERROR) {
+        return Response::builder().header("Content-Type", "text/html; charset=utf-8").header("Cache-Control", "no-store").body(Cow::Owned(look::inject(ERROR_HTML).into_bytes())).unwrap();
+    }
     if let Some(page) = sidebar::page(&uri) {
         return Response::builder().header("Content-Type", "text/html; charset=utf-8").body(Cow::Owned(look::panel_page(page).into_bytes())).unwrap();
     }
@@ -399,26 +488,9 @@ fn serve(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]
         .unwrap()
 }
 
+/// Address or search for what the user typed ([`address::normalize`]) with the chosen search engine.
 fn normalize(input: &str) -> Option<String> {
-    let t = input.trim();
-    if t.is_empty() {
-        return None;
-    }
-    Some(if t.contains("://") || t.starts_with("about:") {
-        t.to_string()
-    } else if t.contains('.') && !t.contains(' ') {
-        format!("https://{t}")
-    } else {
-        let q: String = t
-            .bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-                b' ' => "+".to_string(),
-                _ => format!("%{b:02X}"),
-            })
-            .collect();
-        format!("https://www.google.com/search?q={q}")
-    })
+    address::normalize(input, &look::search_template())
 }
 
 impl App {
@@ -444,16 +516,26 @@ impl App {
         };
         #[cfg(target_os = "macos")]
         let builder = ext::rt_mac::tab_builder(mac::tab_builder(builder));
+        #[cfg(target_os = "macos")]
+        let builder = {
+            use wry::WebViewBuilderExtDarwin;
+            let p = self.proxy.clone();
+            builder.with_on_web_content_process_terminate_handler(move || {
+                let _ = p.send_event(Ev::Nav(nav::NavEv::Crashed(id)));
+            })
+        };
         let builder = match pw_ui::page_script(private) {
             Some(js) => builder.with_initialization_script_for_main_only(js, true),
             None => builder,
         };
         // The new tab page is shown once it is painted (`home_hold`).
-        let builder = builder.with_visible(!self.tabs[idx].url.starts_with(HOME));
+        let builder = builder.with_visible(idx == self.active && !self.tabs[idx].url.starts_with(HOME));
         let view = shell::first_paint(builder, dark)
             .with_bounds(bounds)
             .with_custom_protocol("ferrow".into(), if private { home::serve_private } else { serve })
-            .with_initialization_script(KEYS_JS)
+            .with_hotkeys_zoom(cfg!(windows)) // macOS: menu bar
+            // Camera, microphone, location…: the engine asks the user, per site.
+            .with_permission_handler(|_| wry::PermissionResponse::Default)
             .with_initialization_script(agent::HOOK_JS)
             .with_initialization_script_for_main_only(if ext::ON { ext::STORE_JS } else { "" }, true)
             .with_ipc_handler(move |req: Request<String>| {
@@ -472,11 +554,18 @@ impl App {
                     let _ = p5.send_event(Ev::Download(id, url.clone(), hint));
                 })
             })
+            .with_download_completed_handler(|url, path, ok| {
+                if ok {
+                    downloads::saved_by_webview(&url, path);
+                }
+            })
             .build_as_child(&self.window)?;
         #[cfg(windows)]
         {
             let t = &self.tabs[idx];
             let _ = win::attach(&view, t.page.clone(), t.blocked.clone(), t.private);
+            win::follow(&view, id, &self.proxy);
+            win::accelerators(&view, &self.proxy);
         }
         #[cfg(target_os = "macos")]
         {
@@ -484,6 +573,10 @@ impl App {
             mac::attach_rules(&view);
             ext::rt_mac::attach_tab(&view, id, private);
         }
+        self.apply_dev_tools(&view);
+        loading::attach(&view, id, &self.proxy);
+        #[cfg(target_os = "macos")]
+        nav_mac::attach(&view, id, &self.proxy);
         // Load only after the hooks are in place so the first page is filtered too.
         view.load_url(&load_target(&self.tabs[idx].url))?;
         Ok(view)
@@ -535,8 +628,13 @@ impl App {
             self.home_hold(self.tabs[idx].id, old);
         }
         self.tabs[idx].last = Instant::now();
+        if old != idx && matches!(self.nav.full, nav::Full::Page(_)) {
+            self.set_full(nav::Full::No);
+        }
         if self.tabs[idx].view.is_none() {
+            self.tabs[idx].failed = false;
             self.tabs[idx].themed = true;
+            self.tabs[idx].loading = false;
             match self.build_view(idx) {
                 Ok(v) => self.tabs[idx].view = Some(v),
                 Err(e) => eprintln!("webview: {e}"),
@@ -559,14 +657,31 @@ impl App {
         self.render();
     }
 
-    fn enforce_live_limit(&mut self) {
-        // Incognito tabs are never put to sleep: reloading from the URL would lose their session.
+    /// Background tabs that may sleep, the longest unused first.
+    /// Incognito tabs never do: reloading from the URL would lose their session.
+    fn sleepers(&self) -> Vec<usize> {
         let mut live: Vec<usize> =
             (0..self.tabs.len()).filter(|&i| self.tabs[i].view.is_some() && i != self.active && !self.tabs[i].private && !self.leased(self.tabs[i].id)).collect();
         live.sort_by_key(|&i| self.tabs[i].last);
-        while live.len() + 1 > MAX_LIVE {
-            let i = live.remove(0);
-            self.tabs[i].view = None; // drop closes the webview; it reloads from its URL when shown again
+        live
+    }
+
+    /// Too many live tabs: asks the oldest whether anything would be lost. Each answers with
+    /// [`nav::NavEv::Idle`] unless it plays something or holds a half-filled form.
+    fn enforce_live_limit(&mut self) {
+        let live = self.sleepers();
+        if live.len() < self.max_live {
+            return;
+        }
+        for i in live {
+            let (id, p) = (self.tabs[i].id, self.proxy.clone());
+            if let Some(v) = &self.tabs[i].view {
+                let _ = v.evaluate_script_with_callback(nav::IDLE_JS, move |r| {
+                    if r.trim() == "true" {
+                        let _ = p.send_event(Ev::Nav(nav::NavEv::Idle(id)));
+                    }
+                });
+            }
         }
     }
 
@@ -574,8 +689,6 @@ impl App {
         if idx >= self.tabs.len() || self.tabs[idx].locked {
             return;
         }
-        #[cfg(target_os = "macos")]
-        mac::remember_closed(&self.tabs[idx].url, self.tabs[idx].private);
         if !self.tabs[idx].private && !self.sync_private_tab(self.tabs[idx].id) {
             self.home.remember_closed(&self.tabs[idx].url, &self.tabs[idx].title);
         }
@@ -617,7 +730,7 @@ impl App {
                 } else {
                     t.url.clone()
                 };
-                serde_json::json!({"id": t.id, "title": title, "active": i == self.active, "sleeping": t.view.is_none(), "private": t.private, "locked": t.locked})
+                serde_json::json!({"id": t.id, "title": title, "active": i == self.active, "sleeping": t.view.is_none(), "loading": t.loading && t.view.is_some(), "private": t.private, "locked": t.locked, "icon": t.icon.0})
             })
             .collect();
         let (url, blocked) = self
@@ -631,6 +744,7 @@ impl App {
             "tabs": tabs, "url": url, "blocked": blocked, "private": self.active_private(), "store": store && !self.ext_busy && !self.active_private(),
             "adblock": blocking::enabled(), "update": self.update.as_ref().map(|r| r.tag.clone()), "updating": self.updating,
             "downloads": downloads::badge(), "agent": agent::active(), "profile": self.profile_chip(), "noExt": !ext::ON,
+            "failed": self.tabs.get(self.active).is_some_and(|t| t.failed),
         });
         state["pw"] = self.pw_chip();
         self.extend_state(&mut state);
@@ -648,7 +762,7 @@ impl App {
         let settings = serde_json::json!({
             "version": VERSION, "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
             "look": self.look.json(), "isDefault": system::is_default(), "mcp": agent::config_json(),
-            "agentStatus": self.agent_status, "agents": agent::settings_json(), "profiles": self.profiles_state(), "sync": self.sync_state(), "dl": downloads::settings_state(),
+            "agentStatus": self.agent_status, "agents": agent::settings_json(), "profiles": self.profiles_state(), "sync": self.sync_state(), "dl": downloads::settings_state(), "web": web_engine::json(),
         });
         if let Some(w) = &self.settings {
             w.eval(&format!("window.F&&F.state({settings})"));
@@ -704,7 +818,7 @@ impl App {
             None => ids.remove(folder),
         };
         if let Ok(j) = serde_json::to_string(&ids) {
-            let _ = std::fs::write(path, j);
+            let _ = system::write_atomic(&path, j.as_bytes());
         }
     }
 
@@ -722,29 +836,6 @@ impl App {
         }
     }
 
-    fn key(&mut self, k: &str) {
-        match k {
-            "t" => {
-                let p = self.active_private();
-                self.open_tab(HOME, p)
-            }
-            "n" => self.open_tab(HOME, true),
-            "w" => self.close_tab(self.active),
-            "l" => {
-                let _ = self.ui.focus();
-                let _ = self.ui.evaluate_script("F.focusAddress()");
-            }
-            "tab" if !self.tabs.is_empty() => self.switch_to((self.active + 1) % self.tabs.len()),
-            "stab" if !self.tabs.is_empty() => self.switch_to((self.active + self.tabs.len() - 1) % self.tabs.len()),
-            "r" => self.eval_active("location.reload()"),
-            "back" => self.eval_active("history.back()"),
-            "fwd" => self.eval_active("history.forward()"),
-            "j" => self.toggle_downloads(),
-            "settings" => self.open_settings(),
-            _ => {}
-        }
-    }
-
     fn toggle_adblock(&mut self) {
         blocking::set_enabled(!blocking::enabled());
         #[cfg(target_os = "macos")]
@@ -758,6 +849,17 @@ impl App {
         self.open_settings_at("");
     }
 
+    /// White base below a tab's page (sites without a background expect it), or the theme's colour.
+    fn paper(&mut self, idx: usize, white: bool) {
+        self.tabs[idx].themed = !white;
+        if let Some(v) = &self.tabs[idx].view {
+            #[cfg(target_os = "macos")]
+            mac::white_base(v, white);
+            #[cfg(not(target_os = "macos"))]
+            let _ = v.set_background_color(if white { (255, 255, 255, 255) } else { shell::panel_paint(&self.window) });
+        }
+    }
+
     fn load_in_active(&mut self, url: &str) {
         if let Some(section) = settings_win::section_of(url) {
             return self.open_settings_at(section);
@@ -767,7 +869,16 @@ impl App {
             return;
         }
         let a = self.active;
+        if nav::other_app(url) {
+            // Another app's link: the page stays (macOS: `NavEv::App`, Windows: WebView2 asks).
+            self.eval_active(&format!("location.href={}", serde_json::Value::from(url)));
+            return;
+        }
         self.tabs[a].url = url.to_string();
+        self.tabs[a].failed = false;
+        if loading::own_page(url) && !self.tabs[a].themed {
+            self.paper(a, false); // no white flash before Ferrow's page
+        }
         match &self.tabs[a].view {
             Some(v) => {
                 let _ = v.load_url(&load_target(url));
@@ -782,6 +893,7 @@ impl App {
     fn show_window(&mut self) {
         if self.hidden.take().is_some() {
             self.window.set_visible(true);
+            self.restore_maximized();
             self.window.set_focus();
         }
     }
@@ -817,16 +929,22 @@ impl App {
             }
             "nav" => {
                 if let Some(u) = normalize(&m.url) {
-                    self.load_in_active(&u)
+                    self.load_in_active(&u);
+                    let guessed = !m.url.contains("://") && u.starts_with("https://");
+                    if let Some(t) = self.tabs.get_mut(self.active).filter(|t| guessed && t.url == u) {
+                        t.typed = Some(u);
+                    }
                 }
             }
             "back" => self.key("back"),
             "fwd" => self.key("fwd"),
             "reload" => self.key("r"),
-            "home" => {
-                let h = if self.active_private() { HOME_PRIVATE } else { HOME };
-                self.load_in_active(h)
+            "stop" => {
+                if let Some(v) = self.active_view() {
+                    loading::stop(v);
+                }
             }
+            "home" => self.key("home"),
             "incognito" => self.open_tab(HOME, true),
             "stats" => self.open_page(STATS),
             "extensions" => self.open_page(EXTENSIONS),
@@ -860,7 +978,8 @@ impl App {
                     let _ = p.send_event(Ev::UpdateReady(update::download(&rel), rel.tag.clone()));
                 });
             }
-            "key" => self.key(&m.k),
+            // Windows: the toolbar's keys arrive as `NavEv::Key` too.
+            "key" if !cfg!(windows) => self.key(&m.k),
             _ => {}
         }
     }
@@ -868,11 +987,7 @@ impl App {
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     fn on_tab_ipc(&mut self, tab: u32, body: &str, uri: &str) {
         let Ok(m) = serde_json::from_str::<Msg>(body) else { return };
-        if m.t == "key" {
-            self.key(&m.k);
-            return;
-        }
-        if matches!(m.t.as_str(), "pw" | "pwPage" | "import") {
+        if m.t == "pw" {
             return self.on_pw_msg(tab, m, uri);
         }
         #[cfg(target_os = "macos")]
@@ -885,9 +1000,12 @@ impl App {
             self.ext_store_add(tab);
             return;
         }
-        // Everything else only from Ferrow's own pages.
-        if !is_internal(uri) {
+        // Everything else only from Ferrow's own pages, each its own messages.
+        if !page_may(uri, &m.t) {
             return;
+        }
+        if matches!(m.t.as_str(), "pwPage" | "import") {
+            return self.on_pw_msg(tab, m, uri);
         }
         if self.on_ext_page_msg(&m) {
             return;
@@ -945,7 +1063,20 @@ impl App {
                 let p = self.proxy.clone();
                 std::thread::spawn(move || {
                     let _ = p.send_event(Ev::Update(update::newer_release(VERSION), true));
+                    web_engine::check();
+                    let _ = p.send_event(Ev::WebEngine);
                 });
+            }
+            "clearData" => self.clear_data(&m.k, &m.data),
+            "engineUpdate" => {
+                if let Some(url) = web_engine::open_update() {
+                    self.open_tab(url, false);
+                }
+            }
+            "engineRestart" => {
+                if self.start_again() {
+                    let _ = self.proxy.send_event(Ev::Quit);
+                }
             }
             _ => {}
         }
@@ -958,9 +1089,13 @@ impl App {
         // Incognito tabs are never saved, nor files opened on macOS (their token ends with this run).
         let normal: Vec<&Tab> = self.tabs.iter().filter(|t| !t.private && !t.url.starts_with("ferrow://file/")).collect();
         let active = self.tabs.get(self.active).and_then(|a| normal.iter().position(|t| t.id == a.id)).unwrap_or(0);
-        let s = Session { tabs: normal.iter().map(|t| t.url.clone()).collect(), active, locked: normal.iter().map(|t| t.locked).collect() };
+        let s = Session { tabs: normal.iter().map(|t| t.url.clone()).collect(), active, titles: normal.iter().map(|t| t.title.clone()).collect(), locked: normal.iter().map(|t| t.locked).collect() };
         if let Ok(json) = serde_json::to_string(&s) {
-            let _ = std::fs::write(self.data.join("session.json"), json);
+            let path = self.data.join("session.json");
+            // Also saved every second (`Ev::Tick`): only when it changed.
+            if self.saved_session.replace(json.clone()) != json {
+                let _ = system::write_atomic(&path, json.as_bytes());
+            }
         }
     }
 
@@ -1122,11 +1257,19 @@ fn main() {
     for a in args.iter().skip(1) {
         if skip {
             skip = false;
-        } else if a == "--smoke" || a == "--update-test" || a == "--update-marker" || a == "--profile" {
+        } else if a == "--smoke" || a == "--update-test" || a == "--update-marker" || a == "--profile" || a == "--after" {
             skip = true;
         } else if !a.starts_with("--") && !a.starts_with("-psn_") {
             targets.push(a.clone());
         }
+    }
+    // Started by a Ferrow that is about to end: its webviews must be gone first.
+    if let Some(pid) = args.iter().position(|a| a == "--after").and_then(|i| args.get(i + 1)).and_then(|p| p.parse().ok()) {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while agent::alive(pid) && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_secs(if cfg!(windows) { 2 } else { 0 })); // WebView2's own processes
     }
     // One Ferrow per data folder: a second launch hands its targets over and exits. Not the Mac
     // updater's new app (`--update-marker`): the old one still runs until the new one has started.
@@ -1201,8 +1344,12 @@ fn main() {
 
     // Extension popup (and on macOS the options and hidden background windows).
     ext::create_windows(&event_loop, &proxy);
+    let place = if automation || smoke_url.is_some() { window_state::Saved::default() } else { window_state::restore(&window, &data) };
     let popup = popup::Popup::create(&event_loop, &window);
     let settings = settings_win::SettingsWin::create(&event_loop, &window);
+    // Extensions from before Ferrow shut them out of its own pages: WebView2 reads the manifests when it starts.
+    #[cfg(windows)]
+    ext::shield_all(&data.join("extensions"));
     let mut ctx = WebContext::new(Some(data.join("WebView2")));
     look::set_current(&look);
     let ui = shell::chrome_view(&window, &mut ctx, &proxy, "bar", shell::to_rect(layout::Px { x: 0, y: 0, w: 1, h: 1 })).expect("ui webview");
@@ -1243,7 +1390,13 @@ fn main() {
         popup,
         settings,
         hidden: Some(Instant::now()),
+        place,
         home: home::Home::open(&data),
+        nav: nav::Nav::default(),
+        icons: favicon::Icons::default(),
+        started: Instant::now(),
+        max_live: (MAX_LIVE * system::memory_gb() / 8).clamp(4, 48) as usize,
+        saved_session: std::cell::RefCell::default(),
     };
     app.relayout();
     // Extensions first, so the session's tabs get their scripts from the first page load.
@@ -1268,8 +1421,9 @@ fn main() {
             .unwrap_or_default();
         // Older versions kept settings in a tab: those open nothing.
         let (saved, active) = settings_win::session_tabs(&session);
-        for (url, locked) in &saved {
+        for (url, title, locked) in &saved {
             let mut t = Tab::new(app.next_id, url, false);
+            t.title = title.clone();
             t.locked = *locked;
             app.next_id += 1;
             app.tabs.push(t);
@@ -1315,6 +1469,8 @@ fn main() {
                 if p.send_event(Ev::Update(update::newer_release(VERSION), false)).is_err() {
                     break;
                 }
+                web_engine::check();
+                let _ = p.send_event(Ev::WebEngine);
                 std::thread::sleep(Duration::from_secs(12 * 3600));
             }
         });
@@ -1380,6 +1536,7 @@ fn main() {
                 app.pw_quit();
                 downloads::shutdown();
                 app.save_settings_frame();
+                app.save_place();
                 if app.smoke.is_none() {
                     agent::shutdown(&app.data);
                 }
@@ -1392,19 +1549,37 @@ fn main() {
                 Ev::Popup(body) => app.on_popup(&body),
                 Ev::Paper(id) => {
                     // Pages without their own background expect white.
-                    if let Some(v) = app.index_of(id).and_then(|i| app.tabs[i].view.as_ref()) {
-                        #[cfg(target_os = "macos")]
-                        mac::white_base(v, true);
-                        #[cfg(not(target_os = "macos"))]
-                        let _ = v.set_background_color((255, 255, 255, 255));
+                    if let Some(i) = app.index_of(id).filter(|i| !loading::own_page(&app.tabs[*i].url)) {
+                        app.paper(i, true);
                     }
                 }
                 Ev::Settings(body, uri) => app.on_settings_ipc(&body, &uri),
                 Ev::TabIpc(id, body, uri) => app.on_tab_ipc(id, &body, &uri),
                 Ev::Panel(body, uri) => app.on_panel_ipc(&body, &uri),
+                Ev::Loading(id, on, own) => {
+                    if let Some(i) = app.index_of(id) {
+                        // Also by link, back and forward: Ferrow's own page gets its colour before it paints.
+                        if on && own && !app.tabs[i].themed {
+                            app.paper(i, false);
+                        }
+                        if std::mem::replace(&mut app.tabs[i].loading, on && !own) != (on && !own) {
+                            app.render();
+                        }
+                    }
+                }
                 Ev::Load(id, finished, url) => {
                     if let Some(i) = app.index_of(id) {
-                        app.tabs[i].url = logical_url(&url);
+                        let failed;
+                        (app.tabs[i].url, failed) = nav::shown(&url);
+                        app.tabs[i].failed = failed;
+                        app.icon_leave(i);
+                        #[cfg(target_os = "macos")]
+                        if let Some(v) = app.tabs[i].view.as_ref().filter(|_| !finished) {
+                            nav_mac::page_started(v);
+                        }
+                        if finished {
+                            app.tabs[i].loading &= app.tabs[i].view.as_ref().is_some_and(loading::busy);
+                        }
                         if !finished && (!is_internal(&url) || logical_url(&url).starts_with("ferrow://file/")) && std::mem::take(&mut app.tabs[i].themed) {
                             let p = app.proxy.clone();
                             std::thread::spawn(move || {
@@ -1431,7 +1606,10 @@ fn main() {
                             }
                         }
                         if finished {
-                            app.record_visit(i);
+                            // Windows: `NavEv::Loaded`, only when it did load.
+                            if !failed && !cfg!(windows) {
+                                app.tab_loaded(i);
+                            }
                             if let Some(s) = app.smoke.as_mut() {
                                 if s.tab == id && !s.loaded {
                                     s.loaded = true;
@@ -1454,8 +1632,14 @@ fn main() {
                     if let Some(i) = app.index_of(id) {
                         app.tabs[i].title = title;
                         app.record_title(i);
+                        if i == app.active {
+                            app.follow_address();
+                        }
                         app.render();
                     }
+                }
+                Ev::Nav(ev) => {
+                    app.on_nav_ev(ev);
                 }
                 Ev::PopupClosed => page_popup::sweep(),
                 Ev::Open(url, opener) => {
@@ -1589,6 +1773,7 @@ fn main() {
                         app.render();
                     }
                 }
+                Ev::WebEngine => app.web_engine_checked(),
                 Ev::UpdateReady(res, tag) => {
                     // Save first: the installer closes every running ferrow.exe.
                     app.save_session();
@@ -1663,6 +1848,14 @@ fn main() {
                     }
                     app.agent_tick();
                     app.home_tick();
+                    for t in app.tabs.iter_mut().filter(|t| t.loading) {
+                        t.loading = t.view.as_ref().is_some_and(loading::busy); // a crashed page reports nothing
+                    }
+                    app.follow_address();
+                    app.save_session();
+                    app.save_place();
+                    #[cfg(windows)]
+                    page_popup::forget_clicks();
                     if app.profile_read.elapsed() > Duration::from_secs(5) {
                         // Another profile's settings may have renamed or recoloured this one.
                         app.refresh_profiles();
@@ -1712,4 +1905,24 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_right_page_may_send_a_message() {
+        assert!(page_may("ferrow://settings/", "look") && page_may("ferrow://passwords/", "pwPage"));
+        assert!(!page_may("ferrow://stats/", "pwPage") && !page_may("ferrow://home/", "look"));
+        for (page, msg) in [("https://a.example/", "look"), ("http://ferrow.example.com/", "look"), ("ferrow://error/?u=x", "open"), ("", "look")] {
+            assert!(!page_may(page, msg), "{page}");
+        }
+    }
+
+    #[test]
+    fn ferrow_hosts_of_the_web_are_not_ferrows() {
+        assert_eq!(logical_url("http://ferrow.settings/#x"), "ferrow://settings/#x");
+        assert_eq!(logical_url("http://ferrow.settings.example/"), "http://ferrow.settings.example/");
+    }
 }

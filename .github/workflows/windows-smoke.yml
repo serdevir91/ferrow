@@ -245,12 +245,12 @@ jobs:
           Write-Host "top resize: height $($i.CH) -> $($t.CH)"
           if ($t.CH - $i.CH -lt 40) { throw "top-edge resize did not grow the window" }
 
-          $before = (Get-Item "$data\session.json" -ErrorAction SilentlyContinue).LastWriteTimeUtc
           $b = Btn $t 0; Click $b[0] $b[1]
           if (-not $p.WaitForExit(10000)) { throw "close button did not close Ferrow" }
           if ($p.ExitCode -ne 0) { throw "close exit code $($p.ExitCode)" }
-          $after = (Get-Item "$data\session.json" -ErrorAction SilentlyContinue).LastWriteTimeUtc
-          if (-not $after -or ($before -and $after -le $before)) { throw "close button did not save the session" }
+          # Written when it changes, so usually before the click: the content counts, not the time.
+          $tabs = (Get-Content "$data\session.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json).tabs
+          if (-not $tabs) { throw "close button did not save the session" }
 
           '{"tabs":"left"}' | Set-Content "$data\ui.json"
           $p = Start-Ferrow; $h = [EW]::Main([uint32]$p.Id)

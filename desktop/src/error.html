@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Problem loading page</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--on-accent:#0b1220;--soft:#38bdf822;--line:#e3ded6}
+@media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:32px 20px;color:var(--fg);font:15px/1.55 "Segoe UI",system-ui,sans-serif;background:radial-gradient(900px 560px at 50% -10%,color-mix(in srgb,var(--accent) 12%,transparent),transparent 64%),var(--bg)}
+main{width:100%;max-width:520px;animation:ferrow-rise .45s var(--ease) both}
+.ic{width:56px;height:56px;border-radius:10px;background:var(--soft);color:var(--accent);display:grid;place-items:center;margin-bottom:20px}
+h1{font-size:23px;line-height:1.3;margin:0 0 8px}
+p{margin:0 0 12px;color:var(--muted);overflow-wrap:anywhere}
+ul{margin:0 0 20px;padding-left:18px;color:var(--muted)}li{margin:4px 0}
+b{color:var(--fg);font-weight:600}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:10px 20px;background:var(--accent);color:var(--on-accent);cursor:pointer;transition:filter .2s var(--ease),transform .2s var(--ease)}
+button:hover{filter:brightness(1.06)}button:active{transform:scale(.97)}
+button:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+small{display:block;margin-top:18px;color:var(--muted)}
+</style></head>
+<body><main>
+<div class="ic"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.4v.1"/></svg></div>
+<h1 id="title"></h1><p id="text"></p><ul id="tips"></ul>
+<button id="retry" autofocus>Try again</button>
+<small id="code"></small>
+</main>
+<script>
+const $ = id => document.getElementById(id), q = new URLSearchParams(location.search);
+const url = q.get('u') || '', code = q.get('c') || '';
+let host = '';
+try { const u = new URL(url); if (/^https?:$/.test(u.protocol)) host = u.host; } catch {}
+const NET = ['Check the Wi-Fi or network cable.', 'A VPN or proxy can be the cause: try without it.'];
+const LATER = ['The site may be down or busy: try again in a moment.', ...NET];
+const T = {
+  '-1009': ['No internet connection', 'This computer is offline.', NET],
+  '-1003': [`Cannot find ${host}`, 'There is no server with this name.', ['Check the address for typing mistakes.', ...NET]],
+  '-1006': [`Cannot find ${host}`, 'The name of the server could not be looked up.', ['Check the address for typing mistakes.', ...NET]],
+  '-1001': [`${host} takes too long`, 'The server did not answer in time.', LATER],
+  '-1004': [`Cannot connect to ${host}`, 'The server refused the connection.', LATER],
+  '-1005': ['The connection was lost', `${host} closed the connection before the page was there.`, LATER],
+  '-1007': ['The page forwards in a circle', `${host} sends the browser from one address to the next without end.`, ['Clearing the cookies of this site often helps.']],
+  '-1200': ['No secure connection', `${host} did not set up an encrypted connection.`, LATER],
+  '-1022': ['No secure connection', `${host} offers only an unencrypted connection, which the system blocks.`, []],
+  crash: ['This page crashed', `${host} stopped working several times in a row.`, ['Close tabs you do not need and try again.']],
+};
+for (const c of [-1201, -1202, -1203, -1204]) T[c] = ['This connection is not private', `The certificate of ${host} is not valid. Someone could be posing as the site, so Ferrow did not open it.`, ['Do not enter passwords there.', 'Check the date and time of this computer.']];
+const [title, text, tips] = T[code] || ['This page did not load', `${host} could not be opened.`, LATER];
+document.title = `Problem loading ${host || 'page'}`;
+$('title').textContent = title;
+$('text').textContent = text;
+$('tips').append(...tips.map(t => Object.assign(document.createElement('li'), {textContent: t})));
+$('tips').hidden = !tips.length;
+$('code').textContent = /^-?\d{1,6}$/.test(code) ? `Error ${code}` : '';
+$('retry').hidden = !host;
+$('retry').onclick = () => location.replace(url);
+if (code === '-1009') addEventListener('online', () => host && location.replace(url));
+</script>
+</body></html>

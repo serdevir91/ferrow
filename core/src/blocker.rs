@@ -3,8 +3,11 @@
 
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
-use adblock::resources::Resource;
+use adblock::resources::{PermissionMask, Resource};
 use adblock::Engine;
+
+/// Permission bit of `trusted-*` scriptlets and of the lists that may use them.
+const TRUSTED: PermissionMask = PermissionMask::from_bits(1);
 
 pub struct Blocker {
     engine: Engine,
@@ -24,15 +27,25 @@ impl Blocker {
     /// scriptlet resources (JSON array of adblock `Resource`). Without resources, `##+js(...)`
     /// rules are ignored.
     pub fn new<'a>(lists: impl IntoIterator<Item = &'a str>, resources_json: Option<&str>) -> Self {
+        Self::with_trust(lists.into_iter().map(|l| (l, false)), resources_json)
+    }
+
+    /// Like [`Blocker::new`] with (list, trusted). Only trusted lists (uBlock Origin's own) may use
+    /// uBO's `trusted-*` scriptlets: those can write page content and rewrite requests on any site.
+    pub fn with_trust<'a>(lists: impl IntoIterator<Item = (&'a str, bool)>, resources_json: Option<&str>) -> Self {
         let mut set = FilterSet::new(false);
         let mut rule_count = 0;
-        for list in lists {
+        for (list, trusted) in lists {
             rule_count += list.lines().count();
-            set.add_filter_list(list.to_string(), ParseOptions::default());
+            let permissions = if trusted { TRUSTED } else { PermissionMask::default() };
+            set.add_filter_list(list.to_string(), ParseOptions { permissions, ..ParseOptions::default() });
         }
         let mut engine = Engine::new_with_filter_set(set);
         if let Some(json) = resources_json {
-            if let Ok(res) = serde_json::from_str::<Vec<Resource>>(json) {
+            if let Ok(mut res) = serde_json::from_str::<Vec<Resource>>(json) {
+                for r in res.iter_mut().filter(|r| r.name.starts_with("trusted-") && r.name.ends_with(".js")) {
+                    r.permission = TRUSTED;
+                }
                 engine.use_resources(res);
             }
         }
@@ -185,6 +198,16 @@ mod redirect_tests {
         assert!(red.unwrap().starts_with("data:application/javascript;base64,"));
         let (block, red) = b.check("https://track.example.com/p.js", "https://site.com/", "script");
         assert!(block && red.is_none());
+    }
+
+    #[test]
+    fn only_trusted_lists_use_trusted_scriptlets() {
+        let res = r#"[{"name":"trusted-x.js","aliases":["tx.js"],"kind":{"mime":"application/javascript"},"content":"ZnVuY3Rpb24gdHgoYSl7d2luZG93Ll9fdD1hfQ=="}]"#;
+        for rule in ["example.com##+js(trusted-x, 1)", "example.com##+js(tx, 1)"] {
+            let js = |trusted| Blocker::with_trust([(rule, trusted)], Some(res)).cosmetics("https://example.com/").script;
+            assert!(js(true).contains("__t"), "{rule}");
+            assert!(!js(false).contains("__t"), "{rule}");
+        }
     }
 
     #[test]

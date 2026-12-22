@@ -85,7 +85,7 @@ fn save_config(cfg: &Config) {
     let Some(path) = SETTINGS.get() else { return };
     let default = cfg.dir == default_dir();
     let v = json!({"dir": if default { String::new() } else { cfg.dir.to_string_lossy().into_owned() }, "connections": cfg.connections});
-    let _ = std::fs::write(path, v.to_string());
+    let _ = crate::system::write_atomic(path, v.to_string().as_bytes());
 }
 
 /// Loads the queue and continues unfinished downloads.
@@ -116,6 +116,25 @@ pub fn shutdown() {
     }
 }
 
+/// Files the webviews are saving themselves: address, file.
+static OWN: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
+
+/// A webview finished a download of its own (`blob:`, `data:`): the page made the file, so it is marked as
+/// coming from the internet like every other one.
+pub fn saved_by_webview(url: &str, path: Option<PathBuf>) {
+    let Ok(mut o) = OWN.lock() else { return };
+    let known = o.iter().position(|(u, _)| u == url).map(|i| o.remove(i).1);
+    if let Some(p) = path.filter(|p| p.is_absolute()).or(known) {
+        ferrow_core::download::mark_from_web(&p, None);
+    }
+}
+
+/// The file a click on Open would run as a program, for the question before it (`App::on_dl`).
+pub fn program(k: &str, data: &str) -> Option<PathBuf> {
+    let it = mgr().filter(|_| k == "open")?.item(data.parse().ok()?)?;
+    (it.status == Status::Done && it.exists && ferrow_core::download::runs_code(&it.path)).then_some(it.path)
+}
+
 /// Download-started handler of a tab: `true` lets the webview download it itself (`blob:`,
 /// `data:`, into the download folder), `false` cancels it because `take` hands http(s) to the engine.
 pub fn intercept(url: &str, path: &mut PathBuf, take: impl FnOnce(String)) -> bool {
@@ -129,6 +148,9 @@ pub fn intercept(url: &str, path: &mut PathBuf, take: impl FnOnce(String)) -> bo
         let _ = std::fs::create_dir_all(&dir);
         let name = path.file_name().map(|n| ferrow_core::download::sanitize(&n.to_string_lossy())).unwrap_or_else(|| "download".into());
         *path = unique_path(&dir, &name, &|p: &Path| p.exists());
+        if let Ok(mut o) = OWN.lock() {
+            o.push((url.to_string(), path.clone()));
+        }
     }
     true
 }
@@ -450,7 +472,7 @@ pub fn ipc(k: &str, data: &str) {
 }
 
 /// Opens a file with its app, or shows it in the file manager (`reveal`).
-fn open_path(p: &Path, reveal: bool) {
+pub fn open_path(p: &Path, reveal: bool) {
     #[cfg(not(target_os = "macos"))]
     use std::process::Command;
     #[cfg(target_os = "macos")]

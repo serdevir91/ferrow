@@ -118,19 +118,6 @@ fn open(key: &Key, blob: &[u8], aad: &[u8]) -> Option<Secret> {
 
 // ------------------------------------------------------------------ origins (same rules as Passwords.kt)
 
-/// Shared hosting where every subdomain is a different owner: never match across them.
-const SHARED: [&str; 27] = [
-    "github.io", "gitlab.io", "herokuapp.com", "blogspot.com", "appspot.com", "netlify.app", "vercel.app", "pages.dev", "workers.dev",
-    "web.app", "firebaseapp.com", "azurewebsites.net", "cloudfront.net", "wordpress.com", "tumblr.com", "glitch.me", "onrender.com",
-    "fly.dev", "surge.sh", "ngrok.io", "ngrok-free.app", "s3.amazonaws.com", "myshopify.com", "wixsite.com", "weebly.com", "substack.com",
-    "neocities.org",
-];
-/// Second-level labels under country domains (example.com.tr, example.co.uk).
-const SLD: [&str; 24] = [
-    "co", "com", "net", "org", "gov", "edu", "ac", "gen", "biz", "info", "web", "bel", "av", "k12", "tv", "ne", "or", "go", "mil", "nom",
-    "ltd", "plc", "sch", "me",
-];
-
 /// scheme://host[:port], lowercase; a bare host gets https. None for anything that is not http(s).
 pub fn origin(url: &str) -> Option<String> {
     let s = url.trim();
@@ -164,22 +151,7 @@ pub fn host(origin: &str) -> &str {
     parts(origin).map(|p| p.1).unwrap_or(origin)
 }
 
-/// Registrable domain ("m.facebook.com" -> "facebook.com"); None for IPs, localhost and the bare
-/// domain of a shared host.
-pub fn site(host: &str) -> Option<String> {
-    let h = host.to_lowercase();
-    let h = h.trim_end_matches('.');
-    if !h.contains('.') || h.contains(':') || h.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
-        return None;
-    }
-    let p: Vec<&str> = h.split('.').collect();
-    let n = match SHARED.iter().find(|s| h == **s || h.ends_with(&format!(".{s}"))) {
-        Some(s) => s.matches('.').count() + 2,
-        None if p.len() >= 3 && p[p.len() - 1].len() == 2 && SLD.contains(&p[p.len() - 2]) => 3,
-        None => 2,
-    };
-    (p.len() >= n).then(|| p[p.len() - n..].join("."))
-}
+pub use ferrow_core::site::registrable_domain as site;
 
 /// How well a saved origin fits the page: 0 the same origin, 1 www / bare twin or the http row on
 /// an https page, 2 another host of the same registrable domain; None = never offered.

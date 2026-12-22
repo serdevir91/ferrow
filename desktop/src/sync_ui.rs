@@ -152,6 +152,8 @@ fn look_items(l: &look::Prefs) -> Vec<Item> {
         Item::setting("desktop.webPanels", serde_json::to_value(&l.web_panels).unwrap_or(Value::Null), l.web_panels.is_empty()),
         Item::setting("desktop.glass", json!(l.glass), l.glass == d.glass),
         Item::setting("desktop.askAi", json!(l.ask_ai), l.ask_ai == d.ask_ai),
+        Item::setting("desktop.searchEngine", json!(l.search_engine), l.search_engine == d.search_engine),
+        Item::setting("desktop.customSearch", json!(l.custom_search), l.custom_search == d.custom_search),
         Item::setting("desktop.panelWidth", json!(l.panel_width.round() as i64), l.panel_width.round() == d.panel_width.round()),
         Item::setting("desktop.tabWidth", json!(l.tab_width.round() as i64), l.tab_width.round() == d.tab_width.round()),
         Item::setting("desktop.connections", json!(conn), conn == 4),
@@ -300,7 +302,9 @@ impl App {
         let ch = sync::apply(&mut self.stores, recs);
         self.stores.save_synced(ch.bookmarks, ch.history, ch.notes);
         let mut look_changed = false;
-        for (id, v) in &ch.settings {
+        // "searchEngine" = "custom" needs the address first.
+        let (first, rest): (Vec<_>, Vec<_>) = ch.settings.iter().partition(|(id, _)| id == "desktop.customSearch");
+        for (id, v) in first.into_iter().chain(rest) {
             let text = v.as_str().map(str::to_owned).or_else(|| v.as_bool().map(|b| b.to_string()));
             look_changed |= match (id.as_str(), text) {
                 ("desktop.webPanels", _) => match serde_json::from_value::<Vec<WebPanel>>(v.clone()) {
@@ -329,8 +333,13 @@ impl App {
                     let before = self.look.clone();
                     self.look.set("theme", if t == "black" { "dark" } else { &t }) && self.look != before
                 }
+                // The engine may arrive before its own address: both are written, then checked.
+                ("desktop.customSearch", Some(t)) => {
+                    let new = crate::address::custom_template(&t).unwrap_or_default();
+                    std::mem::replace(&mut self.look.custom_search, new.clone()) != new
+                }
                 (k, Some(t)) => match k.strip_prefix("common.").or_else(|| k.strip_prefix("desktop.")) {
-                    Some(key @ ("accent" | "chromeBg" | "tabs" | "sidebar" | "glass" | "askAi")) => {
+                    Some(key @ ("accent" | "chromeBg" | "tabs" | "sidebar" | "glass" | "askAi" | "searchEngine")) => {
                         let before = self.look.clone();
                         self.look.set(key, &t) && self.look != before
                     }

@@ -41,7 +41,8 @@ class WebExt(val id: String, val dir: File) {
     val description: String get() = t(manifest.optString("description"))
 
     class Cs(val matches: List<String>, val excludeMatches: List<String>, val includeGlobs: List<String>, val excludeGlobs: List<String>,
-             val js: List<String>, val css: List<String>, val runAt: String, val allFrames: Boolean, val aboutBlank: Boolean) {
+             val js: List<String>, val css: List<String>, val runAt: String, val allFrames: Boolean, val aboutBlank: Boolean,
+             val mainWorld: Boolean = false) {
         private val inc by lazy { matches.mapNotNull { Extensions.matchPattern(it) } }
         private val exc by lazy { excludeMatches.mapNotNull { Extensions.matchPattern(it) } }
         private val gi by lazy { includeGlobs.map { Extensions.glob(it) } }
@@ -56,7 +57,8 @@ class WebExt(val id: String, val dir: File) {
             Cs(strings(c.optJSONArray("matches")), strings(c.optJSONArray("exclude_matches")), strings(c.optJSONArray("include_globs")),
                 strings(c.optJSONArray("exclude_globs")), strings(c.optJSONArray("js")), strings(c.optJSONArray("css")),
                 when (c.optString("run_at")) { "document_start" -> "start"; "document_end" -> "end"; else -> "idle" },
-                c.optBoolean("all_frames"), c.optBoolean("match_about_blank") || c.optBoolean("match_origin_as_fallback"))
+                c.optBoolean("all_frames"), c.optBoolean("match_about_blank") || c.optBoolean("match_origin_as_fallback"),
+                c.optString("world") == "MAIN")
         }
     }
 
@@ -83,7 +85,7 @@ class WebExt(val id: String, val dir: File) {
     fun backgroundHtml(): String {
         val b = manifest.optJSONObject("background") ?: JSONObject()
         val page = b.optString("page")
-        if (page.isNotEmpty()) return withApi(File(dir, page.removePrefix("/")).readText(), "bg")
+        if (page.isNotEmpty()) return withApi(file(page), "bg")
         val module = b.optString("type") == "module"
         val scripts = b.optString("service_worker").takeIf { it.isNotEmpty() }?.let { listOf(it) } ?: strings(b.optJSONArray("scripts"))
         val sb = StringBuilder("<!doctype html><html><head><meta charset=\"utf-8\"><script src=\"/$API_JS?ctx=bg\"></script>")
@@ -140,14 +142,19 @@ class WebExt(val id: String, val dir: File) {
 
     // ------------------------------------------------------------ content scripts
 
-    private fun file(p: String): String = File(dir, p.removePrefix("/")).takeIf { it.isFile }?.readText() ?: ""
+    /** File [p] of the package, or null when it is missing or points outside the package (`..`, links). */
+    fun inside(p: String): File? = try {
+        File(dir, p.removePrefix("/")).takeIf { it.isFile && it.canonicalPath.startsWith(dir.canonicalPath + File.separator) }
+    } catch (e: java.io.IOException) { null }
+
+    private fun file(p: String): String = inside(p)?.readText() ?: ""
 
     /** CSS with chrome-extension:// URLs pointed at the fake origin. */
     fun fixCss(css: String): String = css.replace("chrome-extension://__MSG_@@extension_id__/", origin)
         .replace("__MSG_@@extension_id__", id).replace("chrome-extension://$id/", origin)
 
     /**
-     * Content-script parts as a JS array literal, built once: [{r: run_at, a: all_frames, b: match_about_blank,
+     * Content-script parts as a JS array literal, built once: [{r: run_at, a: all_frames, b: match_about_blank, w: world MAIN,
      * m: matches (JS regex sources), x: excludes, c: css, f: function(chrome, browser)}]. [frames] = the
      * variant for same-origin frames: f = function(window, chrome, browser) with the frame window as scope.
      */
@@ -158,7 +165,7 @@ class WebExt(val id: String, val dir: File) {
         for (cs in contentScripts) {
             val js = cs.js.joinToString("\n;\n") { file(it) }
             val css = cs.css.joinToString("\n") { fixCss(file(it)) }
-            sb.append("{r:").append(JSONObject.quote(cs.runAt)).append(",a:").append(cs.allFrames).append(",b:").append(cs.aboutBlank)
+            sb.append("{r:").append(JSONObject.quote(cs.runAt)).append(",a:").append(cs.allFrames).append(",b:").append(cs.aboutBlank).append(",w:").append(cs.mainWorld)
                 .append(",m:").append(JSONArray(cs.matches.mapNotNull { jsPattern(it) })).append(",x:").append(JSONArray(cs.excludeMatches.mapNotNull { jsPattern(it) }))
                 .append(",c:").append(if (css.isBlank()) "null" else JSONObject.quote(css))
             if (js.isBlank()) sb.append(",f:null")

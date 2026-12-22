@@ -97,11 +97,11 @@ pub fn section_of(url: &str) -> Option<&str> {
     Some(if s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { s } else { "" })
 }
 
-/// Saved tabs as (address, locked) without old settings tabs, and the tab to activate.
-pub fn session_tabs(s: &Session) -> (Vec<(String, bool)>, usize) {
+/// Saved tabs as (address, title, locked) without old settings tabs, and the tab to activate.
+pub fn session_tabs(s: &Session) -> (Vec<(String, String, bool)>, usize) {
     let keep = |u: &str| section_of(u).is_none();
     let active = s.tabs.iter().take(s.active).filter(|u| keep(u)).count();
-    let tabs: Vec<_> = s.tabs.iter().enumerate().filter(|(_, u)| keep(u)).map(|(i, u)| (u.clone(), s.locked.get(i).copied().unwrap_or(false))).collect();
+    let tabs: Vec<_> = s.tabs.iter().enumerate().filter(|(_, u)| keep(u)).map(|(i, u)| (u.clone(), s.titles.get(i).cloned().unwrap_or_default(), s.locked.get(i).copied().unwrap_or(false))).collect();
     let active = active.min(tabs.len().saturating_sub(1));
     (tabs, active)
 }
@@ -202,7 +202,7 @@ impl App {
             return;
         }
         if let Ok(j) = serde_json::to_string(&screen::frame(&s.win)) {
-            let _ = std::fs::write(self.data.join("settings-window.json"), j);
+            let _ = crate::system::write_atomic(&self.data.join("settings-window.json"), j.as_bytes());
         }
     }
 
@@ -341,14 +341,14 @@ mod tests {
 
     #[test]
     fn old_settings_tabs_are_dropped_from_a_session() {
-        let s = |tabs: &[&str], active, locked: &[bool]| Session { tabs: tabs.iter().map(|t| t.to_string()).collect(), active, locked: locked.to_vec() };
+        let s = |tabs: &[&str], active, locked: &[bool]| Session { tabs: tabs.iter().map(|t| t.to_string()).collect(), active, titles: Vec::new(), locked: locked.to_vec() };
         let a = "https://a.example/";
         let b = "https://b.example/";
         let set = "ferrow://settings/#sync";
         // The active tab stays the same tab; lock flags stay with their tabs.
-        assert_eq!(session_tabs(&s(&[set, a, b], 2, &[false, false, true])), (vec![(a.into(), false), (b.into(), true)], 1));
+        assert_eq!(session_tabs(&s(&[set, a, b], 2, &[false, false, true])), (vec![(a.into(), String::new(), false), (b.into(), String::new(), true)], 1));
         // The settings tab itself was active: its neighbour.
-        assert_eq!(session_tabs(&s(&[a, set], 1, &[])), (vec![(a.into(), false)], 0));
+        assert_eq!(session_tabs(&s(&[a, set], 1, &[])), (vec![(a.into(), String::new(), false)], 0));
         assert_eq!(session_tabs(&s(&[set, a, b], 0, &[])).1, 0);
         // Nothing but settings: no tabs (a new tab opens).
         assert_eq!(session_tabs(&s(&["ferrow://settings/"], 0, &[true])), (vec![], 0));

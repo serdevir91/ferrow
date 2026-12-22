@@ -23,7 +23,8 @@ def html(state):
     data = json.dumps(state).replace("<", "\\u003c")
     page = (SRC / "home.html").read_text().replace("/*STATE*/", f"window.HOME={data};", 1).replace("__NONCE__", "abc")
     css = ":root{--accent:#38BDF8;--on-accent:#000}" + (SRC / "motion.css").read_text()
-    return page.replace("</head>", f"<style id=ferrow-theme>{css}</style></head>", 1)
+    js = (SRC / "motion.js").read_text()  # look::inject
+    return page.replace("</head>", f"<style id=ferrow-theme>{css}</style><script nonce=abc>{js}</script></head>", 1)
 
 
 def main():
@@ -62,7 +63,7 @@ def main():
             return json.loads([m for m in pg.sent if m["k"] == "save"][-1]["data"])
 
         def order(pg):
-            return pg.eval_on_selector_all("#grid>.w", "a=>a.map(e=>e.dataset.type)")
+            return pg.eval_on_selector_all("#grid>.w:not(.leaving)", "a=>a.map(e=>e.dataset.type)")
 
         blank = browser.new_page()
         pic = blank.evaluate("""()=>{const c=document.createElement('canvas');c.width=4000;c.height=3000;const x=c.getContext('2d');
@@ -119,6 +120,7 @@ def main():
         assert order(pg)[1] == "stats", order(pg)
         for name in ["Clock", "Notes", "Bookmarks", "Recently closed", "Downloads", "To-do", "Weather"]:
             pg.locator("#panel .chips button", has_text=name).click()
+        pg.wait_for_timeout(300)  # the empty list of buttons closes its place first
         assert len(order(pg)) == 10 and pg.locator("#panel .chips").count() == 0
         pg.click("#panel [aria-label='Notes: wide']")
         pg.click("#panel [aria-label='Remove Downloads from the page']")

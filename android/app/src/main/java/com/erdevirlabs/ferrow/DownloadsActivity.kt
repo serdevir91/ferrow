@@ -53,6 +53,7 @@ class DownloadsActivity : Activity() {
     private lateinit var ui: Ui
     private lateinit var screen: Screen
     private lateinit var lv: ListView
+    private lateinit var header: LinearLayout
     private lateinit var clear: TextView
     private lateinit var hero: Hero
     private lateinit var chips: LinearLayout
@@ -65,6 +66,7 @@ class DownloadsActivity : Activity() {
     /** What the list is built from; progress and speed are not in it. */
     private var signature = ""
     private var chipKey = ""
+    private var chipsFor: Kind? = null
     private val thumbs = LruCache<Long, Bitmap>(60)
     private val noThumb = HashSet<Long>()
     private val loader = Executors.newFixedThreadPool(2)
@@ -72,7 +74,7 @@ class DownloadsActivity : Activity() {
     private val adapter = object : BaseAdapter() {
         override fun getCount() = lines.size
         override fun getItem(i: Int) = lines[i]
-        override fun getItemId(i: Int) = lines[i].d?.id ?: -(i + 1L)
+        override fun getItemId(i: Int) = lines[i].let { it.d?.id ?: -(1L + (it.label.hashCode() and 0x7fffffff)) }
         override fun hasStableIds() = true
         override fun getViewTypeCount() = 3
         override fun getItemViewType(i: Int) = lines[i].let { if (it.d == null) 0 else if (it.d.status == Downloads.DONE) 2 else 1 }
@@ -107,12 +109,13 @@ class DownloadsActivity : Activity() {
         chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }
         empty = ui.emptyState(R.drawable.ic_download, "No downloads yet", "Files you download appear here and continue after a restart.")
         lv = screen.useList(ListView(this)).apply {
-            addHeaderView(LinearLayout(this@DownloadsActivity).apply {
+            header = LinearLayout(this@DownloadsActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(hero.root, LinearLayout.LayoutParams(-1, -2).apply { setMargins(ui.dp(16), ui.dp(8), ui.dp(16), 0) })
                 addView(chipScroll)
                 addView(empty)
-            }, null, false)
+            }
+            addHeaderView(header, null, false)
             adapter = this@DownloadsActivity.adapter
         }
         screen.show()
@@ -144,14 +147,21 @@ class DownloadsActivity : Activity() {
         items = Downloads.list(this)
         if (filter != null && items.none { kind(it) == filter }) filter = null
         val sig = "$filter|" + items.joinToString("|") { "${it.id}:${it.status}:${it.name}:${it.uri.length}" }
-        hero.update()
         if (sig == signature) {
+            hero.update()
             // Same rows: only numbers moved.
             val byId = items.associateBy { it.id }
             for (i in 0 until lv.childCount) (lv.getChildAt(i).tag as? ActiveRow)?.let { r -> byId[r.id]?.let(r::bind) }
             return
         }
+        val first = signature.isEmpty() && lines.isEmpty()
         signature = sig
+        // One layout: the parts of the header and the rows glide to their new places, new ones fade in, removed ones out.
+        if (first) rebuild() else Motion.flip(header) { Motion.flip(lv) { rebuild() } }
+    }
+
+    private fun rebuild() {
+        hero.update()
         val shown = items.filter { filter == null || kind(it) == filter }
         val out = ArrayList<Line>()
         val active = shown.filter { it.status != Downloads.DONE }
@@ -162,7 +172,7 @@ class DownloadsActivity : Activity() {
         }
         lines = out
         empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-        clear.visibility = if (items.any { it.status == Downloads.DONE }) View.VISIBLE else View.GONE
+        Motion.fade(clear, items.any { it.status == Downloads.DONE })
         buildChips()
         adapter.notifyDataSetChanged()
     }
@@ -211,7 +221,10 @@ class DownloadsActivity : Activity() {
             val on = filter == k
             chips.addView(ui.row().apply {
                 setPadding(ui.dp(12), 0, ui.dp(12), 0)
-                background = ui.ripple(ui.round(if (on) ui.pal.accent else ui.pal.card, 10), 10)
+                val fill = ui.round(if (on) ui.pal.accent else ui.pal.card, 10)
+                background = ui.ripple(fill, 10)
+                // The chip that was or is now chosen changes its colour softly.
+                if (chips.isShown && on != (chipsFor == k)) Motion.color(if (on) ui.pal.card else ui.pal.accent, if (on) ui.pal.accent else ui.pal.card, Motion.MID) { fill.setColor(it) }
                 if (k != null) addView(View(this@DownloadsActivity).apply { background = ui.round(if (on) ui.pal.onAccent else k.color, 3) }, LinearLayout.LayoutParams(ui.dp(9), ui.dp(9)).apply { marginEnd = ui.dp(8) })
                 addView(ui.text(label, 13.5f, if (on) ui.pal.onAccent else ui.pal.fg, bold = true))
                 addView(ui.text("$n", 12.5f, if (on) Glass.alpha(ui.pal.onAccent, 0xB0) else ui.pal.dim, bold = true).apply { setPadding(ui.dp(6), 0, 0, 0) })
@@ -223,6 +236,7 @@ class DownloadsActivity : Activity() {
         }
         chip("All", items.size, null)
         Kind.entries.forEach { k -> counts[k]?.let { chip(k.label, it, k) } }
+        chipsFor = filter
     }
 
     // ------------------------------------------------------------ top card
@@ -238,6 +252,8 @@ class DownloadsActivity : Activity() {
         private val storage = StorageBar(this@DownloadsActivity, ui)
         private var paused = false
         private var storageKey = ""
+        /** Speed curve and storage bar share one place of one height and fade into each other. */
+        private val slot = FrameLayout(this@DownloadsActivity)
 
         init {
             root.addView(ui.row().apply {
@@ -245,8 +261,10 @@ class DownloadsActivity : Activity() {
                 addView(LinearLayout(this@DownloadsActivity).apply { orientation = LinearLayout.VERTICAL; addView(caption); addView(big); addView(sub) }, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(all)
             })
-            root.addView(graph, LinearLayout.LayoutParams(-1, ui.dp(64)))
-            root.addView(storage, LinearLayout.LayoutParams(-1, ui.dp(10)).apply { setMargins(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(18)) })
+            graph.visibility = View.INVISIBLE; storage.visibility = View.INVISIBLE
+            slot.addView(graph, FrameLayout.LayoutParams(-1, -1))
+            slot.addView(storage, FrameLayout.LayoutParams(-1, ui.dp(10), Gravity.BOTTOM).apply { setMargins(ui.dp(16), 0, ui.dp(16), ui.dp(18)) })
+            root.addView(slot, LinearLayout.LayoutParams(-1, ui.dp(52)))
         }
 
         private fun toggleAll() {
@@ -261,9 +279,10 @@ class DownloadsActivity : Activity() {
             val stopped = items.count { it.status == Downloads.PAUSED }
             val live = run.isNotEmpty()
             val speed = run.sumOf { it.speed }
-            if (live) graph.push(speed) else graph.clear()
-            graph.visibility = if (live) View.VISIBLE else View.GONE
-            storage.visibility = if (live) View.GONE else View.VISIBLE
+            // The curve keeps its last shape while it fades out.
+            if (live) { if (graph.visibility != View.VISIBLE) graph.clear(); graph.push(speed) }
+            Motion.fade(graph, live, View.INVISIBLE)
+            if (live) { Motion.fade(storage, false, View.INVISIBLE); slot.visibility = View.VISIBLE }
             all.visibility = if (live || stopped > 0) View.VISIBLE else View.GONE
             paused = !live
             all.setImageResource(if (live) R.drawable.ic_dl_pause else R.drawable.ic_dl_play)
@@ -286,7 +305,8 @@ class DownloadsActivity : Activity() {
             sub.text = if (free > 0) "${Stats.bytes(free)} free" else ""
             val parts = Kind.entries.map { k -> k.color to done.filter { kind(it) == k }.sumOf { it.total } }.filter { it.second > 0 }
             storage.set(parts)
-            storage.visibility = if (parts.isEmpty()) View.GONE else View.VISIBLE
+            Motion.fade(storage, parts.isNotEmpty(), View.INVISIBLE)
+            slot.visibility = if (parts.isEmpty()) View.GONE else View.VISIBLE
         }
     }
 

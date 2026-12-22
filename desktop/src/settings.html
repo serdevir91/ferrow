@@ -28,9 +28,9 @@ main{flex:1;min-height:0;overflow:hidden auto;padding:6px 30px 30px;scroll-behav
 .page{display:none;max-width:760px}
 .page.on{display:block}
 /* Cards rise in one after another when their page opens. */
+.hold section{opacity:0;animation:none!important}
 section{animation:ferrow-rise .36s var(--ease) both;animation-delay:calc(var(--i,0) * 35ms);transition:box-shadow .5s var(--ease)}
 section.flash{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 30%,transparent),0 14px 34px -20px var(--accent)}
-.in{animation:ferrow-rise .4s var(--ease) both}
 h1{font-size:23px;line-height:30px;margin:0;font-weight:650;letter-spacing:-.01em}
 .logo{font-size:26px;font-weight:700;letter-spacing:-.02em}.logo span{color:var(--accent)}
 p.v{margin:2px 0 0}
@@ -59,9 +59,9 @@ h2[hidden]+.opt{padding-top:0}
 .seg:not(.ready) .thumb{transition:none}
 .seg:not(:has(.on)) .thumb{opacity:0}
 .swatches{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.sw{width:26px;height:26px;border-radius:7px;border:1px solid #0000001f;padding:0;margin:0;cursor:pointer;transition:transform .25s var(--spring),outline-offset .25s var(--spring),box-shadow .25s var(--ease)}
+.sw{width:26px;height:26px;border-radius:7px;border:1px solid #0000001f;outline:1px solid transparent;outline-offset:-2px;padding:0;margin:0;cursor:pointer;transition:transform .25s var(--spring),outline-color .2s var(--ease),outline-offset .25s var(--spring),box-shadow .25s var(--ease)}
 .sw:hover{transform:translateY(-2px) scale(1.06);box-shadow:0 6px 14px -8px #000a}
-.sw.on{outline:1px solid var(--fg);outline-offset:2px}
+.sw.on{outline-color:var(--fg);outline-offset:2px}
 input[type=color]{width:30px;height:28px;border:1px solid var(--line);border-radius:7px;padding:2px;background:transparent;cursor:pointer}
 input[type=color]::-webkit-color-swatch-wrapper{padding:0}
 input[type=color]::-webkit-color-swatch{border:0;border-radius:5px}
@@ -77,7 +77,7 @@ input[type=color]::-webkit-color-swatch{border:0;border-radius:5px}
 button.small{padding:5px 11px;font-size:13px;font-weight:500;margin:0}
 button:disabled{opacity:.45;cursor:default}
 .pr{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line);flex-wrap:wrap}
-.pr:first-child{border-top:0}
+.pr:first-child{border-top-color:transparent}
 .pdot{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px;flex:none}
 .pr input.pn{flex:1 1 140px;min-width:0;height:32px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--fg);padding:0 8px;font:inherit;font-weight:500;outline:none}
 .pr input.pn:hover{border-color:var(--line)}.pr input.pn:focus{border-color:var(--accent);background:var(--bg)}
@@ -230,6 +230,18 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
   <button class="ghost" onclick="send('updateLists')">Update filter lists now</button>
   <div class="status" id="status"></div>
 </section>
+<section data-page="privacy">
+  <h2>Clear browsing data</h2>
+  <p>Bookmarks, notes, saved passwords and your settings stay. Without cookies, sites ask you to sign in again.</p>
+  <div class="opt"><span>Time range</span><select id="crange"><option value="3600">Last hour</option><option value="86400">Last 24 hours</option><option value="604800">Last 7 days</option><option value="2419200">Last 4 weeks</option><option value="0">All time</option></select></div>
+  <div class="kinds" id="ckinds"><label><input type="checkbox" value="history" checked>History</label><label><input type="checkbox" value="cookies">Cookies and site data</label><label><input type="checkbox" value="cache" checked>Cached pictures and files</label></div>
+  <button id="cgo">Clear data</button>
+  <div class="status" id="cstatus" role="status"></div>
+</section>
+<section data-page="privacy">
+  <h2>Developer tools</h2>
+  <div class="opt"><span>Page inspector<small id="devnote">F12 and “Inspect” in the page menu, from the next page you open.</small></span><div class="seg" data-key="devTools"><button data-v="false">Off</button><button data-v="true">On</button></div></div>
+</section>
 <section data-page="about">
   <div class="logo">ferr<span>o</span>w</div>
   <p class="v" id="version"></p>
@@ -242,9 +254,20 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
   <div class="status" id="ustatus"></div>
 </section>
 <section data-page="about">
+  <h2>Web engine</h2>
+  <p id="webinfo">Checking…</p>
+  <button id="webact" class="ghost" hidden></button>
+</section>
+<section data-page="about">
   <h2>Project</h2>
   <p>Free and open source (MIT). No ads, no paid features.</p>
   <a href="https://github.com/serdevir91/ferrow">Ferrow on GitHub</a>
+</section>
+<section data-page="general">
+  <h2>Search</h2>
+  <div class="opt"><span>Search engine<small>For words typed into the address bar and on the new tab page. While you type, Ferrow looks only in your own bookmarks and history.</small></span><select id="engine" onchange="look('searchEngine', this.value); engineField(true)"></select></div>
+  <div id="customrow" hidden><div class="add"><input id="custom" spellcheck="false" autocomplete="off" placeholder="https://search.example/?q=%s" aria-label="Search address with %s for the words"><button id="customsave">Save</button></div>
+  <p class="hint" id="customnote">The address of a search with <code>%s</code> in place of the words.</p></div>
 </section>
 <section data-page="general">
   <h2>Keyboard</h2>
@@ -253,6 +276,10 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
     <tr><td><kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Close tab</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Address bar</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Tab</kbd></td><td>Next tab (Shift: previous)</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>9</kbd></td><td>Tab by its place (9: the last one)</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd></td><td>Open the last closed tab again</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd></td><td>New incognito tab</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd></td><td>Bookmark this page</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>,</kbd></td><td>Settings</td></tr>
     <tr><td><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>Back / forward</td></tr>
   </table>
@@ -261,7 +288,7 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
 <script>
 // Ferrow for Mac uses Cmd shortcuts (menu bar); Ctrl+Tab stays.
 if (/Mac/.test(navigator.platform)) document.querySelectorAll('tr > td:first-child').forEach(k => {
-  if (/^Ctrl\+[TWL,]$/.test(k.textContent)) k.firstElementChild.textContent = '⌘';
+  if (k.textContent.startsWith('Ctrl') && !k.textContent.includes('Tab')) k.firstElementChild.textContent = '⌘';
   else if (k.textContent.startsWith('Alt')) k.innerHTML = '<kbd>⌘</kbd>+<kbd>[</kbd> / <kbd>]</kbd>';
 });
 function send(t, extra) { window.ipc.postMessage(JSON.stringify(Object.assign({t}, extra || {}))); }
@@ -348,12 +375,10 @@ if (WIN.mac) document.querySelectorAll('.drag').forEach(d => {
   d.addEventListener('mousedown', e => { if (e.button === 0 && e.detail === 1 && !e.target.closest('button')) send('winDrag'); });
   d.addEventListener('dblclick', e => { if (!e.target.closest('button')) send('winMax'); });
 });
-/** Shows or hides a block; a block that appears rises in softly. */
-function show(el, on) {
-  const was = el.style.display !== 'none';
-  el.style.display = on ? '' : 'none';
-  if (on && !was) { el.classList.remove('in'); void el.offsetWidth; el.classList.add('in'); }
-}
+/** Shows or hides a block softly; at once until the window is on screen. */
+const root = document.documentElement;
+const show = (el, on) => Motion.show(el, on, !root.classList.contains('hold'));
+const byId = id => document.getElementById(id);
 /** Segmented controls: one sliding selection behind the buttons. */
 document.querySelectorAll('.seg').forEach(seg => seg.insertAdjacentHTML('afterbegin', '<i class="thumb"></i>'));
 function placeThumbs() {
@@ -382,7 +407,8 @@ document.getElementById('wpadd').onclick = addPanel;
 document.getElementById('wpurl').addEventListener('keydown', e => { if (e.key === 'Enter') addPanel(); });
 document.getElementById('webpanels').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) send('webPanelRemove', {id: +b.dataset.rm}); });
 function renderLook(l) {
-  const val = {tabs: l.tabs, sidebar: l.sidebar || 'off', theme: l.theme, glass: String(l.glass !== false), askAi: l.askAi};
+  const val = {tabs: l.tabs, sidebar: l.sidebar || 'off', theme: l.theme, glass: String(l.glass !== false), askAi: l.askAi, devTools: String(!!l.devTools)};
+  renderEngine(l);
   document.querySelectorAll('.seg').forEach(seg => { if (seg.dataset.key in val) seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === val[seg.dataset.key])); });
   placeThumbs();
   const native = l.glassMode === 'native';
@@ -390,7 +416,7 @@ function renderLook(l) {
     ? (native ? 'Off after the next start of Ferrow.' : 'Off. The toolbar and sidebar use a soft gradient.')
     : native ? 'On: the desktop shows softly through the toolbar and sidebar.'
     : 'Not available on this system (needs macOS or Windows 11 22H2) or waiting for a restart: a soft gradient is used instead.';
-  document.getElementById('presets').innerHTML = l.presets.map(p => `<button class="sw${p.color.toLowerCase() === l.accent.toLowerCase() ? ' on' : ''}" data-c="${p.color}" title="${p.name}" style="background:${p.color}"></button>`).join('');
+  Motion.keyed(byId('presets'), l.presets.map(p => [p.color, `<button class="sw${p.color.toLowerCase() === l.accent.toLowerCase() ? ' on' : ''}" data-c="${p.color}" title="${esc(p.name)}" style="background:${p.color}"></button>`]));
   const a = document.getElementById('accent');
   if (document.activeElement !== a) a.value = l.accent.toLowerCase();
   a.classList.toggle('sw', false);
@@ -398,16 +424,49 @@ function renderLook(l) {
   a.style.outlineOffset = '2px';
   const bg = document.getElementById('chromebg');
   if (document.activeElement !== bg) bg.value = (l.chromeBg || '#15171a').toLowerCase();
-  document.getElementById('bgreset').style.display = l.chromeBg ? '' : 'none';
-  document.getElementById('webpanels').innerHTML = l.webPanels.map(p => `<div class="wp"><span>${esc(p.title || p.url)} <small>${esc(p.title ? p.url : '')}</small></span><button class="ghost small" data-rm="${p.id}">Remove</button></div>`).join('');
+  show(byId('bgreset'), !!l.chromeBg);
+  Motion.keyed(byId('webpanels'), l.webPanels.map(p => [p.id, `<div class="wp"><span>${esc(p.title || p.url)} <small>${esc(p.title ? p.url : '')}</small></span><button class="ghost small" data-rm="${p.id}">Remove</button></div>`]));
 }
+/** Search engine list; the address field belongs to "Own address". */
+function renderEngine(l) {
+  const e = byId('engine'), c = byId('custom');
+  const html = l.engines.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('') + '<option value="custom">Own address…</option>';
+  if (e.__html !== html) { e.__html = html; e.innerHTML = html; }
+  if (document.activeElement !== c) c.value = l.customSearch || '';
+  if (!(e.value === 'custom' && byId('customrow').dataset.open === '1')) e.value = l.searchEngine;
+  engineField(false);
+}
+function engineField(picked) {
+  const own = byId('engine').value === 'custom', row = byId('customrow');
+  row.dataset.open = own ? '1' : '';
+  show(row, own);
+  if (own && picked) byId('custom').focus();
+}
+byId('customsave').onclick = () => {
+  const v = byId('custom').value.trim(), ok = /^https?:\/\/[^\s/]+\S*%s/.test(v);
+  byId('customnote').textContent = ok ? 'Saved.' : 'The address must start with https:// and contain %s where the words go.';
+  if (ok) look('customSearch', v);
+};
+byId('custom').addEventListener('keydown', e => { if (e.key === 'Enter') byId('customsave').click(); });
+if ((window.FERROW_SETTINGS || {}).mac) byId('devnote').textContent = FERROW_SETTINGS.mas ? 'Safari’s Develop menu can inspect Ferrow’s pages.' : '“Inspect Element” in the page menu, and Safari’s Develop menu.';
+// Clear browsing data: the button asks once more.
+let sure = 0;
+const unsure = () => { clearTimeout(sure); sure = 0; const b = byId('cgo'); b.textContent = 'Clear data'; b.classList.remove('danger'); b.disabled = !byId('ckinds').querySelector(':checked'); };
+byId('ckinds').addEventListener('change', unsure);
+byId('crange').addEventListener('change', unsure);
+byId('cgo').onclick = () => {
+  const b = byId('cgo');
+  if (!sure) { b.textContent = 'Click again to clear'; b.classList.add('danger'); sure = setTimeout(unsure, 5000); return; }
+  unsure();
+  b.disabled = true;
+  byId('cstatus').textContent = 'Clearing…';
+  send('clearData', {k: byId('crange').value, data: [...byId('ckinds').querySelectorAll(':checked')].map(c => c.value).join()});
+};
 let aiOn = true;
 document.getElementById('ailist').onclick = e => { const b = e.target.closest('[data-ai]'); if (b) send('aiConnect', {k: b.dataset.ai}); };
 function renderAgents(list) {
   const note = {on: 'Connected', off: 'Not connected', none: 'Not found on this computer'};
-  const html = list.map(a => `<div class="opt"><span>${esc(a.name)}<small>${note[a.state]}</small></span><button class="${a.state === 'off' ? '' : 'ghost '}small" data-ai="${a.id}"${a.state === 'none' && a.id !== 'code' ? ' disabled' : ''}>${a.state === 'on' ? 'Add again' : 'Add'}</button></div>`).join('');
-  const el = document.getElementById('ailist');
-  if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; } // keep the focus on a button
+  Motion.keyed(byId('ailist'), list.map(a => [a.id, `<div class="opt"><span>${esc(a.name)}<small>${note[a.state]}</small></span><button class="${a.state === 'off' ? '' : 'ghost '}small" data-ai="${a.id}"${a.state === 'none' && a.id !== 'code' ? ' disabled' : ''}>${a.state === 'on' ? 'Add again' : 'Add'}</button></div>`]));
 }
 document.getElementById('aitoggle').onclick = () => look('aiAgents', aiOn ? 'false' : 'true');
 document.getElementById('aicopy').onclick = () => {
@@ -418,37 +477,39 @@ document.getElementById('aicopy').onclick = () => {
 // Profiles: list, add, rename, colour, delete (click twice), copy data.
 let presets = [], newColor = '', profilesOk = true, firstState = true;
 const pbusy = () => !!(document.activeElement && document.activeElement.matches && document.activeElement.matches('#plist .pn'));
-const swatches = (cur, attr) => presets.map(p => `<button class="sw${p.color.toLowerCase() === String(cur).toLowerCase() ? ' on' : ''}" ${attr}="${p.color}" title="${p.name}" style="background:${p.color}"></button>`).join('');
+const swatch = (p, cur, attr) => `<button class="sw${p.color.toLowerCase() === String(cur).toLowerCase() ? ' on' : ''}" ${attr}="${p.color}" title="${esc(p.name)}" style="background:${p.color}"></button>`;
+const swatches = (cur, attr) => presets.map(p => swatch(p, cur, attr)).join('');
 function renderProfiles(ps) {
   profilesOk = ps.supported;
   const note = document.getElementById('pnote');
-  note.style.display = ps.supported ? 'none' : '';
-  note.textContent = ps.note || '';
+  Motion.text(note, ps.note || '');
+  show(note, !ps.supported);
   document.querySelectorAll('#profiles input, #profiles button, #profiles select').forEach(e => { e.disabled = !ps.supported; });
   document.getElementById('pstatus').textContent = ps.status || '';
   if (!newColor && presets.length) newColor = presets[(ps.list.length) % presets.length].color;
-  document.getElementById('pcolors').innerHTML = swatches(newColor, 'data-nc');
+  Motion.keyed(byId('pcolors'), presets.map(p => [p.color, swatch(p, newColor, 'data-nc')]));
   const src = document.getElementById('psrc'), keep = src.value;
   const others = ps.list.filter(p => !p.current);
-  src.innerHTML = others.length ? others.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('') : '<option value="">No other profile yet</option>';
+  const names = others.length ? others.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('') : '<option value="">No other profile yet</option>';
+  if (src.__html !== names) { src.__html = names; src.innerHTML = names; } // an open list stays open
   if (others.some(p => p.id === keep)) src.value = keep;
   document.getElementById('pcopy').disabled = !ps.supported || !others.length;
   if (pbusy()) return; // do not replace the name field being edited
-  document.getElementById('plist').innerHTML = ps.list.map(p => {
+  Motion.keyed(byId('plist'), ps.list.map(p => {
     const initial = esc((p.name[0] || '?').toUpperCase());
     const badges = (p.current ? '<span class="badge">This window</span>' : p.running ? '<span class="badge">Open</span>' : '') + (p.default ? '<span class="badge">Default</span>' : '');
-    const open = p.current ? '' : `<button class="ghost small" data-open="${esc(p.id)}">${p.running ? 'Switch to' : 'Open'}</button>`;
+    const open = p.current ? '' : `<button class="ghost small" data-k="open" data-open="${esc(p.id)}">${p.running ? 'Switch to' : 'Open'}</button>`;
     // One click links a Google account to this profile (its own window signs in).
     const acct = p.email ? `<small class="on" title="Syncs with this Google account">${esc(p.email)}</small>` : `<small>${ps.sync ? 'Not signed in to sync' : ''}</small>`;
-    const link = !ps.sync ? '' : `<button class="ghost small" data-signin="${esc(p.id)}" title="Sign in with Google in ${esc(p.name)}">${p.email ? 'Switch account' : 'Link Google account'}</button>`;
-    const del = p.default || p.current ? '' : `<button class="ghost small" data-del="${esc(p.id)}"${p.running ? ' disabled title="Close its window first"' : ''}>Delete</button>`;
-    return `<div class="pr" data-id="${esc(p.id)}"><span class="pdot" style="background:${p.color};color:${onAccent(p.color)}">${initial}</span>` +
-      `<span class="pt"><input class="pn" value="${esc(p.name)}" maxlength="40" spellcheck="false" title="Rename">${acct}</span>${badges}<span class="swatches">${swatches(p.color, 'data-pc')}</span>${link}${open}${del}</div>`;
-  }).join('');
+    const link = !ps.sync ? '' : `<button class="ghost small" data-k="signin" data-signin="${esc(p.id)}" title="Sign in with Google in ${esc(p.name)}">${p.email ? 'Switch account' : 'Link Google account'}</button>`;
+    const del = p.default || p.current ? '' : `<button class="ghost small" data-k="del" data-del="${esc(p.id)}"${p.running ? ' disabled title="Close its window first"' : ''}>Delete</button>`;
+    return [p.id, `<div class="pr" data-id="${esc(p.id)}"><span class="pdot" style="background:${p.color};color:${onAccent(p.color)}">${initial}</span>` +
+      `<span class="pt"><input class="pn" value="${esc(p.name)}" maxlength="40" spellcheck="false" title="Rename">${acct}</span>${badges}<span class="swatches">${swatches(p.color, 'data-pc')}</span>${link}${open}${del}</div>`];
+  }));
   document.querySelectorAll('#plist input, #plist button').forEach(e => { if (!ps.supported) e.disabled = true; });
   // The current profile can link an account even where profiles are not supported.
   document.querySelectorAll('#plist [data-signin]').forEach(b => { if (b.dataset.signin === ps.current) b.disabled = false; });
-  document.getElementById('plinkrow').style.display = ps.sync && ps.supported ? '' : 'none';
+  show(byId('plinkrow'), !!(ps.sync && ps.supported));
 }
 /** Same YIQ rule as look::on_accent. */
 function onAccent(hex) {
@@ -503,7 +564,7 @@ document.getElementById('synccancel').onclick = () => smsg('cancel');
 document.getElementById('syncnow').onclick = () => smsg('now');
 document.getElementById('syncretry').onclick = () => smsg('retry');
 document.getElementById('synckinds').addEventListener('change', e => { if (e.target.matches('input')) smsg('kind', {ext: e.target.value, on: e.target.checked}); });
-document.getElementById('syncdel').onchange = e => { document.getElementById('syncdelhint').style.display = e.target.checked ? '' : 'none'; };
+document.getElementById('syncdel').onchange = e => { show(byId('syncdelhint'), e.target.checked); };
 const outBtn = document.getElementById('syncoutbtn');
 outBtn.onclick = () => {
   const del = document.getElementById('syncdel').checked;
@@ -561,7 +622,7 @@ document.getElementById('dlset').onclick = setFolder;
 document.getElementById('dlnew').addEventListener('keydown', e => { if (e.key === 'Enter') setFolder(); });
 function renderDl(d) {
   document.getElementById('dldir').textContent = d.dir || '';
-  document.getElementById('dldef').style.display = d.dir === d.defaultDir ? 'none' : '';
+  show(byId('dldef'), d.dir !== d.defaultDir);
   document.getElementById('dlnote').textContent = d.note || '';
   document.querySelectorAll('.seg[data-key="connections"] button').forEach(b => b.classList.toggle('on', b.dataset.v === String(d.connections)));
   placeThumbs();
@@ -580,12 +641,27 @@ function goto(h, first) {
   setTimeout(() => sec.classList.remove('flash'), 1400);
   if (h === 'profiles-add' && profilesOk) document.getElementById('pname').focus();
 }
+// The window is still hidden: nothing plays before `shown` (3 s in case it is never called).
+root.classList.add('hold');
+setTimeout(() => root.classList.remove('hold'), 3000);
 openPage('general');
+/** The system's web engine: which one, and how to get a newer one. */
+function web(w) {
+  if (!w) return;
+  const mac = w.name === 'WebKit', b = document.getElementById('webact');
+  document.getElementById('webinfo').textContent = `${w.name} ${w.version}. ` + (w.act === 'restart' ? `Version ${w.newer} is installed: restart Ferrow to use it. Your tabs come back.`
+    : w.act ? `Newer: ${w.newer}. ` + (mac ? 'It comes with the macOS update.' : 'Windows normally installs it by itself; this computer is behind.')
+    : (mac ? 'Up to date. macOS updates it.' : 'Up to date. Microsoft updates it by itself in the background.')) + ' Ferrow looks every 12 hours.';
+  b.hidden = !w.act;
+  b.textContent = w.act === 'restart' ? 'Restart Ferrow' : mac ? 'Open Software Update' : 'Get it from Microsoft';
+  b.onclick = () => send(w.act === 'restart' ? 'engineRestart' : 'engineUpdate');
+}
 window.F = {
   goto,
+  cleared(text) { unsure(); byId('cstatus').textContent = text; },
   /** The window is on screen: play the entrance from its first frame. */
   shown() {
-    document.querySelectorAll('.page.on section').forEach(sec => { sec.style.animation = 'none'; void sec.offsetWidth; sec.style.animation = ''; });
+    root.classList.remove('hold');
     placeThumbs();
   },
   state(s) {
@@ -597,11 +673,12 @@ window.F = {
     if (s.look) { aiOn = s.look.aiAgents !== false; document.getElementById('aitoggle').textContent = aiOn ? 'Turn off' : 'Turn on'; }
     if ('isDefault' in s) {
       document.getElementById('defstate').textContent = s.isDefault ? 'Ferrow is your default browser.' : 'Links from other apps open in your default browser.';
-      document.getElementById('makedef').style.display = s.isDefault ? 'none' : '';
+      show(byId('makedef'), !s.isDefault);
     }
-    if (s.mcp) document.getElementById('aicfg').textContent = JSON.stringify(s.mcp, null, 2);
+    if (s.mcp) Motion.text(byId('aicfg'), JSON.stringify(s.mcp, null, 2));
     if (s.agents) renderAgents(s.agents.list);
     if (s.agentStatus) document.getElementById('aistatus').textContent = s.agentStatus;
+    web(s.web);
     document.getElementById('version').textContent = `Version ${s.version} · ${s.lists}`;
     document.getElementById('toggle').textContent = s.adblock ? 'Turn off' : 'Turn on';
     if (s.status) ['status', 'ustatus'].forEach(id => { document.getElementById(id).textContent = s.status; });

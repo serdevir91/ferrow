@@ -145,7 +145,7 @@ open class ExtensionsActivity : Activity() {
     private fun askLink() {
         val input = field("https://…", InputType.TYPE_TEXT_VARIATION_URI)
         ui.dialog().setTitle("Install from link").setView(box(input))
-            .setPositiveButton("Next") { _, _ -> input.text.toString().trim().takeIf { it.startsWith("http") }?.let { install(it) } ?: toast("Enter a web address") }
+            .setPositiveButton("Next") { _, _ -> input.text.toString().trim().takeIf { it.startsWith("http") }?.let { install(it.replace(Regex("^http://"), "https://")) } ?: toast("Enter a web address") }
             .setNegativeButton("Cancel", null).show()
     }
 
@@ -156,7 +156,7 @@ open class ExtensionsActivity : Activity() {
         ui.dialog().setTitle("Add filter list").setView(box(input))
             .setPositiveButton("Add") { _, _ ->
                 val url = input.text.toString().trim()
-                if (!url.startsWith("http")) { toast("Enter a web address"); return@setPositiveButton }
+                if (!WebRules.isHttps(url)) { toast("Enter an address that starts with https://"); return@setPositiveButton }
                 toast("Downloading list…")
                 Filters.addCustomList(applicationContext, url) { err -> runOnUiThread { toast(err?.let { "Failed: $it" } ?: "Filter list added"); if (!isFinishing) rebuild() } }
             }.setNegativeButton("Cancel", null).show()
@@ -225,6 +225,8 @@ open class ExtensionsActivity : Activity() {
                 if (e.version.isNotBlank()) append(" · v").append(e.version)
                 if (e.author.isNotBlank()) append(" · ").append(e.author)
                 if (e.description.isNotBlank()) append("\n\n").append(e.description)
+                // Where it comes from, as Ferrow saw it: name and author are only what the script says about itself.
+                append("\n\nFrom: ").append(WebRules.parse(e.source)?.host ?: e.source.ifBlank { "a file" })
                 append("\n\nRuns on:\n").append(sites)
                 if (e.warning.isNotBlank()) append("\n\n").append(e.warning)
                 append("\n\nInstall only extensions you trust: they can read and change the pages they run on.")
@@ -233,7 +235,7 @@ open class ExtensionsActivity : Activity() {
                 .setPositiveButton(if (old != null) "Update" else "Install") { _, _ ->
                     Extensions.save(a, e)
                     done()
-                }.setNegativeButton("Cancel", null).show()
+                }.setNegativeButton("Cancel", null).show().guardTouches()
         }
     }
 }

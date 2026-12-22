@@ -51,6 +51,12 @@ pub struct Prefs {
     pub ai_agents: bool,
     /// The web AI of "Ask AI about this page" (`ask_ai.rs`).
     pub ask_ai: String,
+    /// Address bar searches: an id of `address::ENGINES`, or "custom" with `custom_search`.
+    pub search_engine: String,
+    /// Own search address with `%s`; empty = none.
+    pub custom_search: String,
+    /// "Inspect Element" and the engine's developer tools in tabs.
+    pub dev_tools: bool,
     /// The default-browser question was shown once.
     pub default_asked: bool,
     /// Translucent window (macOS vibrancy, Windows 11 Mica) behind the chrome. Read at start.
@@ -72,6 +78,9 @@ impl Default for Prefs {
             // Mac App Store: off until the owner turns it on (review notes say so).
             ai_agents: !cfg!(feature = "mas"),
             ask_ai: "claude".into(),
+            search_engine: "google".into(),
+            custom_search: String::new(),
+            dev_tools: false,
             default_asked: false,
             glass: true,
         }
@@ -87,7 +96,7 @@ impl Prefs {
 
     pub fn save(&self, path: &Path) {
         if let Ok(j) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, j);
+            let _ = crate::system::write_atomic(path, j.as_bytes());
         }
     }
 
@@ -100,6 +109,10 @@ impl Prefs {
         }
         if !crate::ask_ai::known(&self.ask_ai) {
             self.ask_ai = "claude".into();
+        }
+        self.custom_search = crate::address::custom_template(&self.custom_search).unwrap_or_default();
+        if !crate::address::known_engine(&self.search_engine) && (self.search_engine != "custom" || self.custom_search.is_empty()) {
+            self.search_engine = "google".into();
         }
         self.panel_width = if self.panel_width.is_finite() { self.panel_width.clamp(crate::layout::PANEL_MIN, crate::layout::PANEL_MAX) } else { 320.0 };
         self.tab_width = if self.tab_width.is_finite() { self.tab_width.clamp(crate::layout::VTABS_MIN, crate::layout::VTABS_MAX) } else { crate::layout::VTABS };
@@ -128,10 +141,24 @@ impl Prefs {
             "aiAgents" => self.ai_agents = value == "true",
             "askAi" => self.ask_ai = value.into(),
             "glass" => self.glass = value == "true",
+            "devTools" => self.dev_tools = value == "true",
+            "searchEngine" => self.search_engine = value.into(),
+            // A valid own address is also the one that gets used.
+            "customSearch" => {
+                self.custom_search = value.into();
+                if crate::address::custom_template(value).is_some() {
+                    self.search_engine = "custom".into();
+                }
+            }
             _ => return false,
         }
         self.sanitize();
         true
+    }
+
+    /// Name of the search engine in use, for "Search with …".
+    pub fn engine_name(&self) -> String {
+        crate::address::ENGINES.iter().find(|e| e.0 == self.search_engine).map_or("your search engine", |e| e.1).into()
     }
 
     /// State sent to the chrome and the internal pages.
@@ -140,7 +167,8 @@ impl Prefs {
             "tabs": self.tabs, "sidebar": self.sidebar, "panel": self.panel, "theme": self.theme,
             "accent": self.accent, "onAccent": on_accent(&self.accent), "chromeBg": self.chrome_bg,
             "chromeFg": if self.chrome_bg.is_empty() { "" } else { on_background(&self.chrome_bg) },
-            "webPanels": self.web_panels, "aiAgents": self.ai_agents, "askAi": self.ask_ai, "glass": self.glass, "glassMode": glass_mode(), "presets": PRESETS.iter().map(|(n, c)| serde_json::json!({"name": n, "color": c})).collect::<Vec<_>>(),
+            "webPanels": self.web_panels, "aiAgents": self.ai_agents, "askAi": self.ask_ai, "searchEngine": self.search_engine, "customSearch": self.custom_search, "devTools": self.dev_tools,
+            "engines": crate::address::ENGINES.iter().map(|(id, name, _)| serde_json::json!({"id": id, "name": name})).collect::<Vec<_>>(), "glass": self.glass, "glassMode": glass_mode(), "presets": PRESETS.iter().map(|(n, c)| serde_json::json!({"name": n, "color": c})).collect::<Vec<_>>(),
         })
     }
 }
@@ -175,8 +203,16 @@ static STYLE: RwLock<String> = RwLock::new(String::new());
 /// accent changes crossfade), spring easings, hover/press transitions, reduced motion. Only
 /// zero-specificity rules (`:where`), so a page's own styles always win.
 pub const MOTION_CSS: &str = include_str!("motion.css");
+/// Motion helpers of the pages (`window.Motion`); the nonce is for the new tab page's CSP (`home.rs`).
+const MOTION_JS: &str = include_str!("motion.js");
 
 static THEME: RwLock<String> = RwLock::new(String::new());
+/// Search address with `%s` of the current look.
+static SEARCH: RwLock<String> = RwLock::new(String::new());
+
+pub fn search_template() -> String {
+    SEARCH.read().map(|t| t.clone()).ok().filter(|t| !t.is_empty()).unwrap_or_else(|| crate::address::template("google").into())
+}
 
 /// Theme pref of the current look ("system", "light", "dark").
 pub fn current_theme() -> String {
@@ -228,15 +264,18 @@ pub fn set_current(p: &Prefs) {
     if let Ok(mut t) = THEME.write() {
         *t = p.theme.clone();
     }
+    if let Ok(mut t) = SEARCH.write() {
+        *t = if p.search_engine == "custom" { p.custom_search.clone() } else { crate::address::template(&p.search_engine).into() };
+    }
     if let Ok(mut s) = STYLE.write() {
         *s = page_css(p);
     }
 }
 
-/// Inserts the current theme style right before `</head>` (after the page's own styles, so it wins).
+/// Inserts the current theme style and the motion helpers right before `</head>` (after the page's own styles, so it wins).
 pub fn inject(html: &str) -> String {
     let css = STYLE.read().map(|s| s.clone()).unwrap_or_default();
-    let tag = format!("<style id=\"ferrow-theme\">{css}</style>");
+    let tag = format!("<style id=\"ferrow-theme\">{css}</style><script nonce=\"__NONCE__\">{MOTION_JS}</script>");
     match html.find("</head>") {
         Some(i) => format!("{}{tag}{}", &html[..i], &html[i..]),
         None => format!("{tag}{html}"),
@@ -303,7 +342,7 @@ mod tests {
     fn desktop_pages_keep_radius_at_most_10px() {
         // Owner rule: every corner radius <= 10 px (circles in % are fine).
         let pages = [("ui.html", include_str!("ui.html")), ("settings.html", include_str!("settings.html")), ("menu.html", include_str!("menu.html")), ("stats.html", include_str!("stats.html")),
-            ("extensions.html", include_str!("extensions.html")), ("downloads.html", include_str!("downloads.html")), ("panel.html", include_str!("panel.html")), ("profiles.html", include_str!("profiles.html")), ("passwords.html", include_str!("passwords.html")), ("import.html", include_str!("import.html")), ("motion.css", MOTION_CSS)];
+            ("extensions.html", include_str!("extensions.html")), ("downloads.html", include_str!("downloads.html")), ("panel.html", include_str!("panel.html")), ("profiles.html", include_str!("profiles.html")), ("passwords.html", include_str!("passwords.html")), ("import.html", include_str!("import.html")), ("error.html", include_str!("error.html")), ("motion.css", MOTION_CSS)];
         for (name, text) in pages {
             for part in text.split("border-radius:").skip(1) {
                 let value: String = part.chars().take_while(|c| *c != ';' && *c != '}' && *c != '"' && *c != '\'').collect();

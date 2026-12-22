@@ -2,7 +2,7 @@
 
 A fast, light browser with a Rust core and built-in ad and tracker blocking.
 
-> **Status: 0.0.19 beta.** Ferrow is early software. Expect bugs and missing features.
+> **Status: 0.0.27 beta.** Ferrow is early software. Expect bugs and missing features.
 > Download from [Releases](https://github.com/serdevir91/ferrow/releases).
 
 Ferrow uses the engine that is already on your device: Android System WebView on Android,
@@ -11,7 +11,7 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 
 **Free for good: no ads, no paid features, no tracking, no account.**
 
-## Features in 0.0.19 beta
+## Features
 
 ### Both platforms
 - **Ad and tracker blocking** with uBlock Origin filter lists (uBO filters, privacy, badware,
@@ -35,7 +35,7 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   page jump and download; desktop: the system web engine's own PDF viewer). Files open from the
   Files app / Finder / Explorer too.
 - **In-app updates**: Ferrow checks GitHub releases at start and every 12 hours. One tap
-  downloads the new version, checks it against `SHA256SUMS.txt` and installs it; your tabs are kept.
+  downloads the new version, checks its signature and `SHA256SUMS.txt`, and installs it; your tabs are kept.
   On Windows this works for the installed version (the portable zip opens the download page).
 
 ### Android (8.0+)

@@ -22,6 +22,29 @@ class Tab(var url: String, val id: Long = nextId.incrementAndGet()) {
     /** Locked tabs cannot be closed (swipe, X, close all, back) until unlocked. */
     var locked = false
     var loading = false
+    /** Load progress of the page, 0..100. */
+    var progress = 0
+    /** Address of the page itself, from the request on (network thread); certificate and sign-in questions check it. */
+    @Volatile var mainUrl = ""
+    /** http address a typed name may be retried with once (PageTrust). */
+    var httpRetry = ""
+    /** http address "HTTPS only" sent to https (PageTrust). */
+    @Volatile var httpFrom = ""
+    /** A certificate or sign-in question that waits until the tab is on screen. */
+    var question: (() -> Sheet?)? = null
+    /** Uptime of the last load the user started from Ferrow's own surface (address bar, menus, links of other apps). */
+    var askedAt = 0L
+    /** Address and script of the error page that takes the place of WebView's own (ErrorPage); null = the page loaded. */
+    var failed: Pair<String, String>? = null
+    /** The tab shows an error page: no lock in the address bar. */
+    var broken = false
+    val crashes = CrashGuard()
+    /** Messages (alert, confirm, prompt) of the page load [dialogPage], and whether the user stopped them (JsDialogs). */
+    var dialogs = 0
+    var dialogPage = -1
+    var dialogsOff = false
+    /** Page loads started here (tells a real load from an address change inside the page). */
+    var loads = 0
     var opener = 0L  // id of the tab that opened this one; back on its first page returns there
 
     var thumb: Bitmap? = null

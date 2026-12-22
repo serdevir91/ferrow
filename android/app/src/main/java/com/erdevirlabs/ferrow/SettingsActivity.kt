@@ -273,7 +273,7 @@ open class SettingsActivity : Activity() {
         Group.LOOK -> THEMES.first { it.first == p.theme }.second + " · " + p.accent.replaceFirstChar(Char::uppercase)
         Group.BARS -> if (p.addressTop) "Address bar on top" else "Address bar at the bottom"
         Group.TABS -> if (p.tabStrip) "Tab strip on" else "Tab strip off"
-        Group.BROWSING -> p.engine.label
+        Group.BROWSING -> p.engineLabel
         Group.PRIVACY -> when { !p.adblock -> "Blocking off"; p.allowSites.isEmpty() -> "Blocking on every site"; else -> "Off on ${p.allowSites.size} sites" }
         Group.PASSWORDS -> if (p.savePasswords) "Saves and fills" else "Not saving"
         Group.DOWNLOADS -> "${p.dlConnections} connection${if (p.dlConnections == 1) "" else "s"} per file"
@@ -317,12 +317,14 @@ open class SettingsActivity : Activity() {
                     "All: tabs never reload. Fewer: less memory") { p.maxLive = it.toInt() }
             }
             Group.BROWSING -> {
-                rows.choice("Search engine", Engine.entries.map { it.name to it.label }, p.engineRaw) { p.engineRaw = it; rebuild() }
+                rows.choice("Search engine", Engine.entries.map { it.name to it.label } + (Prefs.CUSTOM_ENGINE to "Your own search address"), p.engineRaw) {
+                    if (it == Prefs.CUSTOM_ENGINE) editSearch() else { p.engineRaw = it; rebuild() } }
+                if (p.customEngine) rows.link("Your own search address", p.customSearch) { editSearch() }
                 rows.link("Home page", p.homeUrl.ifBlank { "Ferrow start page" }) { editHome() }
                 rows.toggle("Desktop site by default", null, p.desktopDefault) { p.desktopDefault = it }
                 next("Suggestions")
                 rows.toggle("From history and bookmarks", "Suggestions while you type", p.suggestions) { p.suggestions = it }
-                rows.toggle("From ${p.engine.label}", "What you type is sent to the search engine", p.remoteSuggestions) { p.remoteSuggestions = it }
+                if (!p.customEngine) rows.toggle("From ${p.engine.label}", "What you type is sent to the search engine. Never in incognito", p.remoteSuggestions) { p.remoteSuggestions = it }
                 next("Links from other apps")
                 rows.link("Default browser", if (DefaultBrowser.isDefault(this)) "Ferrow is your default browser" else "Another browser opens links now") { DefaultBrowser.request(this) }
             }
@@ -334,6 +336,9 @@ open class SettingsActivity : Activity() {
                     toast("Updating filter lists…")
                     Filters.updateNow(applicationContext) { ok -> runOnUiThread { toast(if (ok) "Filter lists updated" else "No update (offline?)"); if (!isDestroyed) rebuild() } }
                 }
+                next("Sites")
+                rows.toggle("HTTPS only", "Opens sites over a secure connection and warns before one that has none", p.httpsOnly) { p.httpsOnly = it }
+                rows.link("Site permissions", "Camera, microphone, location, protected video", value = SitePerms.all(this).size.let { if (it == 0) "None" else "$it" }) { sitePermissions() }
                 next("Data")
                 rows.toggle("Block third-party cookies", null, p.blockThirdPartyCookies) { p.blockThirdPartyCookies = it }
                 rows.toggle("Allow screenshots in incognito", "Off: the incognito window is hidden in screenshots and recent apps", p.incognitoScreenshots) { p.incognitoScreenshots = it }
@@ -360,6 +365,13 @@ open class SettingsActivity : Activity() {
                 if (!search) rows.free(aboutCard())
                 rows.link("Check for updates", "Version ${BuildConfig.VERSION_NAME}") { Updates.manual(this, ui, p) { open(it) } }
                 rows.toggle("Check for updates automatically", "Every 12 hours; you choose when to install", p.autoUpdate) { p.autoUpdate = it }
+                EngineUpdate.installed?.let { e ->
+                    val newer = EngineUpdate.newer(p)
+                    rows.link("Web engine", if (newer == null) "Chromium ${e.version}, updated by Google Play" else "Chromium ${e.version}. Version $newer is available: tap to update") {
+                        if (newer != null) EngineUpdate.openStore(this)
+                        else EngineUpdate.check(p) { v -> if (!isFinishing) { if (v == null) toast("No newer web engine found") else rebuild() } }
+                    }
+                }
                 next("Project")
                 rows.link("Source code", "github.com/serdevir91/ferrow") { open("https://github.com/serdevir91/ferrow") }
                 rows.link("Open-source licenses") { ui.dialog().setTitle("Licenses").setMessage(LICENSES).setPositiveButton("OK", null).show() }
@@ -453,11 +465,46 @@ open class SettingsActivity : Activity() {
         ui.dialog().setTitle("Home page").setView(box)
             .setPositiveButton("Save") { _, _ ->
                 val t = input.text.toString().trim()
-                p.homeUrl = when { t.isEmpty() -> ""; t.contains("://") -> t; else -> "https://$t" }
+                val url = if (t.isEmpty()) "" else WebRules.typed(t)?.url
+                if (url == null || (url.isNotEmpty() && !WebRules.isWeb(url))) toast("Not a web address") else p.homeUrl = url
                 rebuild()
             }
             .setNeutralButton("Start page") { _, _ -> p.homeUrl = ""; rebuild() }
             .setNegativeButton("Cancel", null).show()
+    }
+
+    /** The user's own search engine: an address with %s where the words go. */
+    private fun editSearch() {
+        val input = EditText(this).apply {
+            setText(p.customSearch)
+            hint = "https://example.com/search?q=%s"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+        }
+        val box = LinearLayout(this).apply { setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0); addView(input, LinearLayout.LayoutParams(-1, -2)) }
+        ui.dialog().setTitle("Your own search address").setMessage("Write %s where the search words go.").setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val t = WebRules.searchTemplate(input.text.toString())
+                if (t == null) toast("Needs an https address with %s in it") else { p.customSearch = t; p.engineRaw = Prefs.CUSTOM_ENGINE }
+                rebuild()
+            }.setNegativeButton("Cancel") { _, _ -> rebuild() }.show()
+    }
+
+    /** Sites with a stored permission decision; a tap forgets one site, so it has to ask again. */
+    private fun sitePermissions() {
+        val all = SitePerms.all(this)
+        val sh = Sheet(ui)
+        sh.title("Site permissions", if (all.isEmpty()) "No site has a stored decision" else "Tap a site to forget its decisions", R.drawable.ic_lock)
+        if (all.isEmpty()) sh.note("Sites ask when they need your camera, microphone or location. Your answers for a site show up here.")
+        for ((site, list) in all) sh.item(list[0].first.icon, site.removePrefix("https://"),
+            list.joinToString(", ") { (k, on) -> "${k.label} ${if (on) "allowed" else "blocked"}" }) {
+            list.forEach { SitePerms.set(this, it.first, site, null) }
+            sh.dismiss()
+            toast("${site.removePrefix("https://")} has to ask again")
+            rebuild()
+        }
+        if (all.size > 1) sh.button("Forget all") { SitePerms.clearAll(this); sh.dismiss(); toast("Every site has to ask again"); rebuild() }
+        sh.show()
     }
 
     private fun editAllowSites() {
@@ -476,10 +523,26 @@ open class SettingsActivity : Activity() {
             }.setNegativeButton("Cancel", null).show()
     }
 
+    /** First how far back, then what. WebView can only delete cookies and cache as a whole, so a time range is history only. */
     private fun clearData() {
+        val h = 3_600_000L
+        val ranges = listOf("Last hour" to h, "Last 24 hours" to 24 * h, "Last 7 days" to 7 * 24 * h, "All time" to 0L)
+        ui.dialog().setTitle("Clear browsing data from").setItems(ranges.map { it.first }.toTypedArray()) { _, i ->
+            val (name, back) = ranges[i]
+            if (back == 0L) clearAll() else ui.dialog().setTitle("Clear history: ${name.lowercase()}?")
+                .setMessage("Pages visited in this time leave the history. Cookies and cached files have no dates here; they can only be cleared for all time.")
+                .setPositiveButton("Clear") { _, _ ->
+                    val since = System.currentTimeMillis() - back
+                    Store.io.execute { Store.get(this).clearHistory(since) }
+                    toast("History cleared: ${name.lowercase()}")
+                }.setNegativeButton("Cancel", null).show()
+        }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun clearAll() {
         val items = arrayOf("Browsing history", "Cookies and site data", "Cached images and files")
         val checked = booleanArrayOf(true, false, true)
-        ui.dialog().setTitle("Clear browsing data").setMultiChoiceItems(items, checked) { _, i, on -> checked[i] = on }
+        ui.dialog().setTitle("Clear browsing data, all time").setMultiChoiceItems(items, checked) { _, i, on -> checked[i] = on }
             .setPositiveButton("Clear") { _, _ ->
                 if (checked[0]) Store.io.execute { Store.get(this).clearHistory() }
                 if (checked[1]) { CookieManager.getInstance().removeAllCookies(null); WebStorage.getInstance().deleteAllData() }

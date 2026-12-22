@@ -1,6 +1,6 @@
 [package]
 name = "ferrow-core"
-version = "0.0.26"
+version = "0.0.27"
 edition = "2024"
 license = "MIT"
 
@@ -12,6 +12,10 @@ serde_json = "1"
 base64 = "0.22"
 miniz_oxide = "0.8"
 sha2 = "0.10"
+# Signatures of CRX3 packages and of Ferrow's release sums (verify.rs).
+ring = "0.17"
+# Public Suffix List (site.rs); the adblock engine already carries it.
+psl = "2"
 # Desktop download engine (download.rs). Off for the Android library, which has its own engine.
 ureq = { version = "3", optional = true }
 # Sync engine (sync.rs): gzip snapshots, AES-256-GCM password records with a PBKDF2 passphrase key.

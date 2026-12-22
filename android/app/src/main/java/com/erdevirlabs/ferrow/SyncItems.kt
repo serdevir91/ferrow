@@ -23,13 +23,14 @@ object SyncPrefs {
         "shieldInAddress" to false, "videoPlayer" to true, "pdfViewer" to true, "blockTapAds" to true, "newTabNext" to true,
         "savePasswords" to true, "dlConnections" to 4, "suggestions" to true, "remoteSuggestions" to true,
         "incognitoScreenshots" to false, "autoUpdate" to true,
+        "customSearch" to "", "httpsOnly" to false,
     )
     /** Shared with the desktop as `common.<key>`. */
     val COMMON = mapOf("theme" to "dark", "accent" to "sky")
     /** Synced another way (site records): `allowSites`, `neverSaveSites`. */
     val AS_SITES = setOf("allowSites", "neverSaveSites")
     /** Never synced: this device's memory, tabs, update state, one-time questions. */
-    val LOCAL = setOf("maxLive", "gestureTipShown", "defaultAsked", "lastUpdateCheck", "laterUpdate", "laterUpdateAt",
+    val LOCAL = setOf("maxLive", "gestureTipShown", "defaultAsked", "lastUpdateCheck", "laterUpdate", "laterUpdateAt", "engineCheckAt", "engineLatest", "engineSeen",
         "session", "active", "tabs", "askedStorage", "askedNotify")
 
     fun hex(color: Int) = "#%06X".format(color and 0xFFFFFF)
@@ -51,6 +52,20 @@ object SyncPrefs {
         for ((k, def) in SYNCED) item("android.$k", sp[k]?.takeIf { it::class == def::class }, def)
     }
 
+    /** Addresses from sync or a backup file are opened later without a question: only what the settings screen accepts too. */
+    private fun valid(key: String, v: String): Boolean = v.isEmpty() || when (key) {
+        "homeUrl" -> WebRules.isWeb(v)
+        "customSearch" -> WebRules.searchTemplate(v) == v
+        else -> true
+    }
+
+    /** One setting of a Ferrow backup file (pref name, not record id). Same rules as sync; false = ignored. */
+    fun restore(ed: android.content.SharedPreferences.Editor, key: String, v: Any?): Boolean = when (key) {
+        "theme" -> apply(ed, "common.theme", v)
+        "accent" -> (v as? String)?.takeIf { it in Palette.ACCENTS }?.let { ed.putString("accent", it); true } ?: false
+        else -> apply(ed, "android.$key", v)
+    }
+
     /** Writes one setting record; false = not a pref Ferrow for Android has. */
     fun apply(ed: android.content.SharedPreferences.Editor, id: String, v: Any?): Boolean {
         when {
@@ -61,7 +76,7 @@ object SyncPrefs {
                 when (val def = SYNCED[k] ?: return false) {
                     is Boolean -> ed.putBoolean(k, v as? Boolean ?: return false)
                     is Int -> ed.putInt(k, ((v as? Number)?.toInt() ?: return false).let { if (k == "textZoom") it.coerceIn(50, 300) else if (k == "dlConnections") it.coerceIn(1, 8) else it })
-                    is String -> ed.putString(k, (v as? String)?.take(4000) ?: return false)
+                    is String -> ed.putString(k, (v as? String)?.take(4000)?.takeIf { valid(k, it) } ?: return false)
                     else -> return false
                 }
             }
@@ -135,7 +150,7 @@ class AndroidItems(private val ctx: Context) {
                         when (k) {
                             "allow" -> { sites = true; if (r.deleted) allow.remove(v) else allow.add(v) }
                             "neverpw" -> { sites = true; if (r.deleted) never.remove(v) else never.add(v) }
-                            "list" -> if (Profile.isDefault && v.startsWith("https://") || Profile.isDefault && v.startsWith("http://")) {
+                            "list" -> if (Profile.isDefault && WebRules.isHttps(v)) {
                                 if (r.deleted) { if (v in Filters.customLists(ctx)) Filters.removeCustomList(ctx, v) }
                                 else if (v !in Filters.customLists(ctx)) Filters.addCustomList(ctx, v) {}
                             }

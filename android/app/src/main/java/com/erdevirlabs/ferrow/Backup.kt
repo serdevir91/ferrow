@@ -91,7 +91,7 @@ object Backup {
     private const val ITERATIONS = 210_000
     /** Microseconds between 1601-01-01 (Windows/Chrome epoch) and 1970-01-01. */
     private const val EPOCH_1601_US = 11_644_473_600_000_000L
-    private val SKIP_PREFS = setOf("lastUpdateCheck", "laterUpdate", "laterUpdateAt")
+    private val SKIP_PREFS = setOf("lastUpdateCheck", "laterUpdate", "laterUpdateAt", "engineCheckAt", "engineLatest", "engineSeen")
 
     enum class Kind(val label: String) {
         PASSWORDS_CSV("Passwords (CSV)"), HISTORY_CSV("History (CSV)"), BOOKMARKS_HTML("Bookmarks (HTML)"),
@@ -548,13 +548,13 @@ object Backup {
         j.beginObject()
         while (j.hasNext()) {
             val key = j.nextName()
-            var t = ""; var str: String? = null; var bool = false; var num = 0L; var dbl = 0.0; var set: MutableSet<String>? = null
+            var t = ""; var str: String? = null; var bool = false; var num = 0L; var set: MutableSet<String>? = null
             j.beginObject()
             while (j.hasNext()) when (j.nextName()) {
                 "t" -> t = j.nextString()
                 "v" -> when (j.peek()) {
                     JsonToken.BOOLEAN -> bool = j.nextBoolean()
-                    JsonToken.NUMBER -> { val s = j.nextString(); num = s.toDoubleOrNull()?.toLong() ?: 0; dbl = s.toDoubleOrNull() ?: 0.0 }
+                    JsonToken.NUMBER -> { val s = j.nextString(); num = s.toDoubleOrNull()?.toLong() ?: 0 }
                     JsonToken.BEGIN_ARRAY -> { set = HashSet(); j.beginArray(); while (j.hasNext()) set!!.add(j.nextString()); j.endArray() }
                     JsonToken.NULL -> j.nextNull()
                     else -> str = j.nextString()
@@ -563,14 +563,10 @@ object Backup {
             }
             j.endObject()
             if (key in SKIP_PREFS) continue
-            when (t) {
-                "s" -> ed.putString(key, str ?: "")
-                "b" -> ed.putBoolean(key, bool)
-                "i" -> ed.putInt(key, num.toInt())
-                "l" -> ed.putLong(key, num)
-                "f" -> ed.putFloat(key, dbl.toFloat())
-                "ss" -> ed.putStringSet(key, set ?: emptySet())
-            }
+            // Same list and checks as sync. A file from somewhere else must not switch off ad blocking per site
+            // (allowSites) or bring open tabs (session); hosts without a password prompt are harmless.
+            if (key == "neverSaveSites" && t == "ss") { ed.putStringSet(key, set.orEmpty().filter { it.isNotEmpty() && it.length < 254 }.toMutableSet()); continue }
+            SyncPrefs.restore(ed, key, when (t) { "s" -> str; "b" -> bool; "i" -> num.toInt(); else -> null })
         }
         j.endObject()
         ed.commit()
@@ -580,10 +576,8 @@ object Backup {
 
     /** Merges notes by id (same file format as [Notes]). */
     private fun readNotes(ctx: Context, j: JsonReader): Int {
-        val existing = try { JSONArray(notesFile(ctx).takeIf { it.isFile }?.readText() ?: "[]") } catch (e: Exception) { JSONArray() }
-        val ids = HashSet<Long>()
-        val all = ArrayList<JSONObject>()
-        for (i in 0 until existing.length()) existing.optJSONObject(i)?.let { ids.add(it.optLong("id")); all.add(it) }
+        val all = ArrayList(Notes.list(ctx))
+        val ids = all.mapTo(HashSet()) { it.id }
         var added = 0
         j.beginArray()
         while (j.hasNext()) {
@@ -599,20 +593,19 @@ object Backup {
             }
             j.endObject()
             if (!o.has("id") || !o.has("text") || !o.has("time")) continue
-            if (ids.add(o.getLong("id"))) { all.add(o); added++ }
+            if (ids.add(o.getLong("id"))) { all.add(Notes.Note(o.getLong("id"), o.getString("text"), o.optString("url"), o.optString("title"), o.getLong("time"))); added++ }
         }
         j.endArray()
-        if (added > 0) {
-            val out = JSONArray()
-            all.sortedByDescending { it.optLong("time") }.forEach { out.put(it) }
-            notesFile(ctx).writeText(out.toString())
-        }
+        if (added > 0) Notes.write(ctx, all.sortedByDescending { it.time })
         return added
     }
 
     private fun safeName(s: String) = s.isNotEmpty() && s != "." && s != ".." && !s.contains('/') && !s.contains('\\') && !s.contains('\u0000')
 
-    /** Each extension: id + files (name -> base64). Replaces an installed extension with the same id. */
+    /**
+     * Each user script: id + files (name -> base64). They arrive turned off (code for every page needs the user's OK)
+     * and never replace an installed one. Chrome extensions are not in the file as a whole: install those again.
+     */
     private fun readExtensions(ctx: Context, j: JsonReader): Int {
         val root = File(Profile.files(ctx), "extensions").apply { mkdirs() }
         var count = 0
@@ -632,8 +625,13 @@ object Backup {
             }
             j.endObject()
             if (!safeName(id) || "meta.json" !in files || !files.keys.all { safeName(it) }) continue
+            if (id.startsWith(".")) continue
             val d = File(root, id)
-            d.deleteRecursively()
+            if (d.exists()) continue
+            val meta = try { JSONObject(files.getValue("meta.json").toString(Charsets.UTF_8)) } catch (e: Exception) { continue }
+            if (meta.optString("id") != id || meta.optString("type") == "chrome") continue
+            meta.put("enabled", false).put("incognito", false)
+            files["meta.json"] = meta.toString().toByteArray()
             d.mkdirs()
             files.forEach { (n, b) -> File(d, n).writeBytes(b) }
             count++

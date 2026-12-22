@@ -5,7 +5,7 @@
 #   ferrow-<v>-<abi>.apk               Android, one APK per ABI + universal (release-signed)
 #   Ferrow-<v>-macos-universal.zip     macOS app (ad-hoc signed, not notarized; the updater uses it)
 #   Ferrow-<v>-macos-universal.dmg     macOS disk image
-#   SHA256SUMS.txt
+#   SHA256SUMS.txt + SHA256SUMS.txt.sig (Ed25519, checked by the desktop updater)
 set -euo pipefail
 ROOT=${0:a:h:h}
 V=${1:?usage: release.sh <version, e.g. 0.0.1-beta>}
@@ -39,6 +39,12 @@ cp dist/mac/Ferrow-$V-macos-*.zip $OUT/
 cp dist/mac/Ferrow-$V-macos-*.dmg $OUT/ 2>/dev/null || true
 
 (cd $OUT && shasum -a 256 *.exe *.zip *.apk *.dmg(N) > SHA256SUMS.txt)
+# Ed25519 signature of the sums: installed copies accept only updates signed with the owner's key
+# (public half: core/src/update_key.pub). Upload SHA256SUMS.txt.sig with the release.
+OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl
+UPDATE_KEY=${FERROW_UPDATE_KEY:-$HOME/SigningBackup/ferrow/update_ed25519.pem}
+$OPENSSL pkeyutl -sign -rawin -inkey "$UPDATE_KEY" -in $OUT/SHA256SUMS.txt | base64 > $OUT/SHA256SUMS.txt.sig
+[[ $($OPENSSL pkey -in "$UPDATE_KEY" -pubout -outform DER | tail -c 32 | base64) == $(<core/src/update_key.pub) ]] || { echo "ERROR: update key does not match core/src/update_key.pub"; exit 1; }
 
 # Guards: no home paths, no signing password in shipped files.
 if grep -rlaF "$HOME/" $OUT; then echo "ERROR: home path found in artifacts (above)"; exit 1; fi

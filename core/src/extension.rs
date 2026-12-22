@@ -429,6 +429,24 @@ impl Manifest {
     }
 
     /// Readable permission lines for the install question.
+    /// What this version may do that `old` could not: new sites (host permissions and content scripts) or
+    /// permissions with a line in [`Self::permission_summary`]. Empty = no new rights.
+    pub fn new_rights(&self, old: &Manifest) -> Vec<String> {
+        let hosts = |m: &Manifest| -> Vec<String> {
+            m.host_permissions.iter().chain(m.content_scripts.iter().flat_map(|c| c.matches.iter())).map(|p| p.host.clone()).collect()
+        };
+        let had = hosts(old);
+        let covered = |h: &String| {
+            had.iter().any(|o| o.is_empty() || o == h || o.strip_prefix("*.").is_some_and(|d| !h.is_empty() && (h.trim_start_matches("*.") == d || h.ends_with(&format!(".{d}")))))
+        };
+        let sites = hosts(self).iter().any(|h| !covered(h));
+        let before = old.permission_summary();
+        self.permission_summary()
+            .into_iter()
+            .filter(|l| if l.starts_with("Read and change all your data on") || l.starts_with("Read and change your data on") { sites } else { !before.contains(l) })
+            .collect()
+    }
+
     pub fn permission_summary(&self) -> Vec<String> {
         let mut out = Vec::new();
         let all = self.host_permissions.iter().any(|m| m.host.is_empty())
@@ -761,7 +779,7 @@ pub fn dnr_ruleset(json_text: &str) -> (Vec<String>, usize) {
 // ---------------------------------------------------------------- Web Store updates
 
 /// Chrome version the Web Store is told (it serves the newest package that version can run).
-pub const DEFAULT_CHROME_MAJOR: u32 = 143;
+pub const DEFAULT_CHROME_MAJOR: u32 = 159;
 
 /// Chrome major version from a user agent (`Chrome/131.0...`), if any.
 pub fn chrome_major(ua: &str) -> Option<u32> {
@@ -772,14 +790,14 @@ pub fn chrome_major(ua: &str) -> Option<u32> {
 /// CRX download URL of a Web Store id for a Chrome major version.
 pub fn download_url(id: &str, major: u32) -> String {
     format!(
-        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={major}.0.0.0&acceptformat=crx2,crx3&x=id%3D{id}%26uc"
+        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={major}.0.0.0&acceptformat=crx3&x=id%3D{id}%26uc"
     )
 }
 
 /// Update check URL: the server answers XML with the newest version for `version`.
 pub fn update_check_url(id: &str, version: &str, major: u32) -> String {
     format!(
-        "https://clients2.google.com/service/update2/crx?response=updatecheck&prodversion={major}.0.0.0&acceptformat=crx2,crx3&x=id%3D{id}%26v%3D{version}%26uc"
+        "https://clients2.google.com/service/update2/crx?response=updatecheck&prodversion={major}.0.0.0&acceptformat=crx3&x=id%3D{id}%26v%3D{version}%26uc"
     )
 }
 
@@ -881,6 +899,19 @@ mod tests {
         let ok = r#"<gupdate protocol="2.0"><app appid="x" status="ok"><updatecheck _esbAllowlist="true" codebase="https://clients2.googleusercontent.com/crx/blobs/A/X_4_9_135_0.crx?a=1&amp;b=2" fp="1.0b" hash_sha256="0b" protocol="3.1" size="1" status="ok" version="4.9.135"/></app></gupdate>"#;
         assert_eq!(parse_update_check(ok), Some(("4.9.135".into(), "https://clients2.googleusercontent.com/crx/blobs/A/X_4_9_135_0.crx?a=1&b=2".into())));
         assert_eq!(parse_update_check(r#"<app status="ok"><updatecheck _esbAllowlist="true" status="noupdate"/></app>"#), None);
+    }
+
+    #[test]
+    fn an_update_that_wants_more_is_noticed() {
+        let m = |v: Value| Manifest::parse(v);
+        let old = m(json!({"manifest_version": 3, "name": "a", "permissions": ["storage"], "host_permissions": ["https://*.example.com/*"]}));
+        let same = m(json!({"manifest_version": 3, "name": "a", "permissions": ["storage"], "host_permissions": ["https://www.example.com/*"]}));
+        assert!(same.new_rights(&old).is_empty());
+        let all = m(json!({"manifest_version": 3, "name": "a", "permissions": ["storage"], "host_permissions": ["<all_urls>"]}));
+        assert_eq!(all.new_rights(&old).len(), 1);
+        assert!(old.new_rights(&all).is_empty());
+        let other = m(json!({"manifest_version": 3, "name": "a", "permissions": ["storage"], "host_permissions": ["https://*.example.com/*", "https://bank.test/*"]}));
+        assert!(!other.new_rights(&old).is_empty());
     }
 
     #[test]

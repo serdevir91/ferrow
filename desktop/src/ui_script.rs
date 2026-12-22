@@ -10,6 +10,11 @@ use tao::event_loop::EventLoopProxy;
 
 use crate::Ev;
 
+/// A script runs: only then a message may come from `ferrow://ui-test/`.
+pub fn on() -> bool {
+    std::env::var_os("FERROW_DATA").is_some() && std::env::var_os("FERROW_UI_SCRIPT").is_some()
+}
+
 pub fn start(proxy: EventLoopProxy<Ev>) {
     let (Some(_), Some(file)) = (std::env::var_os("FERROW_DATA"), std::env::var_os("FERROW_UI_SCRIPT")) else { return };
     let Ok(text) = std::fs::read_to_string(file) else { return };

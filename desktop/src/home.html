@@ -21,19 +21,20 @@ svg{width:20px;height:20px;fill:currentColor;display:block;flex:none}
 #bg{z-index:-1;overflow:hidden;background:var(--bg)}
 #base{background:radial-gradient(1100px 620px at 8% -12%,color-mix(in srgb,var(--accent) 13%,transparent),transparent 62%),radial-gradient(900px 560px at 108% 18%,color-mix(in srgb,var(--accent) 7%,transparent),transparent 64%)}
 .grad #base{background:radial-gradient(70% 80% at 12% 4%,var(--b3),transparent 72%),radial-gradient(65% 75% at 94% 92%,var(--b4),transparent 72%),linear-gradient(160deg,var(--b1),var(--b2))}
+#bg>.was{z-index:0}
 #bg>.pic{background-size:cover;background-position:center;opacity:0;transition:opacity .45s var(--ease)}
 #bg>.pic.on{opacity:1}
 #bg>#pre{transition:none}
 #scrim{background:transparent}
 
-main{container-type:inline-size;margin:0 auto;padding:clamp(40px,11vh,120px) var(--pad) 96px;max-width:calc(860px + 2*var(--pad));transition:max-width .4s var(--ease),transform .4s var(--ease)}
+main{container-type:inline-size;margin:0 auto;padding:clamp(40px,11vh,120px) var(--pad) 96px;max-width:calc(860px + 2*var(--pad))}
 .narrow main{max-width:calc(640px + 2*var(--pad))}.wide main{max-width:calc(1200px + 2*var(--pad))}
 .left main{margin-left:clamp(0px,4vw,72px)}
 h1{margin:0 0 22px;font-weight:800;letter-spacing:-.02em;font-size:34px;line-height:1.2;text-align:center;color:var(--bfg);text-shadow:var(--shadow)}
 h1 span{color:var(--accent)}
 .left h1{text-align:left}
-#grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:stretch}
-.w{position:relative;min-width:0;grid-column:span 2}
+#grid{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:stretch}
+.w{position:relative;min-width:0;grid-column:span 2;border-radius:10px;transition:background-color .28s var(--ease)}
 .w[data-size=small]{grid-column:span 1}.w[data-size=wide]{grid-column:1/-1}
 @container (max-width:699px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}.w,.w[data-size=medium]{grid-column:1/-1}.w[data-size=small]{grid-column:span 1}}
 @container (max-width:330px){.w[data-size=small]{grid-column:1/-1}}
@@ -110,8 +111,8 @@ button.line:hover{color:var(--bfg)}
 .days{display:flex;gap:8px;margin-top:auto}.days div{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;color:var(--muted)}.days svg{width:22px;height:22px;color:var(--fg)}.days b{color:var(--fg);font-size:13px}
 
 /* edit mode: controls on the widgets */
-.ctl{display:none;position:absolute;z-index:3;top:-13px;right:8px;align-items:center;gap:1px;padding:3px;border-radius:9px;background:var(--card);box-shadow:0 8px 22px -10px #000a;color:var(--fg)}
-.edit .ctl{display:flex}.edit .w{border-radius:10px;background:color-mix(in srgb,var(--accent) 9%,transparent)}
+.ctl{display:flex;animation:ferrow-fade .2s var(--ease);position:absolute;z-index:3;top:-13px;right:8px;align-items:center;gap:1px;padding:3px;border-radius:9px;background:var(--card);box-shadow:0 8px 22px -10px #000a;color:var(--fg)}
+.edit .w{background:color-mix(in srgb,var(--accent) 9%,transparent)}
 .edit #grid{gap:22px 14px}.edit .w[data-bare]{padding:14px 8px 6px}
 .ctl button{min-width:26px;height:26px;border-radius:7px;display:grid;place-items:center;font-size:12px;font-weight:700;color:var(--muted)}.ctl button:hover{color:var(--fg);background:var(--soft)}
 .ctl button.on{background:var(--accent);color:var(--on-accent)}.ctl svg{width:17px;height:17px}.ctl button:disabled{opacity:.35;cursor:default}
@@ -124,15 +125,15 @@ body.dragging{user-select:none;-webkit-user-select:none;cursor:grabbing}
 
 #panel{position:fixed;z-index:20;top:12px;right:12px;bottom:12px;width:336px;/*sheet*/border-radius:16px;background:color-mix(in srgb,var(--card) 93%,transparent);-webkit-backdrop-filter:saturate(170%) blur(30px);backdrop-filter:saturate(170%) blur(30px);box-shadow:0 30px 70px -30px #000c;display:flex;flex-direction:column;overflow:hidden;visibility:hidden;opacity:0;transform:translateX(26px);transition:transform .38s var(--ease),opacity .25s var(--ease),visibility 0s .38s}
 .edit #panel{visibility:visible;opacity:1;transform:none;transition:transform .42s var(--ease),opacity .25s var(--ease)}
-body{transition:padding .4s var(--ease)}@media (min-width:900px){.edit body{padding-right:348px}}
+@media (min-width:900px){.edit body{padding-right:348px}}
 @media (max-width:899px){#panel{top:auto;left:12px;width:auto;height:min(52vh,460px);transform:translateY(40px)}.edit main{padding-bottom:calc(min(52vh,460px) + 40px)}}
 #panel header{display:flex;align-items:center;gap:8px;padding:14px 14px 8px 18px}#panel header b{flex:1;font-size:16px}
 #panel .scroll{flex:1;overflow-y:auto;padding:2px 18px 18px;scrollbar-width:thin}
 h2{font-size:12px;margin:18px 0 8px;color:var(--muted);font-weight:700}
 .sw{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
 .sw button{height:44px;border-radius:9px;position:relative;display:grid;place-items:center;color:var(--fg);background-size:cover;background-position:center}
-.sw button svg{width:18px;height:18px}.sw .mark{position:absolute;right:4px;bottom:4px;width:18px;height:18px;border-radius:6px;background:var(--accent);color:var(--on-accent);display:none;place-items:center}
-.sw .mark svg{width:14px;height:14px}.sw .on .mark{display:grid}
+.sw button svg{width:18px;height:18px}.sw .mark{position:absolute;right:4px;bottom:4px;width:18px;height:18px;border-radius:6px;background:var(--accent);color:var(--on-accent);display:grid;place-items:center;opacity:0;transform:scale(.4);transition:opacity .16s var(--ease),transform .28s var(--spring)}
+.sw .mark svg{width:14px;height:14px}.sw .on .mark{opacity:1;transform:none}
 .opt{display:flex;align-items:center;gap:12px;min-height:38px}.opt>span{flex:1}.opt small{color:var(--muted)}
 .seg{display:flex;padding:3px;border-radius:9px;background:var(--track)}.seg button{padding:5px 11px;border-radius:7px;font-weight:600;font-size:13px;color:var(--muted)}.seg button.on{background:var(--accent);color:var(--on-accent)}
 .tog{appearance:none;-webkit-appearance:none;width:42px;height:25px;border-radius:9px;background:color-mix(in srgb,var(--fg) 20%,var(--track));position:relative;cursor:pointer;flex:none;margin:0}
@@ -147,6 +148,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
 .chips{display:flex;flex-wrap:wrap;gap:7px}.chips .btn{padding:7px 11px 7px 8px;font-size:13px}
 .hint{color:var(--muted);font-size:12.5px;line-height:1.45;margin:8px 0 0}.err{color:#e5484d}
 #modal{position:fixed;inset:0;z-index:40;display:grid;place-items:center;padding:20px;background:#0007;animation:ferrow-fade .2s var(--ease)}
+#modal.leaving form{transform:scale(.98);transition:transform .16s var(--exit)}
 #modal form{width:min(380px,100%);/*sheet*/border-radius:16px;background:var(--card);padding:20px;box-shadow:0 30px 80px -24px #000d;display:flex;flex-direction:column;gap:12px;animation:ferrow-rise .3s var(--ease)}
 #modal h3{margin:0;font-size:17px}#modal p{margin:0;color:var(--muted);line-height:1.5}#modal label{font-size:12.5px;color:var(--muted);display:flex;flex-direction:column;gap:5px}#modal label input{font-size:14px;color:var(--fg)}
 .acts{display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:4px}.acts i{flex:1}
@@ -253,7 +255,7 @@ function h(tag, props, ...kids) {
   if (t === 'button') e.type = 'button';
   for (const [k, v] of Object.entries(props || {})) {
     if (v == null || v === false) continue;
-    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    if (k.startsWith('on')) Motion.on(e, k.slice(2), v);
     else if (k === 'style') e.style.cssText = v;
     else if (k in e && k !== 'list') e[k] = v;
     else e.setAttribute(k, v === true ? '' : v);
@@ -283,8 +285,23 @@ function swatch(id) {
   const c = S.gradient(id);
   return `background:radial-gradient(70% 80% at 12% 4%,${c[2]},transparent 72%),radial-gradient(65% 75% at 94% 92%,${c[3]},transparent 72%),linear-gradient(160deg,${c[0]},${c[1]})`;
 }
+let base = '';
+/** The colours below the picture change by a crossfade: a copy of the old layer fades out over the new one. */
+function fadeBase(bg) {
+  const now = JSON.stringify([bg.kind === 'gradient' ? bg.gradient : '', S.dark()]);
+  if (base && base !== now && !CALM.matches) {
+    const old = $('base').cloneNode(), s = getComputedStyle($('base'));
+    old.id = ''; old.className = 'was';
+    old.style.background = s.backgroundImage;
+    old.style.backgroundColor = getComputedStyle($('bg')).backgroundColor;
+    $('base').after(old);
+    old.animate([{opacity: 1}, {opacity: 0}], {duration: 420, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'forwards'}).onfinish = () => old.remove();
+  }
+  base = now;
+}
 function paintBackground() {
   const bg = L.bg, im = $('img'), pre = $('pre'), p = bg.kind === 'image' && bg.image;
+  fadeBase(bg);
   S.vars(bg);
   // The user's dimming is black, the automatic part follows the text colour.
   const t = S.scrim, d = bg.dim / 100;
@@ -443,7 +460,8 @@ function controls(w) {
 }
 function paint(w) {
   let e = els[w.type];
-  const sig = JSON.stringify([w, dataOf(w.type), editing && L.widgets.map(x => x.type)]);
+  if (e) tools(e, w);
+  const sig = JSON.stringify([w, dataOf(w.type)]);
   if (e && e.sig === sig) return e;
   // Never rebuild a field the user is typing in; it is painted again when they leave it.
   const a = document.activeElement;
@@ -458,34 +476,62 @@ function paint(w) {
   e.sig = sig;
   e.dataset.size = w.size;
   e.toggleAttribute('data-bare', BARE(w));
-  e.replaceChildren(BODY[w.type](w), editing ? controls(w) : '');
+  const body = BODY[w.type](w);
+  if (e.firstElementChild) e.firstElementChild.replaceWith(body); else e.append(body);
+  tools(e, w);
   if (top) { const l = e.querySelector('.list'); if (l) l.scrollTop = top; }
   if (label) { const f = [...e.querySelectorAll('[aria-label]')].find(x => x.getAttribute('aria-label') === label); if (f) (f.disabled ? e.querySelector('.grab') : f).focus(); }
   return e;
 }
+/** The controls of a widget while editing; the widget below them is not built again. */
+function tools(e, w) {
+  const old = [...e.children].find(c => c.matches('.ctl') && !c.__out);
+  if (!editing) { if (old) Motion.leave(old); return; }
+  const fresh = controls(w);
+  if (old) Motion.morph(old, fresh); else e.append(fresh);
+}
 let ready = false;
-function render() {
-  const g = $('grid');
-  for (const [k, n] of [['center', L.align === 'center'], ['left', L.align === 'left'], ['narrow', L.width === 'narrow'], ['wide', L.width === 'wide']]) R.classList.toggle(k, n);
-  $('brand').hidden = !L.brand;
-  g.hidden = !L.show;
+/** Shows the layout; with `on` also starts or ends the edit mode. All places change at once and everything glides there. */
+function render(on) {
+  const g = $('grid'), brand = $('brand');
   let focus;
   flip(g, () => {
+    if (on !== undefined) R.classList.toggle('edit', on);
+    for (const [k, n] of [['center', L.align === 'center'], ['left', L.align === 'left'], ['narrow', L.width === 'narrow'], ['wide', L.width === 'wide']]) R.classList.toggle(k, n);
+    if (brand.hidden === L.brand) {
+      brand.hidden = !L.brand;
+      if (ready && L.brand && !CALM.matches) brand.animate([{opacity: 0}, {opacity: 1}], {duration: 280, easing: 'ease-out'});
+    }
     const want = L.show ? L.widgets.filter(w => TYPES[w.type]).map(paint) : [];
     focus = document.activeElement; // a moved node loses it
-    [...g.children].forEach(c => { if (!want.includes(c)) { c.remove(); delete els[c.dataset.type]; } });
+    // A removed widget fades where it is, out of the grid's flow, while the others close the gap.
+    const gone = [...g.children].filter(c => !c.__out && !want.includes(c)).map(c => [c, c.offsetLeft, c.offsetTop, c.offsetWidth, c.offsetHeight]);
+    for (const [c, x, y, w, hh] of gone) {
+      delete els[c.dataset.type];
+      c.style.cssText = `position:absolute;z-index:-1;left:${x}px;top:${y}px;width:${w}px;height:${hh}px`;
+      g.append(c);
+      if (ready) Motion.leave(c); else c.remove();
+    }
     want.forEach((e, i) => { if (g.children[i] !== e) g.insertBefore(e, g.children[i] || null); });
-  });
+  }, null, brand);
   if (focus !== document.activeElement && g.contains(focus)) focus.focus({preventScroll: true});
 }
-/** Runs `change` and lets the children of `box` glide from their old to their new places. */
-function flip(box, change, skip) {
-  const move = ready && !CALM.matches, old = move ? new Map([...box.children].map(c => [c, c.getBoundingClientRect()])) : null;
+/** Runs `change` and lets the children of `box` (and `more`) glide from their old to their new places and sizes. */
+function flip(box, change, skip, more) {
+  const move = ready && !CALM.matches && !document.hidden, all = () => [...box.children, ...(more ? [more] : [])].filter(c => !c.__out);
+  const old = move ? new Map(all().map(c => [c, c.getBoundingClientRect()])) : null;
   change();
-  if (move) for (const c of box.children) {
-    const a = old.get(c), b = c.getBoundingClientRect();
-    if (!a || c === skip || (Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1)) continue;
-    c.animate([{transform: `translate(${a.x - b.x}px,${a.y - b.y}px)`}, {transform: 'none'}], {duration: 320, easing: 'cubic-bezier(.22,1,.36,1)'});
+  if (!move) return;
+  // Read every place first: an animation that starts would make each later read lay the page out again.
+  for (const [c, a, b] of all().map(c => [c, old.get(c), c.getBoundingClientRect()])) {
+    if (!a || !a.width || !b.width || c === skip) continue;
+    // A size is glided to only when it is close: a big stretch would squeeze the text.
+    const near = (p, q) => c !== more && p / q > .75 && p / q < 1.34 ? p / q : 1;
+    const x = a.x - b.x, y = a.y - b.y, sx = near(a.width, b.width), sy = near(a.height, b.height);
+    if (Math.abs(x) < 1 && Math.abs(y) < 1 && Math.abs(a.width - b.width) < 1) continue;
+    // The name is centred text in a full-width line: only its middle moves.
+    const dx = c === more && !R.classList.contains('left') ? x + (a.width - b.width) / 2 : x;
+    c.animate([{transformOrigin: '0 0', transform: `translate(${dx}px,${y}px) scale(${sx},${sy})`}, {transformOrigin: '0 0', transform: 'none'}], {duration: 320, easing: 'cubic-bezier(.22,1,.36,1)'});
   }
 }
 let timer = 0;
@@ -573,7 +619,7 @@ function sortable(box, items, handle, done) {
 // ------------------------------------------------------------------ dialogs
 function dialog(title, kids, acts, submit) {
   const back = document.activeElement;
-  const close = () => { m.remove(); if (back && back.isConnected) back.focus(); };
+  const close = () => { if (m.__out) return; Motion.leave(m); m.id = ''; if (back && back.isConnected) back.focus(); };
   const f = h('form', {role: 'dialog', 'aria-modal': 'true', 'aria-label': title, onsubmit: e => { e.preventDefault(); if (submit() !== false) close(); }}, h('h3', null, title), kids, h('div.acts', null, acts(close)));
   const m = h('div', {id: 'modal', onpointerdown: e => { if (e.target === m) close(); }, onkeydown: e => {
     if (e.key === 'Escape') { e.stopPropagation(); close(); }
@@ -605,11 +651,11 @@ const askReset = () => dialog('Reset this page?', h('p', null, 'Background, widg
 
 // ------------------------------------------------------------------ customize panel
 const seg = (opts, cur, set) => h('div.seg', {role: 'group'}, opts.map(([v, t, l]) => h(v === cur ? 'button.on' : 'button', {'aria-pressed': String(v === cur), 'aria-label': l, title: l, onclick: () => set(v)}, t)));
-const opt = (t, c) => h('label.opt', null, h('span', null, t), c);
+const opt = (t, c) => h('label.opt', {'data-k': t}, h('span', null, t), c);
 const tog = (on, set) => h('input.tog', {type: 'checkbox', role: 'switch', checked: on, onchange: e => set(e.target.checked)});
 function slider(v, max, label, set) {
-  const s = h('input', {type: 'range', min: 0, max, value: v, 'aria-label': label, oninput: () => { p(); set(+s.value); }}), p = () => s.style.setProperty('--p', s.value / max * 100 + '%');
-  p();
+  const s = h('input', {type: 'range', min: 0, max, value: v, 'aria-label': label, oninput: e => { p(e.target); set(+e.target.value); }}), p = s => s.style.setProperty('--p', s.value / max * 100 + '%');
+  p(s);
   return s;
 }
 function options(w) {
@@ -626,9 +672,9 @@ let note = '';
 function renderPanel() {
   const P = $('panel'), old = P.querySelector('.scroll'), top = old ? old.scrollTop : 0, bg = L.bg;
   const a = document.activeElement, label = P.contains(a) && a.getAttribute('aria-label');
-  const sw = (on, style, name, fn, ic) => h(on ? 'button.on' : 'button', {style, title: name, 'aria-label': name + ' background', 'aria-pressed': String(on), onclick: fn}, ic && icon(ic), h('span.mark', null, icon('check')));
+  const sw = (on, style, name, fn, ic) => h(on ? 'button.on' : 'button', {'data-k': name, style, title: name, 'aria-label': name + ' background', 'aria-pressed': String(on), onclick: fn}, ic && icon(ic), h('span.mark', null, icon('check')));
   const use = (kind, g) => { bg.kind = kind; if (g) bg.gradient = g; note = ''; changed(); };
-  const pic = bg.image, list = h('div');
+  const pic = bg.image, list = h('div', {'data-k': 'list'});
   L.widgets.filter(w => TYPES[w.type]).forEach(w => {
     const o = options(w);
     list.append(h('div.item', {'data-type': w.type}, h('div', null,
@@ -642,25 +688,27 @@ function renderPanel() {
     changed();
   });
   const rest = Object.keys(TYPES).filter(t => !widget(t));
-  P.replaceChildren(
+  // The panel's nodes stay and take over what changed: toggles slide, focus and scroll position stay.
+  const next = [
     h('header', null, h('b', null, 'Customize'), h('button.btn.main', {onclick: () => edit(false)}, 'Done')),
     h('div.scroll', null,
-      h('h2', null, 'Background'),
-      h('div.sw', null, sw(bg.kind === 'theme', 'background:var(--bg)', 'Plain', () => use('theme')),
+      h('h2', {'data-k': 'bg'}, 'Background'),
+      h('div.sw', {'data-k': 'sw'}, sw(bg.kind === 'theme', 'background:var(--bg)', 'Plain', () => use('theme')),
         S.gradients.map(g => sw(bg.kind === 'gradient' && bg.gradient === g, swatch(g), g[0].toUpperCase() + g.slice(1), () => use('gradient', g))),
         pic && sw(bg.kind === 'image', pic.preview ? `background-image:url("${pic.preview}")` : 'background:' + pic.color, 'Your picture', () => use('image'))),
-      h('div', {style: 'margin-top:10px'}, h('button.btn', {style: 'width:100%', onclick: () => $('file').click()}, icon('image'), pic ? 'Choose another picture' : 'Choose a picture')),
-      note ? h('p.hint', {role: 'status'}, note) : null,
+      h('div', {'data-k': 'choose', style: 'margin-top:10px'}, h('button.btn', {style: 'width:100%', onclick: () => $('file').click()}, icon('image'), pic ? 'Choose another picture' : 'Choose a picture')),
+      note ? h('p.hint', {'data-k': 'note', role: 'status'}, note) : null,
       bg.kind === 'image' ? [opt('Dim', slider(bg.dim, 80, 'Dim', v => { bg.dim = v; changed(false); })), opt('Blur', slider(bg.blur, 40, 'Blur', v => { bg.blur = v; changed(false); }))] : null,
-      h('h2', null, 'Widgets'),
+      h('h2', {'data-k': 'widgets'}, 'Widgets'),
       opt('Show widgets', tog(L.show, v => { L.show = v; changed(); })),
-      L.show ? [list, rest.length ? h('div.chips', null, rest.map(t => h('button.btn', {onclick: () => add(t)}, icon('add'), TYPES[t][0]))) : null] : null,
-      h('h2', null, 'Layout'),
+      L.show ? [list, rest.length ? h('div.chips', {'data-k': 'chips'}, rest.map(t => h('button.btn', {'data-k': t, onclick: () => add(t)}, icon('add'), TYPES[t][0]))) : null] : null,
+      h('h2', {'data-k': 'layout'}, 'Layout'),
       opt('Position', seg([['center', 'Centred'], ['left', 'Left']], L.align, v => { L.align = v; changed(); })),
       opt('Width', seg([['narrow', 'Narrow'], ['normal', 'Normal'], ['wide', 'Wide']], L.width, v => { L.width = v; changed(); })),
       opt('Ferrow name', tog(L.brand, v => { L.brand = v; changed(); })),
-      h('p.hint', null, 'Colours follow the theme and accent in Settings.'),
-      h('div', {style: 'margin-top:18px'}, h('button.btn', {onclick: askReset}, 'Reset to default'))));
+      h('p.hint', {'data-k': 'hint'}, 'Colours follow the theme and accent in Settings.'),
+      h('div', {'data-k': 'reset', style: 'margin-top:18px'}, h('button.btn', {onclick: askReset}, 'Reset to default')))];
+  if (P.firstElementChild) next.forEach((n, i) => Motion.morph(P.children[i], n)); else P.append(...next);
   P.querySelector('.scroll').scrollTop = top;
   if (label) { const f = [...P.querySelectorAll('[aria-label]')].find(x => x.getAttribute('aria-label') === label); if (f) f.focus(); }
 }
@@ -676,9 +724,8 @@ function add(t) {
 }
 function edit(on) {
   editing = on;
-  R.classList.toggle('edit', on);
   if (on) renderPanel(); else { note = ''; flush(); }
-  render();
+  render(on);
   (on ? $('panel').querySelector('.main') : $('tune')).focus({preventScroll: true, focusVisible: false});
 }
 
@@ -733,7 +780,7 @@ if (S.private) {
   const t = $('tune');
   t.append(icon('tune'), h('span', null, 'Customize')); t.title = 'Customize this page'; t.setAttribute('aria-label', 'Customize this page'); t.addEventListener('click', () => edit(true)); t.hidden = false;
   $('panel').hidden = false;
-  sortable($('grid'), '.w', '.ctl .grab', items => { const o = items.map(i => widget(i.dataset.type)); L.widgets = [...o, ...L.widgets.filter(w => !TYPES[w.type])]; changed(); });
+  sortable($('grid'), '.w:not(.leaving)', '.ctl .grab', items => { const o = items.map(i => widget(i.dataset.type)); L.widgets = [...o, ...L.widgets.filter(w => !TYPES[w.type])]; changed(); });
   render();
   paintBackground();
   ready = true;

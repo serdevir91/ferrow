@@ -82,6 +82,8 @@ class Ui(val ctx: Activity, val pal: Palette) {
     /** [systemBars] ran once: later colour changes fade. */
     private var barsSet = false
 
+    init { Notice.known(this) }
+
     fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), ctx.resources.displayMetrics).toInt()
 
     fun round(color: Int, radius: Int, stroke: Int = 0, strokeColor: Int = 0) = GradientDrawable().apply {

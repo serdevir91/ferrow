@@ -17,6 +17,7 @@ use objc2_web_kit::{WKContentWorld, WKSnapshotConfiguration};
 use wry::{WebView, WebViewExtMacOS};
 
 const KEY: &str = "ferrow-close";
+const SHIFT: &str = "transform.translation.x";
 
 /// Picture of the page, filled when WebKit has taken it.
 pub type Picture = Rc<RefCell<Option<Retained<NSImage>>>>;
@@ -90,6 +91,16 @@ unsafe fn animate(layer: *mut AnyObject, path: &str, from: f64, to: f64, secs: f
     let _: () = msg_send![layer, addAnimation: a, forKey: &*NSString::from_str(KEY)];
 }
 
+/// Value of an animated property on the screen now (`or` before the first frame).
+unsafe fn now(layer: *mut AnyObject, path: &str, or: f64) -> f64 {
+    let shown: *mut AnyObject = msg_send![layer, presentationLayer];
+    if shown.is_null() {
+        return or;
+    }
+    let v: *mut AnyObject = msg_send![shown, valueForKeyPath: &*NSString::from_str(path)];
+    if v.is_null() { or } else { msg_send![v, doubleValue] }
+}
+
 impl Cover {
     /// Puts the picture where the page is now. The caller may resize the page right after.
     pub fn new(page: &WebView, panel: &WebView, strip: Option<&WebView>, picture: &NSImage) -> Option<Cover> {
@@ -115,29 +126,51 @@ impl Cover {
         }
     }
 
-    /// Slides the panel off to the left or right and dissolves the picture.
-    pub fn leave(&self, left: bool, secs: f64) {
+    /// Slides the panel off to the left or right and dissolves the picture, or brings both `back`, from
+    /// where they are now. Returns how long it takes: a turn halfway needs less than `secs`.
+    pub fn slide(&self, left: bool, back: bool, secs: f64) -> f64 {
         // SAFETY: as in `new`.
         unsafe {
             let over: *mut AnyObject = msg_send![&*self.over, layer];
-            animate(over, "opacity", 1.0, 0.0, secs);
             let panel: *mut AnyObject = msg_send![&*self.panel, layer];
+            let opacity = now(over, "opacity", 1.0);
+            let secs = secs * (if back { 1.0 - opacity } else { opacity }).clamp(0.4, 1.0);
+            animate(over, "opacity", opacity, if back { 1.0 } else { 0.0 }, secs);
             if panel.is_null() {
-                return;
+                return secs;
             }
             let bounds: NSRect = msg_send![panel, bounds];
-            let way = if left { -bounds.size.width } else { bounds.size.width };
+            let at = now(panel, SHIFT, 0.0);
+            let way = if back { 0.0 } else if left { -bounds.size.width } else { bounds.size.width };
             // The mask moves against the panel, so it stays in place: the panel disappears at the edge of its
             // own area and never runs below the see-through strip.
-            let mask: *mut AnyObject = msg_send![class!(CALayer), layer];
-            let black: *mut AnyObject = msg_send![class!(NSColor), blackColor];
-            let cg: *mut crate::mac::CGColor = msg_send![black, CGColor];
-            let _: () = msg_send![mask, setBackgroundColor: cg];
-            let _: () = msg_send![mask, setFrame: bounds];
-            let _: () = msg_send![panel, setMask: mask];
-            animate(mask, "transform.translation.x", 0.0, -way, secs);
-            animate(panel, "transform.translation.x", 0.0, way, secs);
+            let mut mask: *mut AnyObject = msg_send![panel, mask];
+            if mask.is_null() {
+                mask = msg_send![class!(CALayer), layer];
+                let black: *mut AnyObject = msg_send![class!(NSColor), blackColor];
+                let cg: *mut crate::mac::CGColor = msg_send![black, CGColor];
+                let _: () = msg_send![mask, setBackgroundColor: cg];
+                let _: () = msg_send![mask, setFrame: bounds];
+                let _: () = msg_send![panel, setMask: mask];
+            }
+            animate(mask, SHIFT, -at, -way, secs);
+            animate(panel, SHIFT, at, way, secs);
+            secs
         }
+    }
+}
+
+/// Fades a whole webview to `to`, from `from` or from what is on the screen now.
+pub fn fade(v: &WebView, from: Option<f64>, to: f64, secs: f64) {
+    let v = view(v);
+    // SAFETY: main thread, live view, documented signatures.
+    unsafe {
+        let layer: *mut AnyObject = msg_send![&*v, layer];
+        if !layer.is_null() {
+            let from = from.unwrap_or_else(|| now(layer, "opacity", 1.0));
+            animate(layer, "opacity", from, to, secs);
+        }
+        let _: () = msg_send![&*v, setAlphaValue: to];
     }
 }
 

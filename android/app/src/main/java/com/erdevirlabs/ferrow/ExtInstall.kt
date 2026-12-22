@@ -36,12 +36,7 @@ object ExtInstall {
         return Regex("/detail/(?:[^/]+/)?([a-p]{32})(?:/|$)").find(path)?.groupValues?.get(1)
     }
 
-    /** Major version of the installed WebView (Chrome), for the update service. */
-    private val prodVersion: String by lazy {
-        try { WebView.getCurrentWebViewPackage()?.versionName?.substringBefore('.')?.takeIf { it.all(Char::isDigit) } } catch (e: Exception) { null } ?: "138"
-    }
-
-    fun crxUrl(id: String) = "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=$prodVersion.0.0.0&acceptformat=crx2,crx3&x=id%3D$id%26uc"
+    fun crxUrl(id: String) = "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=${EngineUpdate.major}.0.0.0&acceptformat=crx2,crx3&x=id%3D$id%26uc"
 
     class Staged(val id: String, val dir: File, val web: WebExt, val source: String, val storeId: String)
 
@@ -104,7 +99,7 @@ object ExtInstall {
     // ------------------------------------------------------------ confirm sheet
 
     fun iconOf(w: WebExt, size: Int = 64): Bitmap? = try {
-        w.icon(size)?.let { File(w.dir, it) }?.takeIf { it.isFile }?.let { BitmapFactory.decodeFile(it.path) }
+        w.icon(size)?.let { w.inside(it) }?.let { BitmapFactory.decodeFile(it.path) }
     } catch (e: Exception) { null }
 
     fun levelColor(l: WebExt.Level) = when (l) { WebExt.Level.YES -> 0xFF22C55E.toInt(); WebExt.Level.PART -> 0xFFF59E0B.toInt(); WebExt.Level.NO -> 0xFFEF4444.toInt() }
@@ -173,6 +168,7 @@ object ExtInstall {
         describe(sh, w)
         sh.note("Install only extensions you trust: they can read and change the pages they run on. Extensions are per profile and off in incognito unless you allow them.")
         var installed = false
+        sh.guardTouches()
         sh.button(if (old != null) "Update" else "Install", primary = true) {
             installed = true
             sh.dismiss()
@@ -242,13 +238,13 @@ object ExtInstall {
         var n = 0
         for (e in Extensions.list.filter { it.type == "chrome" && it.storeId.isNotEmpty() }) {
             try {
-                val xml = String(Extensions.download("https://clients2.google.com/service/update2/crx?prodversion=$prodVersion.0.0.0&acceptformat=crx2,crx3&x=id%3D${e.storeId}%26v%3D${e.version}%26uc"))
+                val xml = String(Extensions.download("https://clients2.google.com/service/update2/crx?prodversion=${EngineUpdate.major}.0.0.0&acceptformat=crx2,crx3&x=id%3D${e.storeId}%26v%3D${e.version}%26uc"))
                 val codebase = Regex("codebase=\"([^\"]+)\"").find(xml)?.groupValues?.get(1) ?: continue
                 val version = Regex("<updatecheck[^>]*\\sversion=\"([^\"]+)\"").find(xml)?.groupValues?.get(1) ?: continue
                 if (!newer(version, e.version)) continue
-                val s = stage(ctx, Extensions.download(codebase.replace("&amp;", "&")), e.storeId, e.source, ".staging-update")
+                val s = stage(ctx, Extensions.download(codebase.replace("&amp;", "&").replace(Regex("^http://"), "https://")), e.storeId, e.source, ".staging-update")
                 val old = e.web
-                val grows = old == null || !(old.permissions.containsAll(s.web.permissions) && old.hosts.containsAll(s.web.hosts))
+                val grows = old == null || !(old.permissions.containsAll(s.web.permissions) && old.hosts.containsAll(s.web.hosts) && old.sites.containsAll(s.web.sites))
                 if (grows) {
                     Extensions.setMeta(ctx, e.id) { it.put("pendingUpdate", s.web.version) }
                     s.dir.parentFile?.deleteRecursively()

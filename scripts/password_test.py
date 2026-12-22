@@ -106,6 +106,8 @@ class Ferrow:
     """One run of the app; `lines` is what it printed."""
 
     def __init__(self, url, **env):
+        # A run is killed, so the next one would bring its tabs back and run the page script twice.
+        (data / "session.json").unlink(missing_ok=True)
         self.env = {**os.environ, "FERROW_DATA": str(data), "FERROW_IMPORT_ROOT": str(FIX), "CI": "1", **env}
         self.p = subprocess.Popen([a.exe, url], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         runs.append(self)

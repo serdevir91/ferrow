@@ -103,8 +103,16 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
     var remoteSuggestions by bool("remoteSuggestions", true)
     var incognitoScreenshots by bool("incognitoScreenshots", false)
     var autoUpdate by bool("autoUpdate", true)
+    /** The user's own search address with `%s` for the words; used while [engineRaw] is [CUSTOM_ENGINE]. */
+    var customSearch by str("customSearch", "")
+    /** Pages open over https; http only after a warning page. */
+    var httpsOnly by bool("httpsOnly", false)
     var lastUpdateCheck by long("lastUpdateCheck", 0L)
     var laterUpdate by str("laterUpdate", "")
+    /** Web engine (EngineUpdate): last check, newer version found, version the user was told about. */
+    var engineCheckAt by long("engineCheckAt", 0L)
+    var engineLatest by str("engineLatest", "")
+    var engineSeen by str("engineSeen", "")
     var laterUpdateAt by long("laterUpdateAt", 0L)
 
     var rowButtons: List<Action>
@@ -114,6 +122,10 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
         get() = Action.parse(barButtonsRaw, DEFAULT_BAR).filter { it != Action.ADDRESS }
         set(v) { barButtonsRaw = v.joinToString(",") { it.name } }
     val engine: Engine get() = Engine.entries.firstOrNull { it.name == engineRaw } ?: Engine.GOOGLE
+    /** The own search engine is chosen and usable (no suggestions then: they would go to another company). */
+    val customEngine: Boolean get() = engineRaw == CUSTOM_ENGINE && WebRules.searchTemplate(customSearch) != null
+    val engineLabel: String get() = if (customEngine) Prefs.host(customSearch.replace("%s", "")) else engine.label
+    fun searchUrl(q: String): String = if (customEngine) customSearch.replace("%s", URLEncoder.encode(q, "UTF-8")) else engine.url(q)
 
     /** Hosts where ad blocking is off (without "www."). */
     var allowSites: Set<String>
@@ -138,6 +150,7 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
     }
 
     companion object {
+        const val CUSTOM_ENGINE = "CUSTOM"
         val DEFAULT_ROW = listOf(Action.BACK, Action.ADDRESS, Action.TABS, Action.MENU)
         val DEFAULT_BAR = listOf(Action.BACK, Action.FORWARD, Action.PANEL, Action.TABS, Action.MENU)
 

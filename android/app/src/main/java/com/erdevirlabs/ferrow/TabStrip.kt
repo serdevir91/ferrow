@@ -1,7 +1,10 @@
 package com.erdevirlabs.ferrow
 
+import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.DragEvent
 import android.view.Gravity
@@ -33,10 +36,12 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(ui.dp(4), 0, ui.dp(4), 0)
+        clipChildren = false; clipToPadding = false
     }
     private val scroll = HorizontalScrollView(ui.ctx).apply {
         isHorizontalScrollBarEnabled = false
         overScrollMode = View.OVER_SCROLL_NEVER
+        clipChildren = false // a closed chip at the end fades outside the shortened row
         addView(chips)
     }
     val view = LinearLayout(ui.ctx).apply {
@@ -52,34 +57,40 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
         })
     }
 
-    /** Tab that was current and tabs that were there at the last [refresh]: new ones grow in, a new current one fades its tint in. */
+    /** One chip per tab, kept as long as the tab lives: title, icon and tint change in place. */
+    private val views = HashMap<Tab, Chip>()
     private var lastActive: Tab? = null
-    private val known = HashSet<Tab>()
 
-    // Drag state: index the dragged chip started at and where it is now.
-    private var dragFrom = -1
+    // Drag state: the dragged tab and where its chip is now.
+    private var dragTab: Tab? = null
     private var dragNow = -1
 
     init {
         chips.setOnDragListener { _, e -> onDrag(e) }
     }
 
+    /**
+     * Brings the chips in line with the tabs. New chips grow in, closed ones shrink away, the others glide to their
+     * place; a call that only changes a title or an icon moves nothing.
+     */
     fun refresh() {
-        if (dragFrom >= 0) return
-        chips.removeAllViews()
-        val first = known.isEmpty()
-        host.tabs.forEachIndexed { i, t ->
-            val c = chip(i, t)
-            chips.addView(c)
-            if (!first && t !in known && Motion.on) {
-                c.alpha = 0f; c.scaleX = 0.7f; c.scaleY = 0.7f
-                c.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(340).setInterpolator(Motion.spring).start()
+        if (dragTab != null) return
+        val tabs = host.tabs
+        val now = tabs.getOrNull(host.active)
+        val same = chips.childCount == tabs.size && tabs.indices.all { chips.getChildAt(it).tag === tabs[it] }
+        if (!same) flip {
+            for (k in views.keys.filter { it !in tabs }) views.remove(k)?.let { chips.removeView(it.root) }
+            tabs.forEachIndexed { i, t ->
+                val v = (views.getOrPut(t) { Chip(t) }).root
+                if (chips.getChildAt(i) !== v) { chips.removeView(v); chips.addView(v, i) }
             }
         }
-        known.clear(); known.addAll(host.tabs)
-        lastActive = host.tabs.getOrNull(host.active)
-        scrollToActive()
+        tabs.forEach { views[it]?.bind(it === now) }
+        if (!same || now !== lastActive) scrollToActive()
+        lastActive = now
     }
+
+    private fun flip(change: () -> Unit) = Motion.flip(chips, 0.7f, { if (it.tag === dragTab) DRAGGED else 1f }, change)
 
     private fun scrollToActive() {
         chips.post {
@@ -91,62 +102,99 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
         }
     }
 
-    private fun chip(i: Int, t: Tab): View {
-        val isActive = i == host.active
-        val icon = ImageView(ui.ctx).apply {
-            val b = t.icon
-            if (b != null) { setImageBitmap(b); imageTintList = null }
-            else { setImageResource(R.drawable.ic_globe); imageTintList = ColorStateList.valueOf(pal.dim) }
+    private inner class Chip(val t: Tab) {
+        private val quiet = ui.tint(pal.fg, 0x0A)
+        private val lit = ui.tint(pal.accent, 0x24)
+        private var bound = false
+        private var active = false
+        private var shownIcon: Bitmap? = null
+        /** What the end button is now: 0 nothing, 1 close, 2 lock. */
+        private var end = 0
+        private var tint = quiet
+        private var fade: ValueAnimator? = null
+        private val fill = ui.round(quiet, 17)
+        private val icon = ImageView(ui.ctx).apply {
             layoutParams = LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)).apply { setMargins(ui.dp(11), 0, ui.dp(8), 0) }
         }
-        val title = ui.text(t.label(host.homeUrl), 13f, if (isActive) pal.fg else pal.dim, bold = isActive).apply {
+        private val title = ui.text("", 13f, pal.dim).apply {
             setSingleLine()
             ellipsize = TextUtils.TruncateAt.END
         }
-        val row = LinearLayout(ui.ctx).apply {
+        private val face: Typeface? = title.typeface
+        private val button = ui.icon(R.drawable.ic_close, 32, 9, pal.dim) {
+            val i = host.tabs.indexOf(t)
+            if (i >= 0) { if (end == 2) host.toggleLock(i) else if (end == 1) host.closeTab(i) }
+        }.apply { visibility = View.GONE }
+        val root = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            tag = t
             // Capsules: the current tab is tinted with the accent (no outline), the rest are quiet.
-            val quiet = ui.tint(pal.fg, 0x0A)
-            val lit = ui.tint(pal.accent, 0x24)
-            val fill = ui.round(if (isActive) lit else quiet, 17)
             background = ui.ripple(fill, 17)
-            // A tab that just became current fades its tint in instead of jumping.
-            if (isActive && lastActive != null && t !== lastActive) Motion.color(quiet, lit) { fill.setColor(it) }
             addView(icon)
-            addView(title, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = ui.dp(if (isActive || t.locked) 0 else 10) })
-            if (t.locked) addView(ui.icon(R.drawable.ic_lock, if (isActive) 32 else 26, 9, pal.accentText, "Locked tab, tap to unlock") { host.toggleLock(host.tabs.indexOf(t)) })
-            else if (isActive) addView(ui.icon(R.drawable.ic_close, 32, 9, pal.dim, "Close tab") {
-                // The capsule folds away, then the tab closes.
-                if (!Motion.on) { host.closeTab(host.tabs.indexOf(t)); return@icon }
-                isEnabled = false
-                animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(160).setInterpolator(Motion.exit)
-                    .withEndAction { host.closeTab(host.tabs.indexOf(t)) }.start()
-            })
-            contentDescription = "Tab: " + t.label(host.homeUrl) + (if (t.locked) " (locked)" else "") + if (isActive) " (current)" else ""
-            setOnClickListener { host.switchTo(host.tabs.indexOf(t)) }
+            addView(title, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = ui.dp(10) })
+            addView(button)
+            setOnClickListener { host.tabs.indexOf(t).let { if (it >= 0) host.switchTo(it) } }
             Motion.press(this, 0.95f)
             setOnLongClickListener { v ->
-                dragFrom = host.tabs.indexOf(t)
-                dragNow = dragFrom
-                v.startDragAndDrop(ClipData.newPlainText("tab", t.url), View.DragShadowBuilder(v), t, 0)
-                v.alpha = 0.35f
+                val i = host.tabs.indexOf(t)
+                if (i < 0) return@setOnLongClickListener false
+                dragTab = t
+                dragNow = i
+                if (!v.startDragAndDrop(ClipData.newPlainText("tab", t.url), View.DragShadowBuilder(v), t, 0)) { dragTab = null; dragNow = -1; return@setOnLongClickListener false }
+                v.animate().alpha(DRAGGED).setDuration(Motion.FAST).start()
                 true
             }
+            // One width for every chip, so a tab switch moves nothing.
+            layoutParams = LinearLayout.LayoutParams(ui.dp(148), ui.dp(34)).apply { setMargins(ui.dp(3), 0, ui.dp(3), 0) }
         }
-        row.layoutParams = LinearLayout.LayoutParams(ui.dp(if (isActive) 164 else 132), ui.dp(34)).apply { setMargins(ui.dp(3), 0, ui.dp(3), 0) }
-        return row
+
+        fun bind(isActive: Boolean) {
+            val text = t.label(host.homeUrl)
+            if (title.text.toString() != text) title.text = text
+            if (!bound || shownIcon !== t.icon) {
+                shownIcon = t.icon
+                val b = t.icon
+                if (b != null) { icon.setImageBitmap(b); icon.imageTintList = null }
+                else { icon.setImageResource(R.drawable.ic_globe); icon.imageTintList = ColorStateList.valueOf(pal.dim) }
+                if (bound && Motion.on) { icon.animate().cancel(); icon.alpha = 0f; icon.animate().alpha(1f).setDuration(Motion.FAST).setInterpolator(Motion.standard).start() }
+            }
+            if (!bound || active != isActive) {
+                active = isActive
+                title.setTextColor(if (isActive) pal.fg else pal.dim)
+                title.setTypeface(face, if (isActive) Typeface.BOLD else Typeface.NORMAL)
+                fade?.cancel()
+                fade = Motion.color(tint, if (isActive) lit else quiet, Motion.MID) { tint = it; fill.setColor(it) }
+            }
+            val e = if (t.locked) 2 else if (isActive) 1 else 0
+            if (end != e) {
+                end = e
+                if (e != 0) {
+                    button.setImageResource(if (e == 2) R.drawable.ic_lock else R.drawable.ic_close)
+                    button.imageTintList = ColorStateList.valueOf(if (e == 2) pal.accentText else pal.dim)
+                    button.contentDescription = if (e == 2) "Locked tab, tap to unlock" else "Close tab"
+                }
+                Motion.fade(button, e != 0)
+                (title.layoutParams as LinearLayout.LayoutParams).rightMargin = ui.dp(if (e != 0) 0 else 10)
+            }
+            bound = true
+            val desc = "Tab: $text" + (if (t.locked) " (locked)" else "") + if (isActive) " (current)" else ""
+            if (root.contentDescription != desc) root.contentDescription = desc
+        }
     }
 
     private fun onDrag(e: DragEvent): Boolean {
-        if (dragFrom < 0) return false
+        val t = dragTab ?: return false
         when (e.action) {
             DragEvent.ACTION_DRAG_LOCATION -> {
                 val target = (0 until chips.childCount).firstOrNull { e.x >= chips.getChildAt(it).left && e.x < chips.getChildAt(it).right }
                 if (target != null && target != dragNow) {
                     val v = chips.getChildAt(dragNow)
-                    chips.removeViewAt(dragNow)
-                    chips.addView(v, target)
+                    // The chips in between slide aside.
+                    if (v != null) flip {
+                        chips.removeViewAt(dragNow)
+                        chips.addView(v, target)
+                    }
                     dragNow = target
                 }
                 // Scroll when the finger is near an edge.
@@ -154,15 +202,23 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
                 if (x < ui.dp(48)) scroll.scrollBy(-ui.dp(12), 0) else if (x > scroll.width - ui.dp(48)) scroll.scrollBy(ui.dp(12), 0)
             }
             DragEvent.ACTION_DRAG_ENDED -> {
-                val from = dragFrom
+                val from = host.tabs.indexOf(t) // -1: the page closed itself during the drag
                 val to = dragNow
-                dragFrom = -1
+                dragTab = null
                 dragNow = -1
-                if (from != to) host.moveTab(from, to)
-                else chips.getChildAt(from)?.let { host.tabMenu(from, it) }
+                views[t]?.root?.animate()?.alpha(1f)?.setDuration(Motion.FAST)?.start() // alpha only: a slide may still run
+                if (from >= 0) {
+                    if (from != to) host.moveTab(from, to)
+                    else views[t]?.root?.let { host.tabMenu(from, it) }
+                }
                 refresh()
             }
         }
         return true
+    }
+
+    private companion object {
+        /** Alpha of the chip whose picture is under the finger. */
+        const val DRAGGED = 0.35f
     }
 }

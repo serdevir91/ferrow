@@ -7,6 +7,10 @@ pub mod extension;
 #[cfg(feature = "download")]
 pub mod download;
 pub mod lists;
+/// Registrable domains by the Public Suffix List.
+pub mod site;
+/// Signature checks: CRX3 packages, release sums.
+pub mod verify;
 /// WebKit content-blocker rules (Ferrow for Mac).
 #[cfg(feature = "content-blocking")]
 pub mod webkit;

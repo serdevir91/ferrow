@@ -21,7 +21,9 @@ button:disabled{opacity:.5;cursor:default}
 .row{display:flex;gap:10px;margin-top:10px;flex-wrap:wrap;align-items:center}
 #status{color:var(--muted);margin-top:10px;min-height:1.2em;font-size:14px}
 .ext{display:flex;gap:14px;padding:14px 0;border-top:1px solid var(--line)}
-.ext:first-child{border-top:0;padding-top:4px}
+/* The row after a leaving first row takes its place while that one closes. */
+.ext{transition:padding-top var(--t1) var(--ease),border-color var(--t1) var(--ease)}
+.ext:first-child,.leaving:first-child+.ext{border-top-color:transparent;padding-top:4px}
 .ext .ic{width:40px;height:40px;border-radius:10px;background:var(--soft);color:var(--accent);display:grid;place-items:center;font-weight:700;font-size:17px;flex:none}
 .ext .body{flex:1;min-width:0}
 .ext .name{font-weight:600}
@@ -86,40 +88,51 @@ function fromFile(input) {
   input.value = '';
 }
 $('url').addEventListener('keydown', e => { if (e.key === 'Enter') install(); });
-document.addEventListener('click', e => { const b = e.target.closest('[data-add]'); if (b) send({t: 'extInstall', url: b.dataset.add}); });
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-add]'), x = e.target.closest('button[data-x]');
+  if (b) send({t: 'extInstall', url: b.dataset.add});
+  if (!x) return;
+  const ext = x.closest('.ext').dataset.ext;
+  if (x.dataset.x !== 'remove') send({t: 'extPage', k: x.dataset.x, ext});
+  else if (confirm('Remove this extension?')) send({t: 'extRemove', ext});
+});
+document.addEventListener('change', e => { if (e.target.dataset.x === 'enable') send({t: 'extEnable', ext: e.target.closest('.ext').dataset.ext, on: e.target.checked}); });
+let live = false;
 window.F = {
   state(s) {
     $('install').disabled = s.busy;
     $('note-win').style.display = s.mac ? 'none' : '';
     $('note-mac').style.display = s.mac ? '' : 'none';
     $('upd').disabled = !!s.checking;
-    $('updst').textContent = s.updateStatus || '';
-    $('status').textContent = s.status || (s.supported ? '' : 'This WebView2 version has no extension support. Update Microsoft Edge WebView2 Runtime.');
+    Motion.text($('updst'), s.updateStatus || '');
+    Motion.text($('status'), s.status || (s.supported ? '' : 'This WebView2 version has no extension support. Update Microsoft Edge WebView2 Runtime.'));
     const offers = s.offers || [];
-    $('offers').hidden = !offers.length;
-    $('offerlist').innerHTML = offers.map(o => `
+    Motion.keyed($('offerlist'), offers.map(o => [o.id, `
       <div class="ext">
         <div class="ic">${esc((o.name || '?').trim()[0] || '?').toUpperCase()}</div>
         <div class="body"><div class="name">${esc(o.name || o.id)}</div></div>
         <div><button data-add="${esc(o.id)}"${s.busy ? ' disabled' : ''}>Add</button></div>
-      </div>`).join('');
-    $('list').innerHTML = s.list.filter(e => e.folder !== 'smoke-test').map(e => `
-      <div class="ext">
+      </div>`]));
+    Motion.show($('offers'), !!offers.length, live);
+    live = true;
+    const rows = s.list.filter(e => e.folder !== 'smoke-test').map(e => ['e' + e.folder, `
+      <div class="ext" data-ext="${esc(e.id)}">
         <div class="ic">${esc((e.name || '?').trim()[0] || '?').toUpperCase()}</div>
         <div class="body">
           <div class="name">${esc(e.name)}<small>${esc(e.version)}</small>${s.mac ? `<span class="lvl ${esc(e.level)}">${esc(e.levelText)}</span>` : ''}</div>
           <div class="desc">${esc(e.description)}</div>
           ${s.mac && e.missing && e.missing.length ? `<details class="miss"><summary>Not available in Ferrow for Mac (${e.missing.length})</summary>${e.missing.map(esc).join(', ')}</details>` : ''}
-          ${e.error ? `<div class="warn">${esc(e.error)}</div>` : ''}
-          ${e.installed ? '' : '<div class="warn">Not active in WebView2. Remove it and add it again.</div>'}
-          <div class="row" style="margin-top:4px">
-            ${e.popup ? `<button class="ghost" onclick='send({t:"extPage",k:"popup",ext:${JSON.stringify(e.id)}})'>Popup</button>` : ''}
-            ${e.options ? `<button class="ghost" onclick='send({t:"extPage",k:"options",ext:${JSON.stringify(e.id)}})'>Options</button>` : ''}
-            <button class="ghost" onclick='if(confirm("Remove this extension?"))send({t:"extRemove",ext:${JSON.stringify(e.id)}})'>Remove</button>
+          ${e.error ? `<div class="warn" data-k="error">${esc(e.error)}</div>` : ''}
+          ${e.installed ? '' : '<div class="warn" data-k="off">Not active in WebView2. Remove it and add it again.</div>'}
+          <div class="row" data-k="row" style="margin-top:4px">
+            ${e.popup ? `<button class="ghost" data-k="popup" data-x="popup">Popup</button>` : ''}
+            ${e.options ? `<button class="ghost" data-k="options" data-x="options">Options</button>` : ''}
+            <button class="ghost" data-k="remove" data-x="remove">Remove</button>
           </div>
         </div>
-        ${e.installed ? `<input type="checkbox" class="switch" ${e.enabled ? 'checked' : ''} title="On / off" onchange='send({t:"extEnable",ext:${JSON.stringify(e.id)},on:this.checked})'>` : ''}
-      </div>`).join('') || '<p class="empty">No extensions yet.</p>';
+        ${e.installed ? `<input type="checkbox" class="switch" ${e.enabled ? 'checked' : ''} title="On / off" data-x="enable">` : ''}
+      </div>`]);
+    Motion.keyed($('list'), rows.length ? rows : [['empty', '<p class="empty">No extensions yet.</p>']]);
   }
 };
 send({t: 'extReady'});

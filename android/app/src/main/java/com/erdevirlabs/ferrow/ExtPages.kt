@@ -111,7 +111,7 @@ object ExtPages {
                 when { w == null -> e.kind; w.popup != null -> null; w.options != null -> "Options"; else -> "No popup" }).joinToString(" · ")
             val row = sh.item(R.drawable.ic_extension, e.name, sub.ifBlank { null }) {
                 if (w == null) { sh.dismiss(); h.extManage(); return@item }
-                if (w.popup != null || w.options != null) { sh.dismiss(); popup(w) }
+                if (w.popup != null || w.options != null) { sh.dismiss(); ExtRuntime.userInvoked(w.id); popup(w) }
             }
             if (w != null) ExtInstall.iconOf(w, 32)?.let { b -> (row.getChildAt(0) as? ImageView)?.apply { setImageBitmap(b); imageTintList = null } }
         }

@@ -24,9 +24,10 @@ import java.util.WeakHashMap
 
 /**
  * Browser side of the password manager: the page script that notices logins, the save prompt and
- * the fill bar. The page only ever SENDS data through `__ferrowPw` (any frame can call it); saved
- * passwords go into the page only through evaluateJavascript in the top frame, after the origin of
- * the WebView's current URL was checked natively.
+ * the fill bar. The page only ever SENDS data through `__ferrowPw`; any frame can call it, so a call only counts
+ * with the random code of the current page, which only the script in the top frame gets ([pageStarted]). Saved
+ * passwords go into the page only through evaluateJavascript in the top frame, by a script that first checks
+ * the origin it runs in: the WebView's URL can already be the next page while the old one is still there.
  *
  * Wiring: [attach] once per WebView, [inject] in onPageFinished, [hide] on tab switch / page start.
  */
@@ -34,8 +35,10 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
     private val pal = ui.pal
     private val main = Handler(Looper.getMainLooper())
     private val store by lazy { Passwords.get(act) }
-    /** Origin of the page the script was injected into (native, from onPageFinished). */
+    /** Origin of the page the script was injected into, as that page's own `location` says. */
     private val pageOrigin = WeakHashMap<WebView, String>()
+    /** The code the top frame's script of the current page sends along (never given to frames). */
+    private val nonces = WeakHashMap<WebView, String>()
     private var bar: PopupWindow? = null
     private var barView: WebView? = null
     private var barKey = ""
@@ -50,11 +53,17 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
     }
 
     fun inject(view: WebView, url: String) {
-        val o = Passwords.origin(url) ?: return
-        pageOrigin[view] = o
-        if (!prefs.savePasswords) return
-        view.evaluateJavascript(CAPTURE_JS, null)
+        if (Passwords.origin(url) == null || !prefs.savePasswords) return
+        val n = nonces.getOrPut(view) { ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) } }
+        view.evaluateJavascript(CAPTURE_JS.replace("__NONCE__", n) + ";location.origin") { r ->
+            if (nonces[view] == n) Passwords.origin(PageView.text(r))?.let { pageOrigin[view] = it }
+        }
     }
+
+    /** A new page: the old page's code is worth nothing any more. */
+    fun pageStarted(view: WebView) { nonces.remove(view); pageOrigin.remove(view) }
+
+    private fun mine(view: WebView, nonce: String?) = nonce != null && nonces[view] == nonce
 
     fun hide() {
         main.removeCallbacks(hideTask)
@@ -63,18 +72,18 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
 
     private inner class Bridge(private val view: WebView) {
         @JavascriptInterface
-        fun submit(user: String?, pass: String?) {
+        fun submit(nonce: String?, user: String?, pass: String?) {
             val u = (user ?: "").trim().take(256)
             val p = (pass ?: "").take(512)
-            main.post { onSubmit(view, u, p) }
+            main.post { if (mine(view, nonce)) onSubmit(view, u, p) }
         }
 
         @JavascriptInterface
-        fun focus(newPassword: Boolean) { main.post { onFocus(view, newPassword) } }
+        fun focus(nonce: String?, newPassword: Boolean) { main.post { if (mine(view, nonce)) onFocus(view, newPassword) } }
 
         @JavascriptInterface
-        fun blur() {
-            main.post { main.removeCallbacks(hideTask); main.postDelayed(hideTask, 350) }
+        fun blur(nonce: String?) {
+            main.post { if (!mine(view, nonce)) return@post; main.removeCallbacks(hideTask); main.postDelayed(hideTask, 350) }
         }
     }
 
@@ -82,10 +91,9 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
 
     private fun onSubmit(view: WebView, user: String, pass: String) {
         if (incognito || !prefs.savePasswords || pass.isEmpty() || act.isFinishing) return
-        // Never the JS side's idea of the origin: the page Ferrow injected into, else the WebView's URL.
-        // The WebView's current URL decides; a page Ferrow injected into earlier must agree (no stale origin after a navigation).
+        // The page the script runs in and the WebView's current URL must agree (no stale origin after a navigation).
         val origin = Passwords.origin(view.url) ?: return
-        if (pageOrigin[view].let { it != null && it != origin }) return
+        if (pageOrigin[view] != origin) return
         val host = Prefs.host(origin)
         if (host.isEmpty() || host in prefs.neverSaveSites) return
         if (sheet?.dialog?.isShowing == true) return
@@ -122,6 +130,7 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
             addView(eye)
         }, LinearLayout.LayoutParams(-1, ui.dp(46)))
         sh.note("Saved passwords are encrypted and stay on this device.")
+        sh.guardTouches()
         sh.button(if (update) "Update password" else "Save", primary = true) {
             val u = userBox.text.toString().trim()
             Passwords.io.execute { store.save(origin, u, pass) }
@@ -155,11 +164,14 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
         main.removeCallbacks(hideTask)
         if (!prefs.savePasswords || act.isFinishing || !view.isShown) return
         if (SystemClock.uptimeMillis() < quietUntil) return
-        val origin = Passwords.origin(view.url) ?: return
         val seq = ++focusSeq
-        Passwords.io.execute {
-            val list = try { store.forOrigin(origin) } catch (e: Exception) { emptyList() }
-            main.post { if (seq == focusSeq && !act.isFinishing) showBar(view, origin, list, newPassword && !incognito) }
+        PageView.realOrigin(view) { real ->
+            val origin = Passwords.origin(real)
+            if (origin == null || origin != Passwords.origin(view.url) || seq != focusSeq) return@realOrigin
+            Passwords.io.execute {
+                val list = try { store.forOrigin(origin) } catch (e: Exception) { emptyList() }
+                main.post { if (seq == focusSeq && !act.isFinishing) showBar(view, origin, list, newPassword && !incognito) }
+            }
         }
     }
 
@@ -244,7 +256,7 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
         // The page may have navigated since the bar opened: fill only the origin it was shown for.
         if (Passwords.origin(view.url) != origin) return
         quietUntil = SystemClock.uptimeMillis() + 1500
-        view.evaluateJavascript(fillJs(login.username, login.password, false), null)
+        view.evaluateJavascript(fillJs(origin, login.username, login.password, false), null)
         Passwords.io.execute { try { store.markUsed(login.id) } catch (e: Exception) {} }
     }
 
@@ -252,12 +264,12 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
         dismissBar()
         if (Passwords.origin(view.url) != origin) return
         quietUntil = SystemClock.uptimeMillis() + 1500
-        view.evaluateJavascript(fillJs("", Passwords.generate(), true), null)
+        view.evaluateJavascript(fillJs(origin, "", Passwords.generate(), true), null)
         Notice.show(act, ui, "Strong password filled. Ferrow offers to save it when you sign up.")
     }
 
-    private fun fillJs(user: String, pass: String, generated: Boolean) =
-        "(function(u,p,gen){$HELPERS$FILL_BODY})(${JSONObject.quote(user)},${JSONObject.quote(pass)},$generated);"
+    private fun fillJs(origin: String, user: String, pass: String, generated: Boolean) =
+        "if(location.origin===${JSONObject.quote(origin)})(function(u,p,gen){$HELPERS$FILL_BODY})(${JSONObject.quote(user)},${JSONObject.quote(pass)},$generated);"
 
     companion object {
         private const val BAR_H = 52
@@ -298,7 +310,7 @@ else if(a&&u&&texty(a)) set(a,u);
 """
 
         /** Page script: top frame only, once per document. Reports logins and focus on login fields. */
-        private const val CAPTURE_JS = """(function(){
+        private const val CAPTURE_JS = """(function(N){
 if (window.top!==window || window.__ferrowPwOn) return;
 window.__ferrowPwOn=true;
 var B=window.__ferrowPw; if(!B) return;
@@ -314,7 +326,7 @@ function pick(s){
   return [user,pw.value];
 }
 var last='';
-function send(s){ var c=pick(s); if(!c) return; var k=c[0]+'\n'+c[1]; if(k===last) return; last=k; try{ B.submit(c[0],c[1]); }catch(e){} }
+function send(s){ var c=pick(s); if(!c) return; var k=c[0]+'\n'+c[1]; if(k===last) return; last=k; try{ B.submit(N,c[0],c[1]); }catch(e){} }
 document.addEventListener('submit',function(e){ var f=e.target; if(pws(f).length) send(f); else remember(f); },true);
 document.addEventListener('click',function(e){
   var t=e.target, b=t&&t.closest?t.closest('button,input[type=submit],input[type=button],input[type=image],[role=button]'):null;
@@ -330,13 +342,13 @@ function field(t){
   if(!isPw){ if(!texty(t)) return; var u=p.length?userIn(s,p[0]):null;
     if(u!==t && !looksUser(t)) return; }
   var neu=isPw && (auto(t)==='new-password' || p.length>=2);
-  try{ B.focus(!!neu); }catch(x){}
+  try{ B.focus(N,!!neu); }catch(x){}
 }
 document.addEventListener('focusin',function(e){ field(e.target); },true);
 // A field focused before this script ran (autofocus) never fires focusin again: a tap on it counts too.
 document.addEventListener('pointerdown',function(e){ if(e.target===document.activeElement) field(e.target); },true);
 field(document.activeElement);
-document.addEventListener('focusout',function(e){ var t=e.target; if(t&&t.tagName==='INPUT') try{ B.blur(); }catch(x){} },true);
-})();"""
+document.addEventListener('focusout',function(e){ var t=e.target; if(t&&t.tagName==='INPUT') try{ B.blur(N); }catch(x){} },true);
+})('__NONCE__');"""
     }
 }

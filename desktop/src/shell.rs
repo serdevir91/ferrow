@@ -7,11 +7,6 @@
 //! `App::show_menu` (`popup.rs`: own popup window, native `muda` menu as the fallback). Menu ids
 //! are prefixed (`tab:`, `panel:`) and routed by [`App::on_menu`], which the macOS menu bar uses too.
 
-#[cfg(windows)]
-use std::sync::atomic::AtomicU32;
-#[cfg(windows)]
-use std::sync::{Arc, Mutex};
-
 use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
 use tao::window::Window;
@@ -46,6 +41,7 @@ pub struct Views {
     /// Full-screen state last sent to the chrome (macOS: no window buttons in full screen).
     fs: bool,
     /// Title bar mode applied to the macOS window (`mac::unified_titlebar`), None before the first layout.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     unified: Option<bool>,
 }
 
@@ -148,6 +144,10 @@ pub fn chrome_view(window: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy
             let _ = p.send_event(Ev::Ui(req.body().clone()));
         })
         .build_as_child(window)
+        .inspect(|_v| {
+            #[cfg(windows)]
+            crate::win::accelerators(_v, proxy);
+        })
 }
 
 /// Resize grip on the page-facing edge of every panel page, web panels included. Pointer capture
@@ -219,6 +219,9 @@ impl App {
 
     /// Gives every webview its rect from `l`.
     pub fn place_all(&mut self, l: &Layout) {
+        if self.place_full() {
+            return;
+        }
         let _ = self.ui.set_bounds(to_rect(l.chrome));
         if let Some(v) = self.active_view() {
             let _ = v.set_bounds(to_rect(l.page));
@@ -313,12 +316,14 @@ impl App {
             },
             "panel" => self.toggle_panel(&m.k),
             "panelMenu" => self.panel_menu(&m.k),
-            "bookmark" => {
-                if let Some(t) = self.tabs.get(self.active).filter(|t| !t.private && !crate::is_internal(&t.url)) {
-                    let (url, title) = (t.url.clone(), t.title.clone());
-                    self.stores.toggle_bookmark(&url, &title);
-                    self.render();
-                    self.render_panel();
+            "bookmark" => self.toggle_bookmark(),
+            "suggest" => self.suggest(&m.data, m.on, &m.k),
+            "suggestMark" => self.mark_list(m.id),
+            "suggestEnd" => self.suggest_end(),
+            "icon" => self.send_icon(m.id),
+            "moveTab" => {
+                if let (Some(from), Ok(to)) = (self.index_of(m.id), m.k.parse::<usize>()) {
+                    self.move_tab(from, to);
                 }
             }
             _ => return false,
@@ -326,12 +331,29 @@ impl App {
         true
     }
 
-    /// Messages from the panel webview. Web panels are untrusted: they may only resize the panel
-    /// and forward shortcuts.
+    pub fn toggle_bookmark(&mut self) {
+        if let Some(t) = self.tabs.get(self.active).filter(|t| !t.private && !t.failed && !crate::is_internal(&t.url)) {
+            let (url, title) = (t.url.clone(), t.title.clone());
+            self.stores.toggle_bookmark(&url, &title);
+            self.render();
+            self.render_panel();
+        }
+    }
+
+    /// Bookmarks or history in the sidebar; turns the sidebar on if it is off.
+    pub fn open_list(&mut self, k: &str) {
+        if self.look.sidebar.is_none() {
+            self.set_look("sidebar", "left");
+        }
+        if self.look.panel != k {
+            self.toggle_panel(k);
+        }
+    }
+
+    /// Messages from the panel webview. Web panels are untrusted: they may only resize the panel.
     pub fn on_panel_ipc(&mut self, body: &str, uri: &str) {
         let Ok(m) = serde_json::from_str::<Msg>(body) else { return };
         match m.t.as_str() {
-            "key" => return self.key(&m.k),
             "panelWidth" => {
                 if let Ok(w) = m.k.parse::<f64>() {
                     self.look.panel_width = w;
@@ -421,9 +443,12 @@ impl App {
         look::set_current(&self.look);
         let js = look::apply_script();
         for t in &self.tabs {
-            if let (Some(v), true) = (&t.view, crate::is_internal(&t.url)) {
+            if let (Some(v), true) = (&t.view, t.failed || crate::is_internal(&t.url)) {
                 let _ = v.evaluate_script(&js);
             }
+        }
+        for v in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
+            self.apply_dev_tools(v);
         }
         self.relayout();
         self.settings_look(&js);
@@ -431,6 +456,16 @@ impl App {
         self.render();
         self.render_settings();
         self.render_panel();
+    }
+
+    /// The "Developer tools" setting on a tab's webview.
+    pub fn apply_dev_tools(&self, v: &WebView) {
+        #[cfg(target_os = "macos")]
+        crate::mac::dev_tools(v, self.look.dev_tools);
+        #[cfg(windows)]
+        crate::win::dev_tools(v, self.look.dev_tools);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let _ = v;
     }
 
     fn toggle_panel(&mut self, k: &str) {
@@ -513,15 +548,72 @@ impl App {
         self.switch_to(i);
     }
 
+    /// Puts a tab in another place of the strip; the shown tab stays the shown one.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let shown = self.tabs.get(self.active).map(|t| t.id);
+        let t = self.tabs.remove(from);
+        self.tabs.insert(to, t);
+        self.active = shown.and_then(|id| self.index_of(id)).unwrap_or(0);
+        self.render();
+    }
+
+    /// The same page in a new tab next to it.
+    fn duplicate_tab(&mut self, id: u32) {
+        let Some(i) = self.index_of(id) else { return };
+        let (url, title, private) = (self.tabs[i].url.clone(), self.tabs[i].title.clone(), self.tabs[i].private);
+        let mut t = crate::Tab::new(self.next_id, &url, private);
+        t.title = title;
+        self.next_id += 1;
+        self.tabs.insert(i + 1, t);
+        if self.active > i {
+            self.active += 1;
+        }
+        self.switch_to(i + 1);
+    }
+
+    /// Closes the tabs after this one, except locked ones.
+    fn close_after(&mut self, id: u32) {
+        let Some(at) = self.index_of(id) else { return };
+        for i in at + 1..self.tabs.len() {
+            let t = &self.tabs[i];
+            if !t.locked && !t.private && !self.sync_private_tab(t.id) {
+                let (url, title) = (t.url.clone(), t.title.clone());
+                self.home.remember_closed(&url, &title);
+            }
+        }
+        let shown = self.tabs.get(self.active).map(|t| t.id);
+        let mut i = 0;
+        self.tabs.retain(|t| {
+            i += 1;
+            i <= at + 1 || t.locked
+        });
+        match shown.and_then(|id| self.index_of(id)) {
+            Some(i) => {
+                self.active = i;
+                self.render();
+            }
+            None => {
+                self.active = usize::MAX;
+                self.switch_to(at);
+            }
+        }
+    }
+
     fn tab_menu(&mut self, id: u32) {
         let Some(i) = self.index_of(id) else { return };
         let locked = self.tabs[i].locked;
         let others = self.tabs.iter().any(|t| t.id != id && !t.locked);
+        let after = self.tabs[i + 1..].iter().any(|t| !t.locked);
         let lines = vec![
+            Line::Item(format!("tab:copy:{id}"), "Duplicate tab".into(), true),
             Line::Item(format!("tab:{}:{id}", if locked { "unlock" } else { "lock" }), if locked { "Unlock tab" } else { "Lock tab" }.into(), true),
             Line::Sep,
             Line::Item(format!("tab:close:{id}"), "Close tab".into(), !locked),
             Line::Item(format!("tab:others:{id}"), "Close other tabs".into(), others),
+            Line::Item(format!("tab:after:{id}"), if self.look.tabs.vertical() { "Close tabs below" } else { "Close tabs to the right" }.into(), after),
         ];
         self.show_menu("tab", Anchor::cursor(), lines, Value::Null);
     }
@@ -560,11 +652,9 @@ impl App {
             lines.push(Line::Sub("Profiles".into(), self.profile_lines()));
         }
         lines.push(Line::Sep);
-        if self.look.sidebar.is_some() {
-            lines.push(item("panel:bookmarks", "Bookmarks"));
-            lines.push(item("panel:history", "History"));
-            lines.push(item("panel:notes", "Notes"));
-        }
+        lines.push(item("panel:bookmarks", "Bookmarks"));
+        lines.push(item("panel:history", "History"));
+        lines.push(item("panel:notes", "Notes"));
         lines.push(item("downloads", "Downloads"));
         lines.push(item("passwords", "Passwords"));
         lines.push(item("import", "Import bookmarks and passwords…"));
@@ -591,9 +681,7 @@ impl App {
             "settings" => self.open_settings(),
             r => {
                 if let Some(k) = r.strip_prefix("panel:") {
-                    if self.look.panel != k {
-                        self.toggle_panel(k);
-                    }
+                    self.open_list(k);
                 }
             }
         }
@@ -658,6 +746,8 @@ impl App {
                 }
             }
             ("tab", "others") => self.close_others(n),
+            ("tab", "copy") => self.duplicate_tab(n),
+            ("tab", "after") => self.close_after(n),
             ("panel", "open") => {
                 if let Some(p) = self.look.web_panels.iter().find(|p| p.id == n) {
                     let u = p.url.clone();

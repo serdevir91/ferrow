@@ -135,7 +135,8 @@ class Store private constructor(ctx: Context, name: String) : SQLiteOpenHelper(c
     }
 
     fun deleteHistory(url: String) { writableDatabase.delete("history", "url=?", arrayOf(url)); Sync.touch() }
-    fun clearHistory() { writableDatabase.delete("history", null, null); Sync.touch() }
+    /** Deletes the history of pages last visited since [since] (0 = all). */
+    fun clearHistory(since: Long = 0) { writableDatabase.delete("history", "last>=?", arrayOf(since.toString())); Sync.touch() }
 
     /** History visited since [since], newest first (sync; the core caps the count). */
     fun historyForSync(since: Long): List<Visit> {

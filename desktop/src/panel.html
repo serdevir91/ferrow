@@ -79,7 +79,9 @@ $('q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout
 
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } };
 const icon = u => { let o = ''; try { o = new URL(u).origin; } catch (e) {} const l = esc((host(u)[0] || '?').toUpperCase());
-  return `<span class="ic"><img src="${esc(o)}/favicon.ico" alt="" onerror="this.outerHTML='${l}'"></span>`; };
+  return `<span class="ic" data-keep="${esc(o)}"><img src="${esc(o)}/favicon.ico" alt="" data-l="${l}"></span>`; };
+// No icon at that address: the letter. (Errors do not bubble, so this listens on the way down.)
+document.addEventListener('error', e => { const i = e.target; if (i.dataset && 'l' in i.dataset) i.replaceWith(i.dataset.l); }, true);
 const dayName = t => {
   const d = new Date(t * 1000), today = new Date(); today.setHours(0, 0, 0, 0);
   const diff = Math.round((today - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
@@ -95,39 +97,45 @@ const row = (e, sub, rm) => `<div class="row" data-url="${esc(e.url)}" title="${
 
 window.F = {
   state(s) {
-    const list = $('list');
+    const list = $('list'), out = []; // [key, html]: Motion.keyed keeps the rows that stay
+    const empty = html => out.push(['empty', `<div class="empty">${html}</div>`]);
     if (kind === 'bookmarks') {
-      list.innerHTML = s.items.length ? s.items.map(e => row(e, host(e.url), e.url)).join('')
-        : `<div class="empty">${$('q').value ? 'No matching bookmarks.' : 'No bookmarks yet.<br>Click the star in the address bar to add one.'}</div>`;
+      for (const e of s.items) out.push(['u' + e.url, row(e, host(e.url), e.url)]);
+      if (!out.length) empty($('q').value ? 'No matching bookmarks.' : 'No bookmarks yet.<br>Click the star in the address bar to add one.');
+      Motion.keyed(list, out);
     } else if (kind === 'history') {
-      let day = '', h = '';
+      let day = '';
       // Tabs from other devices (Settings > Sync), above the history.
       const devs = s.remote || [];
       if (devs.length && !$('q').value) {
-        h += `<details class="remote"${remoteOpen ? ' open' : ''}><summary>Tabs from other devices</summary>`;
+        let h = '<details class="remote"><summary>Tabs from other devices</summary>';
         for (const d of devs) {
           h += `<div class="dev">${esc(d.name)} <small>${esc(ago(d.written))}</small></div>`;
           for (const t of d.tabs) h += row(t, host(t.url), '');
         }
-        h += '</details>';
+        out.push(['remote', h + '</details>']);
       }
       for (const e of s.items) {
         const d = dayName(e.time);
-        if (d !== day) { day = d; h += `<div class="day">${esc(d)}</div>`; }
-        h += row(e, `${timeOf(e.time)} · ${host(e.url)}`, e.url);
+        if (d !== day) { day = d; out.push(['d' + d, `<div class="day">${esc(d)}</div>`]); }
+        out.push(['u' + e.url, row(e, `${timeOf(e.time)} · ${host(e.url)}`, e.url)]);
       }
-      list.innerHTML = h || `<div class="empty">${$('q').value ? 'Nothing found.' : 'No history yet.'}</div>`;
-      const det = list.querySelector('details.remote');
-      if (det) det.addEventListener('toggle', () => { remoteOpen = det.open; });
+      if (!out.length) empty($('q').value ? 'Nothing found.' : 'No history yet.');
+      Motion.keyed(list, out, el => {
+        if (!el.matches('details') || el.__told) return;
+        el.__told = true;
+        el.open = remoteOpen;
+        el.addEventListener('toggle', () => { remoteOpen = el.open; });
+      });
     } else if (kind === 'notes') {
       if (document.activeElement && document.activeElement.closest('.note')) return; // do not disturb typing
-      list.innerHTML = s.notes.length ? s.notes.map(n => `<div class="note" data-id="${n.id}"><textarea rows="1">${esc(n.text)}</textarea><small>${new Date(n.time * 1000).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'})}</small><button class="x" data-note="${n.id}" title="Delete note">✕</button></div>`).join('')
-        : '<div class="empty">No notes yet.</div>';
-      list.querySelectorAll('.note textarea').forEach(fit);
+      for (const n of s.notes) out.push([n.id, `<div class="note" data-id="${n.id}"><textarea rows="1">${esc(n.text)}</textarea><small>${new Date(n.time * 1000).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'})}</small><button class="x" data-note="${n.id}" title="Delete note">✕</button></div>`]);
+      if (!out.length) empty('No notes yet.');
+      Motion.keyed(list, out, el => { const t = el.querySelector('textarea'); if (t) fit(t); });
     } else if (kind === 'add') {
-      const p = s.webPanels || [];
-      list.innerHTML = '<div class="hint">A web panel shows any site in the sidebar, for example a chat or a music player. Click its icon in the sidebar to open or close it.</div>' +
-        (p.length ? p.map(w => row({url: w.url, title: w.title}, w.url, 'web:' + w.id)).join('') : '');
+      out.push(['hint', '<div class="hint">A web panel shows any site in the sidebar, for example a chat or a music player. Click its icon in the sidebar to open or close it.</div>']);
+      for (const w of s.webPanels || []) out.push(['w' + w.id, row({url: w.url, title: w.title}, w.url, 'web:' + w.id)]);
+      Motion.keyed(list, out);
     }
   }
 };

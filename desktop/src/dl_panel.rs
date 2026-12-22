@@ -25,6 +25,9 @@ impl App {
                 self.push_downloads(&downloads::view_state().to_string());
             }
             _ => {
+                if let Some(p) = downloads::program(&m.k, &m.data) {
+                    return self.ask_run(p);
+                }
                 downloads::ipc(&m.k, &m.data);
                 // Show the result now, not at the push thread's next (up to 1 s) wake.
                 let c = downloads::poll();

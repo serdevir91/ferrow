@@ -34,27 +34,14 @@ class Panel(private val ui: Ui, private val host: PanelHost) {
     private val main = Handler(Looper.getMainLooper())
     private val sheet = Sheet(ui)
     private val content = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; minimumHeight = ui.dp(220) }
-    private val tabs = ArrayList<android.widget.TextView>()
 
     fun show(section: Int = -1) {
         quickActions()
-        val seg = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = ui.round(pal.pill, 20)
-            setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3))
-        }
-        SECTIONS.forEachIndexed { i, name ->
-            val t = ui.text(name, 13.5f, pal.dim, bold = true).apply {
-                gravity = Gravity.CENTER
-                setSingleLine()
-                setOnClickListener { select(i) }
-            }
-            tabs.add(t)
-            seg.addView(t, LinearLayout.LayoutParams(0, ui.dp(36), 1f))
-        }
-        sheet.body.addView(seg, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(18); bottomMargin = ui.dp(8) })
+        if (section >= 0) last = section
+        val seg = Segments(ui, SECTIONS.mapIndexed { i, name -> "$i" to name }, "$last") { select(it.toInt()) }.apply { background = ui.round(pal.pill, 10) }
+        sheet.body.addView(seg, LinearLayout.LayoutParams(-1, ui.dp(42)).apply { topMargin = ui.dp(18); bottomMargin = ui.dp(8) })
         sheet.body.addView(content)
-        select(if (section >= 0) section else last)
+        select(last)
         sheet.show()
     }
 
@@ -85,26 +72,23 @@ class Panel(private val ui: Ui, private val host: PanelHost) {
         sheet.body.addView(grid)
     }
 
+    /** Loads section [i]; the list on screen stays until the new one is ready ([swap]). */
     private fun select(i: Int) {
         last = i
-        tabs.forEachIndexed { j, t ->
-            t.setTextColor(if (j == i) pal.fg else pal.dim)
-            t.background = if (j == i) ui.round(pal.card, 17) else null
-        }
-        content.removeAllViews()
         when (i) {
             BOOKMARKS, HISTORY -> library(i == HISTORY)
             NOTES -> notes()
             DOWNLOADS -> downloads()
         }
-        // Section change: the new list rises in softly.
-        if (Motion.on && content.isAttachedToWindow) {
-            content.alpha = 0f; content.translationY = ui.dp(10).toFloat()
-            content.animate().alpha(1f).translationY(0f).setDuration(240).setInterpolator(Motion.standard).start()
-        }
+    }
+
+    /** Puts a new list in place in one step: rows fade or glide (by tag) and the card's top edge glides to its new height. */
+    private fun swap(build: () -> Unit) = sheet.resize(content) {
+        Motion.flip(content) { content.removeAllViews(); build() }
     }
 
     private fun empty(text: String) = content.addView(ui.text(text, 14f, pal.dim).apply {
+        tag = text
         gravity = Gravity.CENTER; setPadding(ui.dp(16), ui.dp(40), ui.dp(16), ui.dp(40))
     }, LinearLayout.LayoutParams(-1, -2))
 
@@ -114,29 +98,30 @@ class Panel(private val ui: Ui, private val host: PanelHost) {
             val items = if (history) s.history("", 40) else s.bookmarks("").take(60)
             main.post {
                 if (last != (if (history) HISTORY else BOOKMARKS)) return@post
-                content.removeAllViews()
-                if (items.isEmpty()) empty(if (history) "No history yet." else "No bookmarks yet. Tap the star in the menu to add one.")
-                items.forEach { e ->
-                    val sub = if (history) DateUtils.getRelativeTimeSpanString(e.time).toString() + " · " + Prefs.host(e.url) else Prefs.host(e.url)
-                    sheet.item(if (history) R.drawable.ic_history else R.drawable.ic_star, e.title.ifBlank { e.url }, sub, parent = content) {
-                        sheet.dismiss(); host.openUrl(e.url, false)
-                    }.setOnLongClickListener { sheet.dismiss(); host.openUrl(e.url, true); true }
-                }
-                if (items.isNotEmpty()) sheet.item(0, if (history) "All history" else "All bookmarks", null, parent = content) {
-                    sheet.dismiss(); host.runAction(if (history) Action.HISTORY else Action.BOOKMARKS)
+                swap {
+                    if (items.isEmpty()) empty(if (history) "No history yet." else "No bookmarks yet. Tap the star in the menu to add one.")
+                    items.forEach { e ->
+                        val sub = if (history) DateUtils.getRelativeTimeSpanString(e.time).toString() + " · " + Prefs.host(e.url) else Prefs.host(e.url)
+                        sheet.item(if (history) R.drawable.ic_history else R.drawable.ic_star, e.title.ifBlank { e.url }, sub, parent = content) {
+                            sheet.dismiss(); host.openUrl(e.url, false)
+                        }.apply { tag = "$history|${e.time}|${e.url}" }.setOnLongClickListener { sheet.dismiss(); host.openUrl(e.url, true); true }
+                    }
+                    if (items.isNotEmpty()) sheet.item(0, if (history) "All history" else "All bookmarks", null, parent = content) {
+                        sheet.dismiss(); host.runAction(if (history) Action.HISTORY else Action.BOOKMARKS)
+                    }.tag = "all|$history"
                 }
             }
         }
     }
 
-    private fun notes() {
-        sheet.item(R.drawable.ic_add, "New note", if (host.currentUrl.startsWith("http")) "Can include a link to this page" else null, parent = content) { editNote(null) }
+    private fun notes() = swap {
+        sheet.item(R.drawable.ic_add, "New note", if (host.currentUrl.startsWith("http")) "Can include a link to this page" else null, parent = content) { editNote(null) }.tag = "new note"
         val list = Notes.list(ctx)
         if (list.isEmpty()) empty("Write down ideas, codes or links. With Sync on, notes also reach your other devices.")
         list.forEach { n ->
             val first = n.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "(empty)"
             val sub = listOfNotNull(DateUtils.getRelativeTimeSpanString(n.time).toString(), n.url.takeIf { it.isNotEmpty() }?.let { Prefs.host(it) }).joinToString(" · ")
-            sheet.item(R.drawable.ic_note, first, sub, parent = content) { editNote(n) }
+            sheet.item(R.drawable.ic_note, first, sub, parent = content) { editNote(n) }.tag = "note|${n.id}"
         }
     }
 
@@ -182,22 +167,23 @@ class Panel(private val ui: Ui, private val host: PanelHost) {
             val list = try { Downloads.recent(ctx, 25) } catch (e: Exception) { emptyList() }
             main.post {
                 if (last != DOWNLOADS) return@post
-                content.removeAllViews()
-                if (list.isEmpty()) empty("No downloads yet.")
-                list.forEach { d ->
-                    val status = when (d.status) {
-                        Downloads.DONE -> Stats.bytes(d.total) + " · " + DateUtils.getRelativeTimeSpanString(if (d.finished > 0) d.finished else d.time)
-                        Downloads.FAILED -> "Failed"
-                        Downloads.PAUSED -> "Paused"
-                        Downloads.QUEUED -> "Waiting…"
-                        else -> if (d.total > 0) "Downloading… ${d.done * 100 / d.total} %" else "Downloading…"
+                swap {
+                    if (list.isEmpty()) empty("No downloads yet.")
+                    list.forEach { d ->
+                        val status = when (d.status) {
+                            Downloads.DONE -> Stats.bytes(d.total) + " · " + DateUtils.getRelativeTimeSpanString(if (d.finished > 0) d.finished else d.time)
+                            Downloads.FAILED -> "Failed"
+                            Downloads.PAUSED -> "Paused"
+                            Downloads.QUEUED -> "Waiting…"
+                            else -> if (d.total > 0) "Downloading… ${d.done * 100 / d.total} %" else "Downloading…"
+                        }
+                        sheet.item(if (d.status == Downloads.DONE) R.drawable.ic_dl_file else R.drawable.ic_download, d.name, status, parent = content) {
+                            if (d.status == Downloads.DONE) Downloads.open(ctx, d)
+                            else { sheet.dismiss(); host.runAction(Action.DOWNLOADS) }
+                        }.tag = "download|${d.id}"
                     }
-                    sheet.item(if (d.status == Downloads.DONE) R.drawable.ic_dl_file else R.drawable.ic_download, d.name, status, parent = content) {
-                        if (d.status == Downloads.DONE) Downloads.open(ctx, d)
-                        else { sheet.dismiss(); host.runAction(Action.DOWNLOADS) }
-                    }
+                    sheet.item(0, "All downloads", null, parent = content) { sheet.dismiss(); host.runAction(Action.DOWNLOADS) }.tag = "all downloads"
                 }
-                sheet.item(0, "All downloads", null, parent = content) { sheet.dismiss(); host.runAction(Action.DOWNLOADS) }
             }
         }.start()
     }
@@ -218,17 +204,14 @@ object Notes {
 
     private fun file(ctx: Context, slot: Int = Profile.slot) = File(Profile.files(ctx, slot), "notes.json")
 
-    fun list(ctx: Context, slot: Int = Profile.slot): List<Note> = try {
-        val a = JSONArray(file(ctx, slot).takeIf { it.isFile }?.readText() ?: "[]")
-        (0 until a.length()).map { a.getJSONObject(it) }.map { Note(it.getLong("id"), it.getString("text"), it.optString("url"), it.optString("title"), it.getLong("time")) }
-    } catch (e: Exception) { emptyList() }
+    fun list(ctx: Context, slot: Int = Profile.slot): List<Note> = read(ctx, slot) ?: emptyList()
+
+    /** Null when the file is there but cannot be read (sync must not take that for "all notes deleted"). */
+    fun read(ctx: Context, slot: Int = Profile.slot): List<Note>? = NotesFile.read(file(ctx, slot))
 
     /** [touch] = false for sync apply (no new change signal). */
     fun write(ctx: Context, list: List<Note>, touch: Boolean = true) {
-        val a = JSONArray()
-        list.forEach { a.put(JSONObject().put("id", it.id).put("text", it.text).put("url", it.url).put("title", it.title).put("time", it.time)) }
-        file(ctx).writeText(a.toString())
-        if (touch) Sync.touch()
+        if (NotesFile.write(file(ctx), list) && touch) Sync.touch()
     }
 
     fun add(ctx: Context, text: String, url: String, title: String) {

@@ -115,6 +115,9 @@ pub struct ExtInfo {
     pub pending: Option<String>,
     #[serde(default)]
     pub previous: Option<String>,
+    /// New rights an update asks for: the extension stays off until the user accepts them.
+    #[serde(default)]
+    pub asks: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -161,6 +164,11 @@ pub fn set_user_agent(ua: &str) {
     }
 }
 
+/// What the engine's own requests send.
+pub fn user_agent() -> String {
+    UA.lock().map(|u| u.clone()).unwrap_or_default()
+}
+
 /// Chrome version told to the Web Store: WebView2's own on Windows, a recent one on macOS.
 pub fn chrome_major() -> u32 {
     UA.lock().ok().and_then(|u| fx::chrome_major(&u)).unwrap_or(fx::DEFAULT_CHROME_MAJOR)
@@ -168,6 +176,35 @@ pub fn chrome_major() -> u32 {
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Windows serves Ferrow's own pages as `http://ferrow.<page>/`, which `<all_urls>` content scripts match:
+/// every content script gets these pages excluded before WebView2 reads the manifest. Writes only a change.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn shield_internal(dir: &Path) {
+    let path = dir.join("manifest.json");
+    let Some(mut m) = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok()) else { return };
+    let Some(list) = m.get_mut("content_scripts").and_then(Value::as_array_mut) else { return };
+    let own: Vec<Value> = crate::PAGES.iter().map(|p| format!("*://ferrow.{p}/*").into()).collect();
+    let mut changed = false;
+    for c in list.iter_mut().filter_map(Value::as_object_mut) {
+        let mut ex = c.get("exclude_matches").and_then(Value::as_array).cloned().unwrap_or_default();
+        let new: Vec<Value> = own.iter().filter(|o| !ex.contains(o)).cloned().collect();
+        changed |= !new.is_empty();
+        ex.extend(new);
+        c.insert("exclude_matches".into(), ex.into());
+    }
+    if let Some(s) = serde_json::to_string_pretty(&m).ok().filter(|_| changed) {
+        let _ = crate::system::write_atomic(&path, s.as_bytes());
+    }
+}
+
+/// [`shield_internal`] for every installed extension; before the first webview.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn shield_all(root: &Path) {
+    for d in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        shield_internal(&d.path());
+    }
 }
 
 fn http_get(url: &str) -> Result<Vec<u8>, String> {
@@ -303,8 +340,8 @@ impl App {
             return;
         }
         let store = ferrow_core::crx::store_id(source);
-        if bytes.is_none() && store.is_none() && !source.starts_with("http") {
-            self.ext_status = "Paste a Chrome Web Store link or extension id.".into();
+        if bytes.is_none() && store.is_none() && !source.starts_with("https://") {
+            self.ext_status = "Paste a Chrome Web Store link, an extension id or an https:// link.".into();
             self.render_settings();
             return;
         }
@@ -348,6 +385,7 @@ impl App {
                 let e = self.exts.file.exts.entry(f.id.clone()).or_insert(ExtInfo { enabled: true, ..Default::default() });
                 e.store = f.store.is_some();
                 e.enabled = true;
+                e.asks.clear();
                 if e.installed == 0 {
                     e.installed = now_ms();
                 }
@@ -364,6 +402,10 @@ impl App {
                     } else {
                         ferrow_core::crx::unpack(&f.bytes, f.store.as_deref(), &root)
                     };
+                    #[cfg(windows)]
+                    if let Ok(u) = &res {
+                        shield_internal(&u.dir);
+                    }
                     let _ = p.send_event(Ev::ExtUnpacked(res));
                 });
             }
@@ -466,7 +508,10 @@ impl App {
         match action {
             "store" => self.new_tab("https://chromewebstore.google.com/category/extensions"),
             "manage" => self.open_page(crate::EXTENSIONS),
-            "action" => self.ext_action(id),
+            "action" => {
+                self.ext_grant_tab(id);
+                self.ext_action(id)
+            }
             "options" => self.ext_open_options(id),
             "toggle" => {
                 let on = !self.ext_is_on(id, &self.ext_ids().get(id).cloned().unwrap_or_else(|| id.to_string()));
@@ -492,6 +537,14 @@ impl App {
         let px = inner.x as f64 + chrome.x as f64 + (x + w) * scale - popup_w;
         let py = inner.y as f64 + chrome.y as f64 + (y + h) * scale + 4.0 * scale;
         Some((px.max(inner.x as f64) as i32, py as i32))
+    }
+
+    /// The user picked the extension: `activeTab` covers the page in front until it leaves its site.
+    fn ext_grant_tab(&mut self, _id: &str) {
+        #[cfg(target_os = "macos")]
+        if let Some(t) = self.tabs.get(self.active).filter(|t| !t.private && !crate::is_internal(&t.url)) {
+            self.exts.mac.granted.insert(_id.to_string(), (t.id, calls_mac::origin_of(&t.url)));
+        }
     }
 
     /// Toolbar action: the popup, or `action.onClicked` for extensions without one.
@@ -545,6 +598,18 @@ impl App {
     }
 
     pub fn ext_set_enabled(&mut self, id: &str, on: bool) {
+        let asks = self.exts.info(id).asks;
+        if on && !asks.is_empty() {
+            let name = ferrow_core::crx::read(&self.ext_root().join(id)).map(|u| u.name).unwrap_or_else(|| id.into());
+            let list: String = asks.iter().map(|l| format!("\n• {l}")).collect();
+            if !confirm(&self.window, &format!("\"{name}\" asks for new rights"), &format!("Since its last update it can also:{list}"), "Accept and turn on") {
+                self.render_settings();
+                return;
+            }
+            if let Some(e) = self.exts.file.exts.get_mut(id) {
+                e.asks.clear();
+            }
+        }
         self.exts.file.exts.entry(id.to_string()).or_insert(ExtInfo { enabled: true, ..Default::default() }).enabled = on;
         self.exts.save(&self.data);
         #[cfg(windows)]
@@ -661,6 +726,7 @@ impl App {
         let root = self.ext_root();
         for (id, bytes) in pkgs {
             let prev = ferrow_core::crx::read(&root.join(&id)).map(|u| u.version);
+            let old = Manifest::load(&root.join(&id));
             let res = if cfg!(windows) { ferrow_core::crx::unpack_in_place(&bytes, Some(&id), &root) } else { ferrow_core::crx::unpack(&bytes, Some(&id), &root) };
             match res {
                 Ok(u) => {
@@ -668,6 +734,22 @@ impl App {
                     e.updated = now_ms();
                     e.pending = Some("update".into());
                     e.previous = prev;
+                    // More rights than before: off until the user says yes (a sold extension often starts like this).
+                    let more = match (old, Manifest::load(&u.dir)) {
+                        (Some(old), Some(new)) => new.new_rights(&old),
+                        _ => Vec::new(),
+                    };
+                    let asks = !more.is_empty();
+                    if asks {
+                        e.enabled = false;
+                        for l in more {
+                            if !e.asks.contains(&l) {
+                                e.asks.push(l);
+                            }
+                        }
+                    }
+                    #[cfg(windows)]
+                    shield_internal(&u.dir);
                     eprintln!("ferrow: extension {} updated to {}", u.name, u.version);
                     #[cfg(target_os = "macos")]
                     self.ext_mac_reload(&id);
@@ -676,8 +758,9 @@ impl App {
                         // Reload the unpacked folder: off and on again.
                         let wid = self.ext_ids().get(&id).cloned().unwrap_or_else(|| id.clone());
                         let (p, w2) = (self.proxy.clone(), wid.clone());
+                        let on = !asks && self.exts.info(&id).enabled;
                         crate::win::enable_extension(&self.ui, &wid, false, move || {
-                            let _ = p.send_event(Ev::Ext(ExtEv::Reenable(w2)));
+                            let _ = p.send_event(if on { Ev::Ext(ExtEv::Reenable(w2)) } else { Ev::ExtAdded(Ok(String::new())) });
                         });
                     }
                 }
@@ -718,7 +801,9 @@ impl App {
                     "options": u.options, "popup": u.popup, "enabled": enabled, "installed": installed,
                     "store": info.store, "level": if mac { level.key() } else { "engine" }, "levelText": if mac { level.label() } else { "Runs in WebView2" },
                     "missing": if mac { missing } else { Vec::new() },
-                    "error": self.exts.errors.get(&u.id),
+                    "error": if info.asks.is_empty() { self.exts.errors.get(&u.id).cloned() } else {
+                        Some(format!("Turned off: the last update asks for new rights ({}). Turn it on to accept them.", info.asks.join("; ")))
+                    },
                 })
             })
             .collect();
@@ -764,6 +849,7 @@ impl App {
                     self.ext_open_options(&folder);
                 } else {
                     self.exts.anchor = None;
+                    self.ext_grant_tab(&folder);
                     self.ext_action(&folder);
                 }
             }
@@ -911,5 +997,27 @@ mod win_popup {
                 w.set_visible(false);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_scripts_stay_out_of_ferrows_pages() {
+        let root = std::env::temp_dir().join(format!("ferrow-shield-{}", std::process::id()));
+        let d = root.join("abc");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("manifest.json"), r#"{"name":"x","content_scripts":[{"matches":["<all_urls>"],"js":["a.js"],"exclude_matches":["*://b.example/*"]}]}"#).unwrap();
+        shield_internal(&d);
+        let once = std::fs::read_to_string(d.join("manifest.json")).unwrap();
+        shield_all(d.parent().unwrap()); // no doubles
+        assert_eq!(std::fs::read_to_string(d.join("manifest.json")).unwrap(), once);
+        let m: Value = serde_json::from_str(&std::fs::read_to_string(d.join("manifest.json")).unwrap()).unwrap();
+        let ex = m["content_scripts"][0]["exclude_matches"].as_array().unwrap();
+        assert_eq!(ex.len(), crate::PAGES.len() + 1);
+        assert!(ex.contains(&"*://ferrow.passwords/*".into()) && ex.contains(&"*://b.example/*".into()));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -70,9 +70,9 @@ object Filters {
     fun myFilters(ctx: Context): String = File(dir(ctx), MY).takeIf { it.isFile }?.readText() ?: ""
     fun setMyFilters(ctx: Context, text: String) { File(dir(ctx), MY).writeText(text); rebuild(ctx); Sync.touch() }
 
-    /** Filter lists the user added by URL. */
+    /** Filter lists the user added by URL. https only: a list decides what every page loads. */
     fun customLists(ctx: Context): List<String> =
-        File(dir(ctx), CUSTOM).takeIf { it.isFile }?.readLines()?.map { it.trim() }?.filter { it.startsWith("http") } ?: emptyList()
+        File(dir(ctx), CUSTOM).takeIf { it.isFile }?.readLines()?.map { it.trim() }?.filter { WebRules.isHttps(it) } ?: emptyList()
 
     /** Adds a list URL and downloads it; [done] gets an error text or null. */
     fun addCustomList(ctx: Context, url: String, done: (String?) -> Unit) {
@@ -159,11 +159,20 @@ object Filters {
         return changed
     }
 
+    private fun open(url: String): HttpURLConnection {
+        if (!WebRules.isHttps(url)) throw java.io.IOException("Only https addresses are allowed")
+        return (URL(url).openConnection() as HttpURLConnection).apply { instanceFollowRedirects = false; connectTimeout = 15000; readTimeout = 30000 }
+    }
+
     /** Downloads a list to [f]; returns an error text or null. */
     private fun fetch(url: String, f: File, min: Int = 20): String? = try {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 15000
-        c.readTimeout = 30000
+        var at = url
+        var c = open(at)
+        for (hop in 0 until 6) {
+            if (c.responseCode !in 300..399) break
+            at = WebRules.redirect(at, c.getHeaderField("Location"), httpsOnly = true).also { c.disconnect() } ?: throw java.io.IOException("Not an https address")
+            c = open(at)
+        }
         try {
             if (c.responseCode != 200) "HTTP ${c.responseCode}"
             else {

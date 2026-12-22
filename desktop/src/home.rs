@@ -497,10 +497,14 @@ impl Home {
         self.closed.truncate(25);
     }
 
-    /// The tab was reopened some other way (macOS "Reopen Closed Tab").
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn forget_closed(&mut self, url: &str) {
-        self.closed.retain(|c| c.url != url);
+    /// Browsing history was cleared.
+    pub fn forget_closed(&mut self) {
+        self.closed.clear();
+    }
+
+    /// The last closed tab, for "Reopen Closed Tab".
+    pub fn take_closed(&mut self) -> Option<String> {
+        (!self.closed.is_empty()).then(|| self.closed.remove(0).url)
     }
 }
 
@@ -969,7 +973,7 @@ mod tests {
         h.remember_closed("https://b.example/", "B");
         h.remember_closed("https://a.example/", "A2");
         assert_eq!(h.closed.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["A2", "B"]);
-        h.forget_closed("https://b.example/");
+        assert_eq!(h.take_closed().as_deref(), Some("https://a.example/"));
         assert_eq!(h.closed.len(), 1);
     }
 

@@ -132,6 +132,12 @@ pub fn unprotect(blob: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyError> {
     win::unprotect(blob)
 }
 
+/// Protects data for this Windows user.
+#[cfg(windows)]
+pub fn protect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyError> {
+    win::protect(data)
+}
+
 /// Waits for a user check on Windows need COM on the calling thread.
 pub fn init_thread() {
     #[cfg(windows)]
@@ -392,6 +398,14 @@ mod win {
         }
     }
 
+    pub fn protect(b: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyError> {
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        unsafe {
+            CryptProtectData(&blob(b), w!("Ferrow"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).map_err(|e| KeyError::Other(e.message().to_string()))?;
+            Ok(take(out))
+        }
+    }
+
     /// `passwords-<id>.key`: the key, protected for this Windows user (DPAPI).
     pub struct DpapiKeys(pub PathBuf);
 
@@ -406,12 +420,7 @@ mod win {
             key_of(&unprotect(&std::fs::read(self.path(id)).map_err(|_| KeyError::Missing)?)?)
         }
         fn create(&self, id: &str, key: &Key) -> Result<(), KeyError> {
-            let mut out = CRYPT_INTEGER_BLOB::default();
-            unsafe {
-                CryptProtectData(&blob(key.as_slice()), w!("Ferrow Passwords"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
-                    .map_err(|e| KeyError::Other(e.message().to_string()))?;
-                std::fs::write(self.path(id), take(out).as_slice()).map_err(|e| KeyError::Other(e.to_string()))
-            }
+            std::fs::write(self.path(id), protect(key.as_slice())?.as_slice()).map_err(|e| KeyError::Other(e.to_string()))
         }
     }
 

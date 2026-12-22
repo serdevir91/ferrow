@@ -640,7 +640,12 @@ fn save(inner: &Inner, e: &Entry, positions: Option<Vec<(u64, i64, u64)>>) {
     let path = state_path(inner, m.id);
     let tmp = path.with_extension("json.tmp");
     let ok = (|| -> std::io::Result<()> {
-        let mut f = File::create(&tmp)?;
+        let mut o = OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        // Holds the site's cookies until the download is done: for this user only.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let mut f = o.open(&tmp)?;
         std::io::Write::write_all(&mut f, body.as_bytes())?;
         f.sync_all()?;
         drop(f);
@@ -778,6 +783,7 @@ fn finish(inner: &Inner, e: &Entry) -> Result<(), String> {
         target = unique_path(&dir, &name, &|p: &Path| p.exists());
     }
     std::fs::rename(&part, &target).map_err(|x| format!("Cannot save the file: {x}"))?;
+    mark_from_web(&target, (!m.incognito).then_some(m.url.as_str()));
     m.name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     m.path = target;
     m.status = Status::Done;
@@ -932,6 +938,24 @@ fn is_retryable(code: u16) -> bool {
     code == 408 || code == 429 || code >= 500
 }
 
+/// scheme://host[:port] of an http(s) URL.
+fn origin_of(url: &str) -> Option<String> {
+    let u = url.strip_prefix("https://").map(|r| ("https://", r)).or_else(|| url.strip_prefix("http://").map(|r| ("http://", r)))?;
+    let auth = u.1.split(['/', '?', '#']).next()?;
+    let auth = auth.rsplit_once('@').map(|(_, h)| h).unwrap_or(auth);
+    (!auth.is_empty()).then(|| format!("{}{}", u.0, auth.to_ascii_lowercase()))
+}
+
+/// Referer by the browsers' default policy (strict-origin-when-cross-origin): the full address on
+/// the same origin, only the origin elsewhere, nothing from https to http.
+fn referer_for(referer: &str, url: &str) -> Option<String> {
+    let (from, to) = (origin_of(referer)?, origin_of(url)?);
+    if from == to {
+        return Some(referer.split('#').next().unwrap_or_default().to_string());
+    }
+    (!(from.starts_with("https://") && to.starts_with("http://"))).then(|| format!("{from}/"))
+}
+
 /// GET [`Meta::url`] with up to 8 redirects followed by hand (the cookie goes to the first host only).
 fn request(inner: &Inner, e: &Entry, range: Option<&str>, if_range: Option<&str>) -> Result<Resp, Step> {
     let (url0, ua, cookie, referer) = {
@@ -939,6 +963,7 @@ fn request(inner: &Inner, e: &Entry, range: Option<&str>, if_range: Option<&str>
         (m.url.clone(), m.ua.clone(), m.cookie.clone(), m.referer.clone())
     };
     let first_host = host_of(&url0).to_string();
+    let first_https = url0.starts_with("https://");
     let mut url = url0;
     for _ in 0..=MAX_REDIRECTS {
         if e.stopped() {
@@ -949,11 +974,12 @@ fn request(inner: &Inner, e: &Entry, range: Option<&str>, if_range: Option<&str>
             .get(&url)
             .header("Accept-Encoding", "identity")
             .header("User-Agent", if ua.is_empty() { DEFAULT_UA } else { ua.as_str() });
-        if !cookie.is_empty() && host_of(&url) == first_host {
+        // Never to another host, and never in clear text after an https start.
+        if !cookie.is_empty() && host_of(&url) == first_host && (!first_https || url.starts_with("https://")) {
             rb = rb.header("Cookie", &cookie);
         }
-        if !referer.is_empty() {
-            rb = rb.header("Referer", &referer);
+        if let Some(r) = referer_for(&referer, &url) {
+            rb = rb.header("Referer", r);
         }
         if let Some(r) = range {
             rb = rb.header("Range", r);
@@ -1441,11 +1467,64 @@ pub fn choose_name(disposition: Option<&str>, url: &str, hint: &str, mime: &str)
     name
 }
 
+/// Direction marks and other invisible characters: "invoice\u{202e}fdp.exe" would show as "invoiceexe.pdf".
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}')
+}
+
+/// File types Windows Explorer acts on just by showing the folder (icon or target on a server of
+/// the sender leaks the login hash). Saved as `<name>.download`, like Chrome does.
+fn shell_active(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    matches!(ext.as_str(), "lnk" | "url" | "scf" | "local" | "library-ms" | "searchconnector-ms" | "search-ms" | "website" | "settingcontent-ms")
+}
+
+/// Types that run code when opened: "Open" asks first.
+pub fn runs_code(path: &Path) -> bool {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    const WIN: &[&str] = &[
+        "exe", "msi", "msix", "msixbundle", "appx", "appxbundle", "appinstaller", "msp", "com", "scr", "pif", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse",
+        "wsf", "wsh", "hta", "cpl", "msc", "jar", "reg", "inf", "gadget", "application", "chm", "iso", "img", "vhd", "vhdx", "url", "lnk", "xll", "rdp",
+    ];
+    const MAC: &[&str] = &["app", "pkg", "mpkg", "dmg", "command", "tool", "sh", "zsh", "bash", "csh", "scpt", "scptd", "applescript", "workflow", "action", "terminal", "jar", "py", "pl", "rb", "inetloc", "fileloc", "webloc", "mobileconfig", "prefpane", "osax", "iso"];
+    if cfg!(windows) { WIN.contains(&ext.as_str()) } else { MAC.contains(&ext.as_str()) || ext == "sh" }
+}
+
+/// Marks a saved file as coming from the internet, so Gatekeeper (macOS) and SmartScreen / Protected
+/// View (Windows) check it. `url` is left out for incognito downloads. Errors are ignored: some
+/// disks have no place for the mark (FAT, network shares).
+pub fn mark_from_web(path: &Path, url: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        unsafe extern "C" {
+            fn setxattr(path: *const std::ffi::c_char, name: *const std::ffi::c_char, value: *const std::ffi::c_void, size: usize, pos: u32, options: i32) -> i32;
+        }
+        let _ = url; // macOS keeps the source only in the user's own quarantine database
+        let Ok(p) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return };
+        // flags;time;agent;event id: 0x0081 = downloaded, not yet approved by the user.
+        let v = format!("0081;{:08x};Ferrow;", now_ms() / 1000);
+        unsafe { setxattr(p.as_ptr(), c"com.apple.quarantine".as_ptr(), v.as_ptr().cast(), v.len(), 0, 0) };
+    }
+    #[cfg(windows)]
+    {
+        let mut s = path.as_os_str().to_owned();
+        s.push(":Zone.Identifier");
+        let mut body = "[ZoneTransfer]\r\nZoneId=3\r\n".to_string();
+        if let Some(u) = url.filter(|u| !u.contains(['\r', '\n'])) {
+            body.push_str(&format!("HostUrl={}\r\n", u.split(['?', '#']).next().unwrap_or_default()));
+        }
+        let _ = std::fs::write(PathBuf::from(s), body);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = (path, url);
+}
+
 /// Safe file name on Windows and macOS: no path parts, control or reserved characters, no
 /// leading/trailing dots or spaces, no reserved device names, at most 200 bytes.
 pub fn sanitize(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let mut s: String = base.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+    let mut s: String = base.chars().filter(|c| !invisible(*c)).map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
     s = s.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
     if s.is_empty() {
         return "download".into();
@@ -1455,6 +1534,9 @@ pub fn sanitize(name: &str) -> String {
         || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
     if reserved {
         s.insert(0, '_');
+    }
+    if shell_active(&s) {
+        s.push_str(".download");
     }
     if s.len() > 200 {
         let (stem, ext) = match s.rfind('.') {
@@ -1584,6 +1666,37 @@ pub fn cookie_header(cookies: &[CookieInfo], url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn referer_policy() {
+        let r = "https://a.com/x?token=1#f";
+        assert_eq!(referer_for(r, "https://a.com/file.zip").as_deref(), Some("https://a.com/x?token=1"));
+        assert_eq!(referer_for(r, "https://cdn.b.com/file.zip").as_deref(), Some("https://a.com/"));
+        assert_eq!(referer_for(r, "http://a.com/file.zip"), None);
+        assert_eq!(referer_for("http://a.com/x", "https://b.com/").as_deref(), Some("http://a.com/"));
+        assert_eq!(referer_for("", "https://b.com/"), None);
+        assert_eq!(referer_for("about:blank", "https://b.com/"), None);
+    }
+
+    #[test]
+    fn deceiving_names() {
+        assert_eq!(sanitize("invoice\u{202e}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(sanitize("a.LNK"), "a.LNK.download");
+        assert_eq!(sanitize("x.library-ms"), "x.library-ms.download");
+        assert!(runs_code(Path::new(if cfg!(windows) { "a.EXE" } else { "a.PKG" })));
+        assert!(!runs_code(Path::new("a.pdf")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn files_are_quarantined() {
+        let p = std::env::temp_dir().join(format!("ferrow-mark-{}", std::process::id()));
+        std::fs::write(&p, b"x").unwrap();
+        mark_from_web(&p, Some("https://a.com/x"));
+        let o = std::process::Command::new("/usr/bin/xattr").args(["-p", "com.apple.quarantine"]).arg(&p).output().unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert!(String::from_utf8_lossy(&o.stdout).contains(";Ferrow;"), "{o:?}");
+    }
 
     #[test]
     fn split_covers_every_byte_once() {

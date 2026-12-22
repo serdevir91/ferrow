@@ -3,13 +3,16 @@ package com.erdevirlabs.ferrow
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.WebChromeClient
 import android.widget.FrameLayout
+import android.widget.TextView
 
 /**
  * Full-screen video on the browser's own window (no second activity, no window animation): the page's full-screen
@@ -33,7 +36,8 @@ class VideoScreen(private val act: Activity, private val restore: () -> Unit) {
     private var savedCutout = 0
     private val decor get() = act.window.decorView as FrameLayout
 
-    fun showPage(v: View, cb: WebChromeClient.CustomViewCallback) {
+    /** [site] = host of the page, named in a short hint: a full-screen page can draw a fake address bar. */
+    fun showPage(v: View, cb: WebChromeClient.CustomViewCallback, site: String = "") {
         if (page != null) hidePage(true)
         page = v
         pageCb = cb
@@ -41,7 +45,28 @@ class VideoScreen(private val act: Activity, private val restore: () -> Unit) {
         val i = player?.let { decor.indexOfChild(it) } ?: -1
         if (i >= 0) decor.addView(v, i, FrameLayout.LayoutParams(-1, -1)) else decor.addView(v, FrameLayout.LayoutParams(-1, -1))
         enter()
+        showHint(site)
     }
+
+    private var hint: TextView? = null
+
+    private fun showHint(site: String) {
+        hideHint()
+        val d = act.resources.displayMetrics.density
+        val t = TextView(act).apply {
+            text = "${site.ifEmpty { "This page" }} is full screen. Swipe back to exit."
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding((16 * d).toInt(), (12 * d).toInt(), (16 * d).toInt(), (12 * d).toInt())
+            background = GradientDrawable().apply { setColor(0xE6101418.toInt()); cornerRadius = 10 * d }
+        }
+        hint = t
+        decor.addView(t, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply { setMargins((24 * d).toInt(), 0, (24 * d).toInt(), 0) })
+        t.postDelayed({ if (hint === t) t.animate().alpha(0f).setDuration(300).withEndAction { if (hint === t) hideHint() }.start() }, 3500)
+    }
+
+    private fun hideHint() { hint?.let { it.animate().cancel(); decor.removeView(it) }; hint = null }
 
     /** Leaves page full screen; [tellPage] = Ferrow ended it (back key, player), so the WebView must hear it. */
     fun hidePage(tellPage: Boolean) {
@@ -49,6 +74,7 @@ class VideoScreen(private val act: Activity, private val restore: () -> Unit) {
         val cb = pageCb
         page = null
         pageCb = null
+        hideHint()
         decor.removeView(v)
         if (tellPage) try { cb?.onCustomViewHidden() } catch (e: Exception) {}
         if (!active) leave()

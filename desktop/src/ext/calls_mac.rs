@@ -56,6 +56,13 @@ pub struct MacState {
     last_tabs: Vec<(u32, String, String)>,
     last_active: Option<u32>,
     rules_hash: HashMap<String, String>,
+    /// `activeTab`: extension -> (tab, origin) the user picked it on.
+    pub granted: HashMap<String, (u32, String)>,
+}
+
+/// `https://host:port` of an address (what an `activeTab` grant is tied to).
+pub fn origin_of(url: &str) -> String {
+    url::Url::parse(url).map(|u| u.origin().ascii_serialization()).unwrap_or_default()
 }
 
 fn ext_data(app: &App, id: &str) -> PathBuf {
@@ -213,9 +220,15 @@ impl App {
         rt_mac::deliver_page(ext, PageKind::Background, &json!({"k": "event", "name": name, "args": args}));
     }
 
+    /// The user picked this extension on tab `i`, which is still on the same site (`activeTab`).
+    fn ext_picked(&self, i: usize, l: &Loaded) -> bool {
+        l.m.permissions.iter().any(|p| p == "activeTab")
+            && self.exts.mac.granted.get(&l.id).is_some_and(|(tab, origin)| *tab == self.tabs[i].id && *origin == origin_of(&self.tabs[i].url))
+    }
+
     fn tab_json(&self, i: usize, l: &Loaded) -> Value {
         let t = &self.tabs[i];
-        let show = l.m.permissions.iter().any(|p| p == "tabs") || l.m.has_host(&t.url) || (i == self.active && l.m.permissions.iter().any(|p| p == "activeTab"));
+        let show = l.m.permissions.iter().any(|p| p == "tabs") || l.m.has_host(&t.url) || self.ext_picked(i, l);
         let mut o = json!({
             "id": t.id, "index": i, "windowId": 1, "active": i == self.active, "highlighted": i == self.active, "selected": i == self.active,
             "pinned": t.locked, "incognito": t.private, "discarded": t.view.is_none(), "autoDiscardable": true, "status": "complete",
@@ -716,7 +729,7 @@ impl App {
                     rt_mac::open_page(&l.id, PageKind::Options, path, None)?;
                     return Ok(json!({"id": -1, "index": -1, "windowId": 1, "active": true, "url": url, "incognito": false, "pinned": false, "highlighted": true, "status": "complete"}));
                 }
-                if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("ferrow://") || url.starts_with("about:")) {
+                if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("about:") || url == crate::HOME) {
                     return Err("Ferrow opens only web pages in tabs.".into());
                 }
                 let prev = self.active;
@@ -732,12 +745,12 @@ impl App {
                 let p = v.get("p").cloned().unwrap_or(json!({}));
                 if let Some(u) = p.get("url").and_then(Value::as_str).map(resolve) {
                     if u.starts_with("http://") || u.starts_with("https://") {
-                        let tid = self.tabs[i].id;
-                        self.tabs[i].url = u.clone();
-                        if let Some(view) = &self.tabs[i].view {
-                            let _ = view.load_url(&u);
+                        // `url` changes when the page commits (`Ev::Load`): until then the old page is still there,
+                        // and rights are checked against it. A sleeping tab has no page.
+                        match &self.tabs[i].view {
+                            Some(view) => drop(view.load_url(&u)),
+                            None => self.tabs[i].url = u,
                         }
-                        let _ = tid;
                     }
                 }
                 if p.get("active").and_then(Value::as_bool) == Some(true) || p.get("highlighted").and_then(Value::as_bool) == Some(true) {
@@ -948,7 +961,7 @@ impl App {
         let tab_id = target.get("tabId").and_then(Value::as_u64);
         let Some(i) = self.target_tab(ctx, tab_id) else { return rt_mac::reply(rid, Err("No tab with this id.".into())) };
         let url = self.tabs[i].url.clone();
-        let allowed = l.m.has_host(&url) || (i == self.active && l.m.permissions.iter().any(|p| p == "activeTab")) || l.m.content_scripts.iter().any(|c| c.applies(&url));
+        let allowed = l.m.has_host(&url) || self.ext_picked(i, l) || l.m.content_scripts.iter().any(|c| c.applies(&url));
         if !allowed || self.tabs[i].private || crate::is_internal(&url) {
             return rt_mac::reply(rid, Err(format!("Cannot access contents of the page. Extension manifest must request permission to access {url}.")));
         }
@@ -1004,12 +1017,23 @@ impl App {
         };
         frames.sort();
         frames.dedup();
+        // The script runs only in the document the check above was about: the page may have changed since.
+        let known: HashMap<u32, String> = rt_mac::frames(view, &l.id).into_iter().collect();
+        let picked = self.ext_picked(i, l);
+        frames.retain(|f| *f == 0 || known.get(f).is_some_and(|u| picked || l.m.has_host(u) || l.m.content_scripts.iter().any(|c| c.applies(u))));
+        if frames.is_empty() {
+            return rt_mac::reply(rid, Err("Cannot access contents of the page.".into()));
+        }
+        let guard = |f: u32| {
+            let want = origin_of(if f == 0 { &url } else { known.get(&f).unwrap_or(&url) });
+            format!("if(location.origin!=={}&&location.protocol!=='about:')throw new Error('The page changed.');\n", serde_json::to_string(&want).unwrap_or_default())
+        };
         let total = frames.len();
         let results = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
         let mv3 = l.m.version >= 3;
         for f in frames {
             let results = results.clone();
-            rt_mac::call_async(view, &l.id, Some(f), main_world, &body, move |r| {
+            rt_mac::call_async(view, &l.id, Some(f), main_world, &format!("{}{body}", guard(f)), move |r| {
                 let mut list = results.borrow_mut();
                 let result = r.as_ref().ok().and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null);
                 if let Err(e) = &r {
@@ -1035,51 +1059,175 @@ impl App {
             use base64::Engine as _;
             base64::engine::general_purpose::STANDARD.decode(b).ok()
         });
-        let trusted = l.m.has_host(&url);
+        let m = l.m.clone();
         let origin = format!("chrome-extension://{}", l.id);
         let p = self.proxy.clone();
         std::thread::spawn(move || {
-            let res = native_fetch(&url, &method, &headers, body, trusted, &origin);
+            let res = native_fetch(&url, &method, &headers, body, &|u| m.has_host(u), &origin);
             let _ = p.send_event(Ev::Ext(ExtEv::Fetch(rid, res)));
         });
     }
 }
 
-/// Fetch for an extension page. Without host permission the answer must allow the extension's
-/// origin (CORS, as in Chrome); cookies are not sent.
-fn native_fetch(url: &str, method: &str, headers: &[(String, String)], body: Option<Vec<u8>>, trusted: bool, origin: &str) -> Result<Value, String> {
+/// A header a page may send to any site without asking it first.
+fn simple_header(k: &str, v: &str) -> bool {
+    match k.to_ascii_lowercase().as_str() {
+        "accept" | "accept-language" | "content-language" | "user-agent" | "range" | "referer" => true,
+        // Never sent at all (`native_fetch`).
+        "host" | "content-length" | "origin" | "connection" | "cookie" => true,
+        "content-type" => ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"].contains(&v.split(';').next().unwrap_or("").trim().to_ascii_lowercase().as_str()),
+        _ => false,
+    }
+}
+
+/// Whether the comma list `have` of a CORS answer allows `want`. `*` does not cover `Authorization`.
+fn cors_allows(have: &str, want: &str) -> bool {
+    have.split(',').map(str::trim).any(|h| h.eq_ignore_ascii_case(want) || (h == "*" && !want.eq_ignore_ascii_case("authorization")))
+}
+
+/// Asks the site whether it takes this request from the extension.
+fn preflight(agent: &ureq::Agent, url: &str, method: &str, headers: &[String], origin: &str) -> Result<(), String> {
+    let mut req = ureq::http::Request::builder().method("OPTIONS").uri(url).header("Origin", origin).header("Access-Control-Request-Method", method);
+    if !headers.is_empty() {
+        req = req.header("Access-Control-Request-Headers", headers.join(","));
+    }
+    let resp = agent.run(req.body(()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let get = |k: &str| resp.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let from = get("access-control-allow-origin");
+    let ok = resp.status().is_success()
+        && (from == "*" || from == origin)
+        && (matches!(method, "GET" | "HEAD" | "POST") || cors_allows(&get("access-control-allow-methods"), method))
+        && headers.iter().all(|h| cors_allows(&get("access-control-allow-headers"), h));
+    if ok { Ok(()) } else { Err("CORS: the site does not allow this request.".into()) }
+}
+
+/// Fetch for an extension page. Every redirect is followed by hand and checked again: without host permission
+/// for an address the answer must allow the extension's origin (CORS, as in Chrome, with the `OPTIONS` question
+/// first where it is due), and addresses of this computer and the local network are refused.
+/// Cookies are not sent.
+fn native_fetch(url: &str, method: &str, headers: &[(String, String)], body: Option<Vec<u8>>, has_host: &dyn Fn(&str) -> bool, origin: &str) -> Result<Value, String> {
     use base64::Engine as _;
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(60))).build().into();
-    let mut req = ureq::http::Request::builder().method(method).uri(url);
-    for (k, v) in headers {
-        let lk = k.to_ascii_lowercase();
-        if matches!(lk.as_str(), "host" | "content-length" | "origin" | "connection" | "cookie") {
-            continue;
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).timeout_global(Some(Duration::from_secs(60))).build().into();
+    let (mut url, mut method, mut body, mut headers) = (url.to_string(), method.to_string(), body, headers.to_vec());
+    for _ in 0..10 {
+        let at = url::Url::parse(&url).map_err(|e| e.to_string())?;
+        if !matches!(at.scheme(), "http" | "https") {
+            return Err("Only http and https addresses can be fetched.".into());
         }
-        req = req.header(k, v);
-    }
-    if !trusted {
-        req = req.header("Origin", origin);
-    }
-    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
-        req = req.header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15");
-    }
-    let req = req.body(body.unwrap_or_default()).map_err(|e| e.to_string())?;
-    let mut resp = agent.run(req).map_err(|e| e.to_string())?;
-    let status = resp.status().as_u16();
-    let reason = resp.status().canonical_reason().unwrap_or("").to_string();
-    let mut hs = Map::new();
-    for (k, v) in resp.headers() {
-        if let Ok(v) = v.to_str() {
-            hs.insert(k.as_str().to_string(), v.into());
+        let trusted = has_host(&url);
+        if !trusted {
+            if crate::address::is_local(&url) {
+                return Err("This extension has no permission for addresses of your network.".into());
+            }
+            let special: Vec<String> = headers.iter().filter(|(k, v)| !simple_header(k, v)).map(|(k, _)| k.to_ascii_lowercase()).collect();
+            if !matches!(method.as_str(), "GET" | "HEAD" | "POST") || !special.is_empty() {
+                preflight(&agent, &url, &method, &special, origin)?;
+            }
         }
-    }
-    if !trusted {
-        let allow = hs.get("access-control-allow-origin").and_then(Value::as_str).unwrap_or_default();
-        if allow != "*" && allow != origin {
-            return Err("CORS: the server does not allow this extension.".into());
+        let mut req = ureq::http::Request::builder().method(method.as_str()).uri(&url);
+        for (k, v) in &headers {
+            let lk = k.to_ascii_lowercase();
+            if matches!(lk.as_str(), "host" | "content-length" | "origin" | "connection" | "cookie") {
+                continue;
+            }
+            req = req.header(k, v);
         }
+        if !trusted {
+            req = req.header("Origin", origin);
+        }
+        if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
+            req = req.header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15");
+        }
+        let req = req.body(body.clone().unwrap_or_default()).map_err(|e| e.to_string())?;
+        let mut resp = agent.run(req).map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(next) = resp.headers().get("location").and_then(|l| l.to_str().ok()).and_then(|l| at.join(l).ok()) {
+                if status == 303 || (status < 303 && method == "POST") {
+                    method = "GET".into();
+                    body = None;
+                }
+                if next.origin() != at.origin() {
+                    // A login for one site does not go to another.
+                    headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+                }
+                url = next.to_string();
+                continue;
+            }
+        }
+        let reason = resp.status().canonical_reason().unwrap_or("").to_string();
+        let mut hs = Map::new();
+        for (k, v) in resp.headers() {
+            if let Ok(v) = v.to_str() {
+                hs.insert(k.as_str().to_string(), v.into());
+            }
+        }
+        if !trusted {
+            let allow = hs.get("access-control-allow-origin").and_then(Value::as_str).unwrap_or_default();
+            if allow != "*" && allow != origin {
+                return Err("CORS: the server does not allow this extension.".into());
+            }
+        }
+        let bytes = resp.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(|e| e.to_string())?;
+        return Ok(json!({"status": status, "statusText": reason, "headers": hs, "url": url, "body": base64::engine::general_purpose::STANDARD.encode(bytes)}));
     }
-    let bytes = resp.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(|e| e.to_string())?;
-    Ok(json!({"status": status, "statusText": reason, "headers": hs, "url": url, "body": base64::engine::general_purpose::STANDARD.encode(bytes)}))
+    Err("Too many redirects.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origins() {
+        assert_eq!(origin_of("https://a.example:8443/x?y"), "https://a.example:8443");
+        assert_eq!(origin_of("https://a.example/"), origin_of("https://a.example/other"));
+        assert_ne!(origin_of("https://a.example/"), origin_of("http://a.example/"));
+        assert_eq!(origin_of("nonsense"), "");
+    }
+
+    /// One answer of a local server per request; returns the address.
+    fn server(answers: Vec<&'static str>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}/", l.local_addr().unwrap());
+        let t = std::thread::spawn(move || {
+            answers
+                .into_iter()
+                .map(|a| {
+                    let (mut c, _) = l.accept().unwrap();
+                    let mut b = [0u8; 4096];
+                    let n = c.read(&mut b).unwrap();
+                    c.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n{a}\r\n").as_bytes()).unwrap();
+                    String::from_utf8_lossy(&b[..n]).to_ascii_lowercase()
+                })
+                .collect()
+        });
+        (at, t)
+    }
+
+    #[test]
+    fn preflight_asks_the_site() {
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        let me = "chrome-extension://abc";
+        let ask = |answer: &'static str, method: &str, headers: &[&str]| {
+            let (at, t) = server(vec![answer]);
+            let r = preflight(&agent, &at, method, &headers.iter().map(|h| h.to_string()).collect::<Vec<_>>(), me);
+            let seen = t.join().unwrap().remove(0);
+            assert!(seen.starts_with("options / ") && seen.contains(&format!("access-control-request-method: {}", method.to_ascii_lowercase())), "{seen}");
+            r.is_ok()
+        };
+        assert!(ask("Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, X-Key\r\n", "POST", &["content-type", "x-key"]));
+        assert!(ask("Access-Control-Allow-Origin: chrome-extension://abc\r\nAccess-Control-Allow-Methods: PUT\r\n", "PUT", &[]));
+        assert!(!ask("Access-Control-Allow-Origin: https://other.example\r\nAccess-Control-Allow-Methods: *\r\n", "PUT", &[]));
+        assert!(!ask("Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\n", "GET", &["authorization"]));
+        assert!(!ask("", "DELETE", &[]));
+    }
+
+    #[test]
+    fn no_way_into_the_local_network() {
+        let r = native_fetch("http://127.0.0.1:1/", "GET", &[], None, &|_| false, "chrome-extension://abc");
+        assert!(r.unwrap_err().contains("your network"));
+        assert!(simple_header("Content-Type", "text/plain; charset=utf-8") && !simple_header("Content-Type", "application/json") && !simple_header("X-Key", ""));
+    }
 }

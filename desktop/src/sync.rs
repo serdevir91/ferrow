@@ -276,11 +276,18 @@ impl State {
 }
 
 pub fn load_tokens(data: &Path) -> Option<Tokens> {
-    read_json::<Value>(&dir(data).join("tokens.json")).and_then(|v| Tokens::from_json(&v))
+    let b = std::fs::read(dir(data).join("tokens.json")).ok()?;
+    // Windows: protected for this Windows user (an older Ferrow wrote plain JSON).
+    #[cfg(windows)]
+    let b = if b.starts_with(b"{") { b } else { crate::secure::unprotect(&b).ok()?.to_vec() };
+    Tokens::from_json(&serde_json::from_slice(&b).ok()?)
 }
 
 pub fn save_tokens(data: &Path, t: &Tokens) -> std::io::Result<()> {
-    write_json(&dir(data).join("tokens.json"), &t.to_json(), true)
+    let b = serde_json::to_vec(&t.to_json())?;
+    #[cfg(windows)]
+    let b = crate::secure::protect(&b).map_err(|_| std::io::Error::other("Windows could not protect the sign-in"))?;
+    write_file(&dir(data).join("tokens.json"), &b, true)
 }
 
 /// Other devices and their open tabs (`tabs.json`), for the history panel.

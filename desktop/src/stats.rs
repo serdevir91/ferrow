@@ -78,7 +78,7 @@ pub fn save() {
     let cut = today().saturating_sub(60);
     s.data.days.retain(|d, _| *d >= cut);
     if let (Some(p), Ok(json)) = (s.path.clone(), serde_json::to_string(&s.data)) {
-        let _ = std::fs::write(p, json);
+        let _ = crate::system::write_atomic(&p, json.as_bytes());
     }
     s.dirty = false;
 }

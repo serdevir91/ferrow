@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Bundle
 import android.text.TextUtils
 import android.text.format.DateUtils
@@ -24,14 +25,18 @@ open class LibraryActivity : Activity() {
     /** Third tab: open tabs of this profile's other synced devices. */
     private var showDevices = false
     private var items: List<Store.Entry> = emptyList()
+    /** Which tab [items] belong to (0 bookmarks, 1 history, 2 devices); the chosen tab may already be another one. */
+    private var itemsOf = 0
     private lateinit var screen: Screen
     private lateinit var search: EditText
     private lateinit var empty: FrameLayout
+    private lateinit var lv: ListView
     private lateinit var clear: View
     private val adapter = object : BaseAdapter() {
         override fun getCount() = items.size
         override fun getItem(i: Int) = items[i]
-        override fun getItemId(i: Int) = i.toLong()
+        /** Stable per tab, page and visit, so [Motion.flip] knows a row again. */
+        override fun getItemId(i: Int) = items[i].let { e -> (31L * itemsOf + (e.url + "\n" + (if (e.url.isEmpty() || itemsOf == 2) e.title else "")).hashCode()) * 1_000_003L + e.time }
         override fun getView(i: Int, convert: View?, parent: ViewGroup?): View =
             if (items[i].url.isEmpty()) header(items[i]) else row(items[i], i == 0 || items[i - 1].url.isEmpty(), i == items.size - 1 || items[i + 1].url.isEmpty())
     }
@@ -56,7 +61,7 @@ open class LibraryActivity : Activity() {
         }.apply { background = ui.round(pal.card, 10) }
         search = ui.searchField("Search") { load() }
         empty = FrameLayout(this)
-        val lv = screen.useList(ListView(this)).apply {
+        lv = screen.useList(ListView(this)).apply {
             addHeaderView(LinearLayout(this@LibraryActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(tabs, LinearLayout.LayoutParams(-1, ui.dp(44)).apply { setMargins(ui.dp(16), ui.dp(8), ui.dp(16), 0) })
@@ -76,13 +81,31 @@ open class LibraryActivity : Activity() {
     private fun chosen(title: String) {
         screen.title = title
         search.hint = "Search ${title.lowercase()}"
-        clear.visibility = if (showHistory) View.VISIBLE else View.GONE
+        Motion.fade(clear, showHistory)
         load()
     }
 
     private fun showEmpty(icon: Int, title: String, hint: String) {
+        val key = title.takeIf { items.isEmpty() }
+        if (empty.getChildAt(0)?.tag == key) return
+        empty.getChildAt(0)?.takeIf { it.isShown }?.let { v ->
+            val at = Rect()
+            lv.offsetDescendantRectToMyCoords(v, at)
+            Motion.ghost(lv, v, at.left.toFloat(), at.top.toFloat())
+        }
         empty.removeAllViews()
-        if (items.isEmpty()) empty.addView(ui.emptyState(icon, title, hint))
+        if (key == null) return
+        val v = ui.emptyState(icon, title, hint).apply { tag = key }
+        empty.addView(v)
+        if (Motion.on && lv.isShown) { v.alpha = 0f; v.animate().alpha(1f).setDuration(Motion.MID).setInterpolator(Motion.standard).start() }
+    }
+
+    /** Shows [list]: rows that stay glide to their place, the others fade. [emptyState] = what an empty list says. */
+    private fun put(list: List<Store.Entry>, emptyState: () -> Unit) = Motion.flip(lv) {
+        items = list
+        itemsOf = if (showDevices) 2 else if (showHistory) 1 else 0
+        emptyState()
+        adapter.notifyDataSetChanged()
     }
 
     private fun select(history: Boolean) {
@@ -116,13 +139,11 @@ open class LibraryActivity : Activity() {
             }
             runOnUiThread {
                 if (!showDevices) return@runOnUiThread
-                items = out
-                when {
+                put(out) { when {
                     !signedIn -> showEmpty(R.drawable.ic_sync, "Your other devices", "Their open tabs show here. Sign in under Settings > Sync on each device.")
                     needle.isNotEmpty() -> showEmpty(R.drawable.ic_search, "Nothing found", "No open tab matches.")
                     else -> showEmpty(R.drawable.ic_tabs, "No open tabs", "Nothing is open on your other devices yet.")
-                }
-                adapter.notifyDataSetChanged()
+                } }
             }
         }
     }
@@ -135,13 +156,11 @@ open class LibraryActivity : Activity() {
             val r = if (h) byDay(store.history(q)) else store.bookmarks(q)
             runOnUiThread {
                 if (h != showHistory || showDevices) return@runOnUiThread
-                items = r
-                when {
+                put(r) { when {
                     q.isNotBlank() -> showEmpty(R.drawable.ic_search, "Nothing found", "Try another word.")
                     h -> showEmpty(R.drawable.ic_history, "No history", "Pages you visit appear here.")
                     else -> showEmpty(R.drawable.ic_star, "No bookmarks yet", "Tap the star in the menu to keep a page here.")
-                }
-                adapter.notifyDataSetChanged()
+                } }
             }
         }
     }

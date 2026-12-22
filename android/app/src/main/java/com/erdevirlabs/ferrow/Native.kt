@@ -53,4 +53,13 @@ object Native {
      * from ("" = none). Returns JSON {"id","name","version","dir"} or {"error"}.
      */
     external fun crxUnpack(file: ByteArray, store: String, root: String): String
+
+    /**
+     * Registrable domain (eTLD+1) of [host] by the full Public Suffix List, private section included. "" for IPs,
+     * single labels and public suffixes such as github.io.
+     */
+    external fun registrableDomain(host: String): String
+
+    /** True when [sig] (base64 Ed25519) is the release key's signature of the text [sums] (SHA256SUMS.txt). */
+    external fun releaseSums(sums: String, sig: String): Boolean
 }

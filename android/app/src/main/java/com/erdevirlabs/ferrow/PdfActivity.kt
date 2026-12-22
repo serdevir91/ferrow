@@ -7,7 +7,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
-import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -17,8 +16,6 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.window.OnBackInvokedDispatcher
 import java.io.ByteArrayInputStream
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * PDF viewer: WebView page `assets/pdf/viewer.html` (pdf.js, Apache-2.0) on the fake origin https://ferrow.pdf/.
@@ -142,27 +139,11 @@ open class PdfActivity : Activity() {
                 val ins = contentResolver.openInputStream(src) ?: return refuse(404)
                 return WebResourceResponse("application/pdf", null, 200, "OK", headers, ins)
             }
-            var url = src.toString()
-            var c: HttpURLConnection? = null
-            // Follows redirects by hand: HttpURLConnection does not go from http to https by itself.
-            for (hop in 0 until 6) {
-                c = (URL(url).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = false
-                    connectTimeout = 15000
-                    readTimeout = 30000
-                    setRequestProperty("User-Agent", ua)
-                    setRequestProperty("Accept", "application/pdf,*/*")
-                    setRequestProperty("Accept-Encoding", "identity")
-                    if (referer.startsWith("http")) setRequestProperty("Referer", referer)
-                    CookieManager.getInstance().getCookie(url)?.let { setRequestProperty("Cookie", it) }
-                }
-                val code = c.responseCode
-                if (code !in 300..399) break
-                val loc = c.getHeaderField("Location") ?: break
-                c.disconnect()
-                url = URL(URL(url), loc).toString()
+            val conn = WebFetch.open(src.toString(), referer) { c ->
+                c.setRequestProperty("User-Agent", ua)
+                c.setRequestProperty("Accept", "application/pdf,*/*")
+                c.setRequestProperty("Accept-Encoding", "identity")
             }
-            val conn = c ?: return refuse(502)
             val code = conn.responseCode
             if (code >= 400 || code in 300..399) {
                 conn.disconnect()

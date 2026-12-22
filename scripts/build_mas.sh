@@ -36,6 +36,8 @@ OUT=dist/mas; APP=$OUT/Ferrow.app; rm -rf $OUT; mkdir -p $APP/Contents/MacOS $AP
 lipo -create -output $APP/Contents/MacOS/ferrow "${BINS[@]}"
 sed -e "s/__VERSION__/$B/g" -e "s/__NUMVER__/$V/g" packaging/macos/Info.plist > $APP/Contents/Info.plist
 P="plutil -replace"; I=$APP/Contents/Info.plist
+# No camera or microphone in the store build: its sandbox has no entitlement for them.
+plutil -remove NSCameraUsageDescription $I; plutil -remove NSMicrophoneUsageDescription $I
 $P CFBundleGetInfoString -string "Ferrow $V" $I; $P LSMinimumSystemVersion -string 12.3 $I
 $P ITSAppUsesNonExemptEncryption -bool NO $I; $P CFBundleSupportedPlatforms -json '["MacOSX"]' $I
 printf 'APPL????' > $APP/Contents/PkgInfo

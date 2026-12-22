@@ -29,7 +29,7 @@ use sha2::{Digest, Sha256};
 use tao::event_loop::EventLoopProxy;
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
 
-use crate::{blocking, stats, update, App, Ev, HOME, HOME_PRIVATE, STATS, VERSION};
+use crate::{blocking, stats, update, App, Ev, STATS, VERSION};
 
 /// WebKit compiles one rule list in one go; big lists take long and may hit its rule limit, so
 /// the rules are split into lists of at most this many rules.
@@ -51,7 +51,7 @@ var u=el.currentSrc||el.src||el.href||el.data;if(typeof u!=='string'||!/^https?:
 const FIND_JS: &str = r#"(function(){var F=window.__ferrowFind;if(!F){
 var h=document.createElement('div');h.style.cssText='all:initial;position:fixed;top:10px;right:18px;z-index:2147483647';
 var r=h.attachShadow({mode:'closed'});
-r.innerHTML='<style>div{display:flex;gap:4px;align-items:center;background:rgba(31,34,38,.74);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);color:#eceef1;font:13px -apple-system,system-ui,sans-serif;padding:6px 8px;border-radius:10px;border:1px solid rgba(255,255,255,.08);box-shadow:0 10px 30px -8px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06);animation:in .32s cubic-bezier(.34,1.45,.64,1)}@keyframes in{from{opacity:0;transform:translateY(-10px) scale(.97)}}input{width:220px;height:26px;border:1px solid rgba(56,189,248,.8);border-radius:7px;background:rgba(0,0,0,.25);color:inherit;padding:0 8px;outline:none;font:inherit;transition:box-shadow .25s}input:focus{box-shadow:0 0 0 3px rgba(56,189,248,.25)}button{all:unset;cursor:default;width:24px;height:24px;display:grid;place-items:center;border-radius:6px;color:inherit;transition:background-color .18s}button:hover{background:rgba(255,255,255,.1)}span{color:#8a9099;min-width:70px;text-align:center}@media (prefers-color-scheme:light){div{background:rgba(250,251,252,.78);color:#1b1d21;border-color:rgba(0,0,0,.08)}input{background:rgba(255,255,255,.7)}button:hover{background:rgba(0,0,0,.06)}span{color:#646a73}}@media (prefers-reduced-motion:reduce){div{animation:none}}</style><div><input placeholder="Find in page" spellcheck="false"><span></span><button title="Previous (Shift+Cmd+G)">&#9650;</button><button title="Next (Cmd+G)">&#9660;</button><button title="Close (Esc)">&#10005;</button></div>';
+r.innerHTML='<style>div{display:flex;gap:4px;align-items:center;background:rgba(31,34,38,.74);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);color:#eceef1;font:13px -apple-system,system-ui,sans-serif;padding:6px 8px;border-radius:10px;border:1px solid rgba(255,255,255,.08);box-shadow:0 10px 30px -8px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06);animation:in .32s cubic-bezier(.34,1.45,.64,1)}@keyframes in{from{opacity:0;transform:translateY(-10px) scale(.97)}}input{width:220px;height:26px;border:1px solid color-mix(in srgb,var(--a) 80%,transparent);border-radius:7px;background:rgba(0,0,0,.25);color:inherit;padding:0 8px;outline:none;font:inherit;transition:box-shadow .25s}input:focus{box-shadow:0 0 0 3px color-mix(in srgb,var(--a) 25%,transparent)}button{all:unset;cursor:default;width:24px;height:24px;display:grid;place-items:center;border-radius:6px;color:inherit;transition:background-color .18s}button:hover{background:rgba(255,255,255,.1)}span{color:#8a9099;min-width:70px;text-align:center}@media (prefers-color-scheme:light){div{background:rgba(250,251,252,.78);color:#1b1d21;border-color:rgba(0,0,0,.08)}input{background:rgba(255,255,255,.7)}button:hover{background:rgba(0,0,0,.06)}span{color:#646a73}}@media (prefers-reduced-motion:reduce){div{animation:none}}</style><div><input placeholder="Find in page" spellcheck="false"><span></span><button title="Previous (Shift+Cmd+G)">&#9650;</button><button title="Next (Cmd+G)">&#9660;</button><button title="Close (Esc)">&#10005;</button></div>';
 var st=document.createElement('style');st.textContent='::highlight(ferrow-find){background:#fde68a;color:#111}::highlight(ferrow-find-cur){background:#fb923c;color:#111}';
 var i=r.querySelector('input'),s=r.querySelector('span'),b=r.querySelectorAll('button'),R=[],cur=-1,HL=!!(window.Highlight&&window.CSS&&CSS.highlights);
 function clear(){R=[];cur=-1;if(HL){CSS.highlights.delete('ferrow-find');CSS.highlights.delete('ferrow-find-cur')}}
@@ -63,13 +63,19 @@ function show(){if(HL){if(R.length)CSS.highlights.set('ferrow-find',new Highligh
 else if(cur>=0){var sel=getSelection();sel.removeAllRanges();sel.addRange(R[cur])}
 if(cur>=0){var e=R[cur].startContainer.parentElement;if(e)e.scrollIntoView({block:'center',inline:'nearest'})}
 s.textContent=i.value?(R.length?(cur+1)+' of '+R.length:'Not found'):''}
-F=window.__ferrowFind={open:function(){if(!h.isConnected){document.documentElement.appendChild(h);(document.head||document.documentElement).appendChild(st)}i.focus();i.select();if(i.value)search()},
-step:function(d){if(!h.isConnected){F.open();return}if(!R.length){search();return}cur=(cur+d+R.length)%R.length;show()},
-close:function(){clear();h.remove();st.remove()}};
+var card=r.querySelector('div'),out=null;
+function gone(){h.remove();st.remove();if(out){out.cancel();out=null}}
+F=window.__ferrowFind={open:function(a){if(a)h.style.setProperty('--a',a);
+if(out){out.onfinish=null;var c=getComputedStyle(card),o=c.opacity,m=c.transform;out.cancel();out=null;card.animate([{opacity:o,transform:m},{opacity:1,transform:'none'}],{duration:200,easing:'cubic-bezier(.22,1,.36,1)'})}
+if(!h.isConnected){document.documentElement.appendChild(h);(document.head||document.documentElement).appendChild(st)}i.focus();i.select();if(i.value)search()},
+step:function(d){if(!h.isConnected||out){F.open();return}if(!R.length){search();return}cur=(cur+d+R.length)%R.length;show()},
+close:function(){if(out||!h.isConnected)return;clear();i.blur();
+if(matchMedia('(prefers-reduced-motion:reduce)').matches||document.hidden){gone();return}
+out=card.animate([{opacity:1,transform:'none'},{opacity:0,transform:'translateY(-8px) scale(.98)'}],{duration:160,easing:'cubic-bezier(.4,0,1,1)',fill:'forwards'});out.onfinish=gone}};
 i.addEventListener('input',search);
 i.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();F.step(e.shiftKey?-1:1)}else if(e.key==='Escape'){e.preventDefault();F.close()}e.stopPropagation()});
 b[0].onclick=function(){F.step(-1)};b[1].onclick=function(){F.step(1)};b[2].onclick=function(){F.close()};}
-F.open();})();"#;
+F.open('__ACCENT__');})();"#;
 
 const SMOKE_PROBE_JS: &str =
     "JSON.stringify({cos:!!window.__ferrowCosDone,probe:window.__ferrowProbe||null,title:document.title})";
@@ -140,7 +146,6 @@ struct State {
     pending: Option<Prepared>,
     proxy: Option<EventLoopProxy<Ev>>,
     data: PathBuf,
-    closed: Vec<String>,
     zoom: HashMap<u32, f64>,
     probe: Option<String>,
     menu: Option<Menu>,
@@ -446,6 +451,24 @@ pub fn white_base(view: &WebView, on: bool) {
     };
 }
 
+/// "Developer tools" in Settings: Safari's Develop menu may inspect the page (public API). Outside the
+/// App Store build the page menu also gets "Inspect Element" (the key wry sets for its `devtools` feature).
+pub fn dev_tools(view: &WebView, on: bool) {
+    use objc2_foundation::NSObjectProtocol;
+    // SAFETY: main thread, live webview; the setter exists from macOS 13.3 on.
+    unsafe {
+        let v = view.webview();
+        if v.respondsToSelector(objc2::sel!(setInspectable:)) {
+            v.setInspectable(on);
+        }
+        #[cfg(not(feature = "mas"))]
+        {
+            use objc2_foundation::{NSNumber, NSObjectNSKeyValueCoding, ns_string};
+            v.configuration().preferences().setValue_forKey(Some(&NSNumber::numberWithBool(on)), ns_string!("developerExtrasEnabled"));
+        }
+    }
+}
+
 /// Puts the compiled rule lists on a webview (or takes them off while ad blocking is off).
 pub fn attach_rules(view: &WebView) {
     let manager = view.manager();
@@ -544,6 +567,8 @@ pub fn build_menu() {
             &item("reopen", "Reopen Closed Tab", Some("Cmd+Shift+T")),
             &sep(),
             &item("import", "Import from Another Browser…", None),
+            &sep(),
+            &item("print", "Print…", Some("Cmd+P")),
         ],
     );
     let edit = Submenu::with_items(
@@ -593,6 +618,12 @@ pub fn build_menu() {
             &item("back", "Back", Some("Cmd+[")),
             &item("fwd", "Forward", Some("Cmd+]")),
             &item("home", "Home", Some("Cmd+Shift+H")),
+            &sep(),
+            &item("history", "Show History", Some("Cmd+Y")),
+            &item("bookmarks", "Show Bookmarks", Some("Cmd+Shift+O")),
+            &item("bookmark", "Bookmark This Page", Some("Cmd+D")),
+            &sep(),
+            &item("clear", "Clear Browsing Data…", Some("Cmd+Shift+Backspace")),
         ],
     );
     let mut tab_items: Vec<MenuItem> = (1..=8).map(|n| item(&format!("tab{n}"), &format!("Tab {n}"), Some(&format!("Cmd+{n}")))).collect();
@@ -743,20 +774,6 @@ pub fn startup_marker(args: &[String]) {
     }
 }
 
-/// Remembers a closed tab for Cmd+Shift+T (never incognito tabs).
-pub fn remember_closed(url: &str, private: bool) {
-    if private || url.is_empty() {
-        return;
-    }
-    ST.with(|s| {
-        let mut s = s.borrow_mut();
-        s.closed.push(url.to_string());
-        if s.closed.len() > 25 {
-            s.closed.remove(0);
-        }
-    });
-}
-
 impl App {
     /// Handles a Mac event. Returns an exit code when Ferrow should quit.
     pub(crate) fn mac_event(&mut self, ev: MacEv) -> Option<i32> {
@@ -795,8 +812,8 @@ impl App {
                     self.close_settings();
                     return None;
                 }
-                "reload" | "stop" | "back" | "fwd" | "home" | "find" | "find_next" | "find_prev" | "zoom_in" | "zoom_out" | "zoom_reset" => return None,
-                "new_tab" | "new_private" | "open_location" | "reopen" | "stats" | "downloads" | "next_tab" | "next_tab2" | "prev_tab" | "prev_tab2" | "help" => self.window.set_focus(),
+                "reload" | "stop" | "back" | "fwd" | "home" | "print" | "bookmark" | "find" | "find_next" | "find_prev" | "zoom_in" | "zoom_out" | "zoom_reset" => return None,
+                "new_tab" | "new_private" | "open_location" | "reopen" | "history" | "bookmarks" | "stats" | "downloads" | "next_tab" | "next_tab2" | "prev_tab" | "prev_tab2" | "help" => self.window.set_focus(),
                 _ => {}
             }
         }
@@ -811,21 +828,16 @@ impl App {
             "new_private" => self.key("n"),
             "open_location" => self.key("l"),
             "close_tab" => self.key("w"),
-            "reopen" => {
-                if let Some(u) = ST.with(|s| s.borrow_mut().closed.pop()) {
-                    self.home.forget_closed(&u);
-                    self.new_tab(&u);
+            "reopen" | "print" | "history" | "bookmarks" | "bookmark" | "home" | "clear" => self.key(id),
+            "reload" => self.key("r"),
+            "stop" => {
+                if let Some(v) = self.active_view() {
+                    crate::loading::stop(v);
                 }
             }
-            "reload" => self.key("r"),
-            "stop" => self.eval_active("window.stop()"),
             "back" => self.key("back"),
             "fwd" => self.key("fwd"),
-            "home" => {
-                let h = if self.active_private() { HOME_PRIVATE } else { HOME };
-                self.load_in_active(h)
-            }
-            "find" => self.eval_active(FIND_JS),
+            "find" => self.eval_active(&FIND_JS.replace("__ACCENT__", &self.look.accent)),
             "find_next" => self.eval_active("window.__ferrowFind?__ferrowFind.step(1):0"),
             "find_prev" => self.eval_active("window.__ferrowFind?__ferrowFind.step(-1):0"),
             "zoom_in" | "zoom_out" | "zoom_reset" => self.zoom(id),

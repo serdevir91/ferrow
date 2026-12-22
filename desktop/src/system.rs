@@ -26,12 +26,36 @@ pub fn make_default() {
     win::make_default();
 }
 
+#[cfg(windows)]
+pub use win::confirm;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn confirm(_: &tao::window::Window, _: &str, _: &str) -> bool {
+    false
+}
+
 /// The one-time question. True = "Make default".
 pub fn ask(_window: &tao::window::Window) -> bool {
     #[cfg(target_os = "macos")]
     return crate::mac::ask_default_browser();
     #[cfg(windows)]
     return win::ask(_window);
+}
+
+/// Memory of this computer in GB; 8 when it cannot be read.
+pub fn memory_gb() -> u64 {
+    #[cfg(target_os = "macos")]
+    let bytes = objc2_foundation::NSProcessInfo::processInfo().physicalMemory();
+    #[cfg(windows)]
+    let bytes = {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: a plain call that fills the struct.
+        if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() { m.ullTotalPhys } else { 0 }
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let bytes = 0u64;
+    if bytes == 0 { 8 } else { bytes.div_ceil(1 << 30) }
 }
 
 /// Windows: refreshes the per-user browser registration when it exists (the exe may have moved).
@@ -116,6 +140,19 @@ fn file_url(path: &Path) -> String {
         f.get_or_insert_with(HashMap::new).insert(token.clone(), p);
     }
     format!("ferrow://file/{token}/{}", percent_encode_path(&name))
+}
+
+/// Writes a file as a whole: a crash or a full disk leaves the old one, never half of the new one.
+pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = std::path::PathBuf::from(tmp);
+    let r = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(data).and_then(|_| f.sync_all())).and_then(|_| std::fs::rename(&tmp, path));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 /// File name shown as the tab title for `ferrow://file/<token>/<name>`.
@@ -282,6 +319,14 @@ mod win {
         unsafe {
             ShellExecuteW(None, w!("open"), &HSTRING::from(uri), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
         }
+    }
+
+    /// A question with Yes and No; No is preset.
+    pub fn confirm(window: &tao::window::Window, title: &str, text: &str) -> bool {
+        use tao::platform::windows::WindowExtWindows;
+        use windows::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_ICONWARNING};
+        // SAFETY: live window handle; the strings live until the call returns.
+        unsafe { MessageBoxW(Some(HWND(window.hwnd() as _)), &HSTRING::from(text), &HSTRING::from(title), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
     }
 
     pub fn ask(window: &tao::window::Window) -> bool {

@@ -164,8 +164,8 @@ object Extensions {
     fun scriptFor(url: String, incognito: Boolean): String? {
         val exts = active(url, incognito)
         if (exts.isEmpty()) return null
-        val sb = StringBuilder("(function(){if(window.__ferrowExt)return;window.__ferrowExt=1;\n")
-        sb.append("function __when(at,f){if(at==='start'||document.readyState!=='loading')f();else document.addEventListener('DOMContentLoaded',f);}\n")
+        val sb = StringBuilder("(function(){if(window.__ferrowUS)return;try{Object.defineProperty(window,'__ferrowUS',{value:1})}catch(e){return}\n")
+        sb.append("function __when(at,f){if(!document.documentElement){var o=new MutationObserver(function(){if(document.documentElement){o.disconnect();__when(at,f)}});o.observe(document,{childList:true})}else if(at==='start'||document.readyState!=='loading')f();else document.addEventListener('DOMContentLoaded',f);}\n")
         for (e in exts) for (p in e.parts) {
             if (!p.appliesTo(url)) continue
             if (p.css.isNotEmpty()) sb.append("__when('start',function(){var s=document.createElement('style');s.textContent=")
@@ -216,22 +216,36 @@ var chrome={runtime:{id:${JSONObject.quote(e.id)},getURL:function(){return ''},g
         throw IllegalArgumentException("Not a user script or a Chrome extension.")
     }
 
-    /** Downloads [url] (following redirects). Blocking; call off the UI thread. */
+    /** Downloads [url] over https (every redirect too): this is code that will run. Blocking; call off the UI thread. */
     fun download(url: String): ByteArray {
-        var u = URL(url)
+        if (!WebRules.isHttps(url)) throw IllegalArgumentException("Only https addresses can be installed from.")
+        var u = url
         repeat(6) {
-            val c = u.openConnection() as HttpURLConnection
+            val c = URL(u).openConnection() as HttpURLConnection
             c.instanceFollowRedirects = false
             c.connectTimeout = 15000
             c.readTimeout = 30000
             c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) Ferrow/${BuildConfig.VERSION_NAME}")
             try {
                 val code = c.responseCode
-                if (code in 300..399) { u = URL(u, c.getHeaderField("Location")); return@repeat }
+                if (code in 300..399) {
+                    u = WebRules.redirect(u, c.getHeaderField("Location"), httpsOnly = true) ?: throw IllegalArgumentException("The download was sent to an address without https.")
+                    return@repeat
+                }
                 if (code != 200) throw IllegalArgumentException("Download failed (HTTP $code).")
                 val len = c.contentLengthLong
                 if (len > MAX_BYTES) throw IllegalArgumentException("The file is too big.")
-                return c.inputStream.use { it.readBytes() }.also { if (it.size > MAX_BYTES) throw IllegalArgumentException("The file is too big.") }
+                return c.inputStream.use { ins ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        if (out.size() + n > MAX_BYTES) throw IllegalArgumentException("The file is too big.")
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
             } finally { c.disconnect() }
         }
         throw IllegalArgumentException("Too many redirects.")
@@ -249,13 +263,16 @@ var chrome={runtime:{id:${JSONObject.quote(e.id)},getURL:function(){return ''},g
         fun one(k: String) = meta[k]?.firstOrNull() ?: ""
         val name = one("name").ifBlank { source.substringAfterLast('/').substringBefore(".user.js").ifBlank { "User script" } }
         // @require files are fetched once at install and put in front of the script.
-        val requires = meta["require"].orEmpty().filter { it.startsWith("http") }.joinToString("\n") { String(download(it), Charsets.UTF_8) }
+        val requires = meta["require"].orEmpty().filter { it.isNotBlank() }.joinToString("\n") {
+            if (!WebRules.isHttps(it)) throw IllegalArgumentException("This script loads other code without https: $it")
+            String(download(it), Charsets.UTF_8)
+        }
         val runAt = when (one("run-at")) { "document-start" -> "start"; "document-idle" -> "idle"; else -> "end" }
         val part = Part(meta["match"].orEmpty(), meta["exclude-match"].orEmpty(), meta["include"].orEmpty(), meta["exclude"].orEmpty(),
             runAt, if (requires.isEmpty()) code else requires + "\n" + code, "")
         val ns = one("namespace")
         val grants = meta["grant"].orEmpty().filter { it != "none" && it !in SUPPORTED_GRANTS }
-        return Ext(idOf("us:$ns:$name"), name, one("version"), one("description"), one("author"), "userscript", source,
+        return Ext(scriptId(ns, name, source), name, one("version"), one("description"), one("author"), "userscript", source,
             one("homepageURL").ifBlank { one("homepage") }, System.currentTimeMillis(), true, false, listOf(part),
             if (grants.isEmpty()) "" else "Not available here: " + grants.joinToString(", "))
     }
@@ -266,6 +283,19 @@ var chrome={runtime:{id:${JSONObject.quote(e.id)},getURL:function(){return ''},g
         "GM_info", "GM.info", "window.close", "window.focus", "GM_unregisterMenuCommand", "GM.registerMenuCommand")
 
     private fun idOf(s: String) = "x" + Integer.toHexString(s.hashCode())
+
+    /**
+     * Id of a user script. The short id (also used by copies synced from older versions) stays for the first source; the
+     * same name from another source gets an id of its own, so a site can never offer an "update" of someone else's script.
+     */
+    private fun scriptId(ns: String, name: String, source: String): String {
+        val short = idOf("us:$ns:$name")
+        if (!WebRules.isWeb(source)) return short // a file the user picked
+        val from = WebRules.scriptSource(source)
+        val long = "x" + java.security.MessageDigest.getInstance("SHA-256").digest("$ns\n$name\n$from".toByteArray()).take(12).joinToString("") { "%02x".format(it) }
+        val old = list.firstOrNull { it.id == short }
+        return if (list.none { it.id == long } && (old == null || old.name == name && WebRules.scriptSource(old.source) == from)) short else long
+    }
 
     private fun strings(a: JSONArray?): List<String> = if (a == null) emptyList() else (0 until a.length()).map { a.getString(it) }
 

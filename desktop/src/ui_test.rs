@@ -1,9 +1,9 @@
 //! UI checks: the smoke test's menu and settings step, and menus and the settings window driven
 //! from a file, for screenshots and checks without touching the mouse. Only with `FERROW_DATA` (a test folder) and `FERROW_UI_TEST=1`: once a second
 //! `<data>/ui-test` is read and deleted, one command per line:
-//! `ui <JSON>` (toolbar message), `menu <JS>` / `settings-js <JS>` (run in that page),
+//! `ui <JSON>` (toolbar message), `bar-js <JS>` / `menu <JS>` / `settings-js <JS>` (run in that page),
 //! `settings [section]`, `pointer x,y` (right-click menus open there, CSS px in the toolbar view),
-//! `hold` (menus stay open while the window is not active), `size w,h` (main window).
+//! `key <command>` (`nav.rs`), `hold` (menus stay open while the window is not active), `size w,h` (main window).
 
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
@@ -28,6 +28,7 @@ impl App {
             let (cmd, arg) = line.split_once(' ').unwrap_or((line, ""));
             match cmd {
                 "ui" => self.on_ui(arg),
+                "bar-js" => drop(self.ui.evaluate_script(arg)),
                 "menu" => {
                     if let Some(p) = &self.popup {
                         p.eval(arg);
@@ -50,6 +51,7 @@ impl App {
                         self.window.set_inner_size(tao::dpi::LogicalSize::<f64>::new(w, h));
                     }
                 }
+                "key" => self.key(Box::leak(arg.to_string().into_boxed_str())),
                 "hold" => crate::popup::HOLD.store(true, Ordering::Relaxed),
                 _ => {}
             }

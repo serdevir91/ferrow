@@ -324,7 +324,7 @@ open class PasswordsActivity : Activity() {
             lateinit var row: LinearLayout
             row = sh.item(R.drawable.ic_globe, h, null, ui.icon(R.drawable.ic_close, 40, 11, ui.pal.dim, "Remove") {
                 p.neverSaveSites = p.neverSaveSites - h
-                row.visibility = View.GONE
+                sh.resize(sh.body) { Motion.flip(sh.body) { row.visibility = View.GONE } }
                 load()
             }, onClick = null)
         }

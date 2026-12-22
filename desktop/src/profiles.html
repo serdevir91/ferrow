@@ -165,23 +165,26 @@ function card(el, p, top, s) {
 }
 
 function render(s) {
+  const was = !!last;
   last = s;
   const me = s.list.find(p => p.current) || s.list[0];
   document.body.style.setProperty('--pc', me.color);
   $('hero').style.setProperty('--pc', me.color);
   card($('hero'), me, hero(me, s), s);
   const list = s.list.filter(p => p !== me), box = $('others');
-  const old = new Map([...box.children].map(n => [n.dataset.id, n]));
+  const old = new Map([...box.children].filter(n => !n.__out).map(n => [n.dataset.id, n]));
   let i = 0;
   for (const p of list) {
     let n = old.get(p.id);
-    if (!n) { n = document.createElement('div'); n.className = 'pc'; }
+    const fresh = !n;
+    if (fresh) { n = document.createElement('div'); n.className = 'pc'; }
     old.delete(p.id);
     card(n, p, row(p, s), s);
-    const at = box.children[i++];
+    const at = [...box.children].filter(c => !c.__out)[i++];
     if (at !== n) box.insertBefore(n, at || null);
+    if (fresh && was) Motion.enter(n);
   }
-  old.forEach(n => n.remove());
+  old.forEach(n => Motion.leave(n, true));
   $('oh').classList.toggle('hide', !list.length && !s.supported);
   $('oh').textContent = list.length ? 'Other profiles' : 'Add a profile';
   $('add').classList.toggle('hide', !s.supported);

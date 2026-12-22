@@ -2,7 +2,7 @@
 <html><head><meta charset="utf-8"><title>Ferrow UI</title>
 <style>
 :root{--bg:#15171a;--tab:#1f2226;--tab-on:#2b2f35;--pill:#262a30;--fg:#eceef1;--muted:#8a9099;--hover:#ffffff14;--line:#ffffff14;--accent:#38bdf8;--on-accent:#0b1220;--glow:#ffffff0d;--shade:#00000059;color-scheme:dark;
---ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.34,1.45,.64,1);--fade:.42s;--gw:100vw;--gh:100vh;--gx:0px;--gy:0px;--alpha:100%;--blur:saturate(170%) blur(22px)}
+--ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.34,1.45,.64,1);--exit:cubic-bezier(.4,0,1,1);--t1:.16s;--t2:.28s;--fade:.42s;--gw:100vw;--gh:100vh;--gx:0px;--gy:0px;--alpha:100%;--blur:saturate(170%) blur(22px)}
 :root.light{--bg:#e3e5e9;--tab:#d5d8dd;--tab-on:#fafbfc;--pill:#eceef1;--fg:#1b1d21;--muted:#646a73;--hover:#0000000f;--line:#00000014;--glow:#ffffff8c;--shade:#0000001f;color-scheme:light}
 /* Registered colours: theme, accent and custom colours crossfade instead of jumping. */
 @property --bg{syntax:'<color>';inherits:true;initial-value:#15171a}
@@ -44,34 +44,54 @@ body[data-role=strip] #strip{display:flex}
 .btn svg,#star svg{transition:transform .3s var(--spring)}
 .btn:hover svg,#star:hover svg{transform:scale(1.08)}
 @keyframes pop{0%{transform:scale(.6);opacity:0}100%{transform:none;opacity:1}}
+/* A changed number or state: a small nudge that never hides the element. */
+@keyframes tick{40%{transform:scale(1.12)}}
+@keyframes spin{to{transform:rotate(1turn)}}
 @keyframes slidein{from{opacity:0;transform:translateX(var(--from,-10px))}}
-@keyframes rise{from{opacity:0;transform:translateY(6px)}}
-.pop{animation:pop .38s var(--spring)}
+.tick{animation:tick .25s var(--spring)}
 /* Horizontal tabs (top or bottom). */
 #tabs{gap:4px;flex:none;overflow:hidden}
 #tabs.h{align-items:flex-end;height:40px;padding:6px 8px 0}
 #tabs.h.bottom{align-items:flex-start;height:100%;padding:0 8px 6px}
-.tab{position:relative;display:flex;align-items:center;gap:6px;min-width:60px;max-width:220px;flex:1 1 220px;height:34px;padding:0 6px 0 12px;border-radius:10px 10px 0 0;background:transparent;color:var(--muted);overflow:hidden;
-transition:background-color .25s var(--ease),color .25s var(--ease),box-shadow .3s var(--ease),max-width .32s var(--ease),min-width .32s var(--ease),padding .32s var(--ease),height .3s var(--ease),opacity .24s var(--ease),transform .32s var(--spring)}
+.tab{position:relative;isolation:isolate;display:flex;align-items:center;gap:6px;min-width:60px;max-width:220px;flex:1 1 220px;height:34px;padding:0 6px 0 12px;border-radius:10px 10px 0 0;background:transparent;color:var(--muted);overflow:hidden;
+transition:background-color .25s var(--ease),color .25s var(--ease),box-shadow .3s var(--ease),max-width .32s var(--ease),min-width .32s var(--ease),padding .32s var(--ease),margin .32s var(--ease),height .3s var(--ease),opacity .24s var(--ease),transform .32s var(--spring)}
 #tabs.bottom .tab{border-radius:0 0 10px 10px}
 .tab.on{background:color-mix(in srgb,var(--tab-on) 82%,transparent);color:var(--fg);box-shadow:inset 0 1px 0 var(--glow);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur)}
 #tabs.bottom .tab.on{box-shadow:inset 0 -1px 0 var(--glow)}
 .tab:not(.on):hover{background:color-mix(in srgb,var(--tab-on) 38%,transparent);color:var(--fg)}
 /* Soft divider between inactive tabs (fades out, no hard edge). */
 #tabs.h .tab:not(.on)+.tab:not(.on)::before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:1px;background:linear-gradient(transparent,var(--line),transparent)}
-.tab.entering{max-width:0;min-width:0;padding-left:0;padding-right:0;opacity:0;transform:translateY(8px)}
-.tab.closing{max-width:0;min-width:0;padding-left:0;padding-right:0;opacity:0;pointer-events:none;transform:scale(.92)}
-#tabs.v .tab.entering{height:0;transform:translateX(-10px)}
-#tabs.v .tab.closing{height:0;transform:translateX(-10px)}
+/* The negative margin takes back the gap of the list, so nothing jumps when the empty node goes. */
+.tab.entering{max-width:0;min-width:0;margin-right:-4px;padding-left:0;padding-right:0;opacity:0;transform:translateY(8px)}
+.tab.closing{max-width:0;min-width:0;margin-right:-4px;padding-left:0;padding-right:0;opacity:0;pointer-events:none;transform:scale(.92)}
+#tabs.v .tab.entering{height:0;margin:0 0 -2px;transform:translateX(-10px)}
+#tabs.v .tab.closing{height:0;margin:0 0 -2px;transform:translateX(-10px)}
 .tab.sleep span{opacity:.6;font-style:italic}
 .tab span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tab b{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-weight:400;opacity:.7;flex:none;transition:background-color .18s var(--ease),opacity .18s var(--ease),transform .2s var(--spring)}
+/* Slot before the title. While a page loads it opens for a small ring; quick loads do not open it. */
+.tab .lead{display:grid;place-items:center;width:0;height:14px;margin-right:-6px;opacity:0;overflow:hidden;flex:none;transition:width var(--t2) var(--ease),margin var(--t2) var(--ease),opacity var(--t1) var(--ease)}
+.tab.loading .lead{width:14px;margin-right:0;opacity:1;transition-delay:.15s}
+.tab.icon .lead{width:16px;height:16px;margin-right:0;opacity:1}
+.tab .fav{grid-area:1/1;width:16px;height:16px;border-radius:4px;object-fit:contain;opacity:0;transform:scale(.7);transition:opacity var(--t2) var(--ease),transform var(--t2) var(--ease)}
+.tab.icon .fav{opacity:1;transform:none}
+.tab.icon.loading .fav{opacity:0;transform:scale(.7);transition-delay:.15s}
+.tab .spin{opacity:0;transition:opacity var(--t1) var(--ease)}
+.tab.loading .spin{opacity:1;transition-delay:.15s}
+.tab.sleep .fav{filter:grayscale(1);opacity:.6}
+/* The tab the pointer carries; the others slide out of its way (syncTabs). */
+.tab.carry{z-index:5;pointer-events:none;transition:none;box-shadow:0 8px 20px -10px #000a}
+.tab .spin{grid-area:1/1;width:12px;height:12px;border-radius:50%;border:2px solid color-mix(in srgb,var(--muted) 35%,transparent);border-top-color:var(--accent)}
+.tab.loading .spin{animation:spin .8s linear infinite}
+.tab b{width:20px;overflow:hidden;height:20px;border-radius:6px;display:grid;place-items:center;font-weight:400;opacity:.7;flex:none;transition:background-color .18s var(--ease),opacity .18s var(--ease),width var(--t2) var(--ease),margin var(--t2) var(--ease),transform .2s var(--spring)}
 .tab b:hover{background:var(--hover);opacity:1}
-.tab .lk{width:12px;height:12px;color:var(--accent);display:none}
-.tab.locked .lk{display:block}
-.tab.locked b{display:none}
+.tab .lk{width:0;height:12px;margin-left:-6px;opacity:0;color:var(--accent);transition:width var(--t2) var(--ease),margin var(--t2) var(--ease),opacity var(--t1) var(--ease)}
+.tab.locked .lk{width:12px;margin-left:0;opacity:1}
+.tab.locked b{width:0;margin-left:-6px;opacity:0;pointer-events:none}
 .tab.locked{padding-right:10px}
-.tab.private{background:color-mix(in srgb,#2a2140 80%,transparent);color:#b9a8e0}.tab.private.on{background:linear-gradient(180deg,#43336a,#3a2d5c);color:#efe9fb}
+.tab.private{background:color-mix(in srgb,#2a2140 80%,transparent);color:#b9a8e0}.tab.private.on{color:#efe9fb}
+/* The gradient of the active incognito tab is a layer that fades: gradients cannot crossfade themselves. */
+.tab.private::after{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;background:linear-gradient(180deg,#43336a,#3a2d5c);opacity:0;transition:opacity .25s var(--ease)}
+.tab.private.on::after{opacity:1}
 .tab .mask{width:14px;height:14px;display:none}.tab.private .mask{display:block}
 .tbtn{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;font-size:18px;color:var(--muted);flex:none}
 #tabs.h .tbtn{margin-bottom:2px}
@@ -100,17 +120,22 @@ body.frame:not(.max) #rz{display:block}
 #tabs.v .tab{flex:none;max-width:none;min-width:0;height:34px;border-radius:8px;padding:0 4px 0 10px}
 #tabs.v .tab.on{background:color-mix(in srgb,var(--tab-on) 80%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,transparent),0 6px 16px -10px var(--shade)}
 #tabs.v .tab:not(.on):hover{background:var(--hover)}
-#tabs.v .tab.private{background:color-mix(in srgb,#2a2140 80%,transparent);color:#b9a8e0}#tabs.v .tab.private:not(.on):hover{background:#33284d}#tabs.v .tab.private.on{background:linear-gradient(90deg,#43336a,#3a2d5c);color:#efe9fb}
+#tabs.v .tab.private{background:color-mix(in srgb,#2a2140 80%,transparent);color:#b9a8e0}#tabs.v .tab.private:not(.on):hover{background:#33284d}#tabs.v .tab.private.on{color:#efe9fb}#tabs.v .tab.private::after{background:linear-gradient(90deg,#43336a,#3a2d5c)}
 #tabs.v .vbtns{display:flex;gap:4px;padding:0 0 6px;flex:none}
 #tabs.v .vbtns .tbtn{flex:1;height:32px;font-size:13px;gap:6px;display:flex;align-items:center;justify-content:center;width:auto}
 /* Address bar: one glass surface; the active top tab uses the same fill, so they read as one. */
-#bar{position:relative;align-items:center;gap:4px;height:48px;padding:0 8px;background:color-mix(in srgb,var(--tab-on) 82%,transparent);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);flex:none;box-shadow:inset 0 1px 0 var(--glow)}
+#bar{position:relative;isolation:isolate;align-items:center;gap:4px;height:48px;padding:0 8px;background:color-mix(in srgb,var(--tab-on) 82%,transparent);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);flex:none;box-shadow:inset 0 1px 0 var(--glow)}
 body.tabs-off-top #bar{box-shadow:none}
 /* Bottom edge towards the page: a line that fades out at both ends. */
 #bar::after{content:"";position:absolute;left:0;right:0;bottom:0;height:1px;background:linear-gradient(90deg,transparent,var(--line) 12%,var(--line) 88%,transparent)}
+/* The page is loading: a thin line that runs ahead, then closes and fades. */
+#prog{position:absolute;left:0;right:0;bottom:0;height:2px;z-index:1;background:var(--accent);transform-origin:0 50%;opacity:0;pointer-events:none}
 .btn{width:34px;height:34px;border-radius:8px;display:grid;place-items:center;font-size:17px;color:var(--fg);flex:none}
 .btn:hover{background:var(--hover)}
 .btn.off{opacity:.35}
+/* Reload and Stop share one place and change over by a crossfade. */
+#reload>*{grid-area:1/1;transition:opacity var(--t1) var(--ease),transform var(--t2) var(--spring)}
+#reload:not(.stop) .x,#reload.stop .r{opacity:0;transform:scale(.6) rotate(-45deg)}
 .addrwrap{flex:1;position:relative;height:34px}
 #addr{width:100%;height:34px;border-radius:10px;border:1px solid transparent;background:color-mix(in srgb,var(--pill) 88%,transparent);color:var(--fg);padding:0 40px 0 36px;font:inherit;font-size:14px;outline:none;user-select:text;-webkit-user-select:text;transition:border-color .25s var(--ease),box-shadow .3s var(--ease),background-color .25s var(--ease)}
 #addr:hover{background:color-mix(in srgb,var(--pill) 100%,var(--fg) 4%)}
@@ -124,13 +149,17 @@ body.tabs-off-top #bar{box-shadow:none}
 #shield:hover{background:var(--hover)}
 #shield.disabled{color:var(--muted)}
 #count{display:inline-block;min-width:1ch;font-variant-numeric:tabular-nums}
-#agent{display:none;align-items:center;gap:5px;height:26px;padding:0 9px;border-radius:8px;background:var(--accent);color:var(--on-accent);font-size:12px;font-weight:600;flex:none;animation:rise .35s var(--spring)}
+#agent{display:none;align-items:center;gap:5px;height:26px;padding:0 9px;border-radius:8px;background:var(--accent);color:var(--on-accent);font-size:12px;font-weight:600;white-space:nowrap;flex:none}
 #agent i{width:7px;height:7px;border-radius:50%;background:currentColor;animation:ag 1s ease-in-out infinite alternate}
 @keyframes ag{to{opacity:.25}}
-body.private #bar{background:linear-gradient(180deg,#43336a,#3a2d5c);--fg:#efe9fb;--muted:#b9a8e0;--hover:#ffffff14}
+/* Incognito toolbar: the violet layer fades in, the text colours go along (.mix only during the change). */
+#bar::before{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(180deg,#43336a,#3a2d5c);opacity:0;transition:opacity var(--fade) var(--ease)}
+body.private #bar::before{opacity:1}
+#bar.mix{transition:--fg var(--fade) var(--ease),--muted var(--fade) var(--ease),--hover var(--fade) var(--ease)}
+body.private #bar{--fg:#efe9fb;--muted:#b9a8e0;--hover:#ffffff14}
 body.private #addr{background:#2a2140}
 body.private #addr:focus{border-color:#a78bfa;box-shadow:0 0 0 3px #a78bfa33}
-#store{display:none;height:30px;padding:0 12px;border-radius:8px;background:#4285f4;color:#fff;font-weight:600;align-items:center;flex:none;cursor:pointer;animation:rise .35s var(--spring)}
+#store{display:none;height:30px;padding:0 12px;border-radius:8px;background:#4285f4;color:#fff;font-weight:600;align-items:center;white-space:nowrap;flex:none;cursor:pointer}
 #prof{display:none;position:relative;width:26px;height:26px;border-radius:50%;place-items:center;font-weight:700;font-size:12px;margin:0 4px;flex:none;box-shadow:0 0 0 2px var(--tab-on),0 0 0 3px var(--line)}
 #prof:hover{filter:brightness(1.1);box-shadow:0 0 0 2px var(--tab-on),0 0 0 3px color-mix(in srgb,var(--accent) 60%,transparent)}
 #prof.on{box-shadow:0 0 0 2px var(--tab-on),0 0 0 4px var(--accent)}
@@ -141,7 +170,7 @@ body.private #addr:focus{border-color:#a78bfa;box-shadow:0 0 0 3px #a78bfa33}
 #prof::after{content:"";position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:50%;box-shadow:0 0 0 2px var(--tab-on);display:none}
 #prof[data-sync=on]::after{display:block;background:#2dbe6c}
 #prof[data-sync=error]::after{display:block;background:#ff4d5e}
-#update{display:none;height:28px;padding:0 10px;border-radius:8px;background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 75%,#1e3a8a));color:var(--on-accent);font-weight:600;align-items:center;flex:none;animation:rise .4s var(--spring)}
+#update{display:none;height:28px;padding:0 10px;border-radius:8px;background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 75%,#1e3a8a));color:var(--on-accent);font-weight:600;align-items:center;white-space:nowrap;flex:none}
 /* Sidebar strip. */
 #strip{position:relative;flex-direction:column;align-items:center;gap:4px;height:100%;padding:8px 0}
 #strip.right{--from:10px}
@@ -156,7 +185,8 @@ body.intro .sb{animation:slidein .45s var(--spring) both;animation-delay:calc(va
 .sep{width:22px;height:1px;background:linear-gradient(90deg,transparent,var(--line),transparent);margin:4px 0;flex:none}
 .grow{flex:1}
 #dl{position:relative}
-#dl .badge{position:absolute;top:2px;right:1px;min-width:15px;height:15px;padding:0 4px;border-radius:7px;background:var(--accent);color:var(--on-accent);font-size:10px;font-weight:700;line-height:15px;text-align:center;display:none}
+#dl .badge{position:absolute;top:2px;right:1px;min-width:15px;height:15px;padding:0 4px;border-radius:7px;background:var(--accent);color:var(--on-accent);font-size:10px;font-weight:700;line-height:15px;text-align:center;opacity:0;transform:scale(.4);transition:opacity var(--t1) var(--ease),transform var(--t2) var(--spring)}
+#dl .badge.on{opacity:1;transform:none}
 #dl .ring{position:absolute;left:5px;right:5px;bottom:3px;height:2px;border-radius:1px;background:var(--line);overflow:hidden;display:none}
 #dl .ring i{display:block;height:100%;background:var(--accent);transition:width .4s var(--ease)}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:1ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:0s!important;transition-delay:0s!important}}
@@ -166,7 +196,7 @@ body.intro .sb{animation:slidein .45s var(--spring) both;animation-delay:calc(va
 <div id="bar">
   <div class="btn" id="back" title="Back (Alt+Left)">‹</div>
   <div class="btn" id="fwd" title="Forward (Alt+Right)">›</div>
-  <div class="btn" id="reload" title="Reload (Ctrl+R)">⟳</div>
+  <div class="btn" id="reload" title="Reload (Ctrl+R)"><span class="r">⟳</span><svg class="x" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></div>
   <div class="btn" id="home" title="Home">⌂</div>
   <div class="addrwrap">
     <svg id="site" viewBox="0 0 24 24" fill="currentColor"><path id="sitepath" d=""/></svg>
@@ -181,6 +211,7 @@ body.intro .sb{animation:slidein .45s var(--spring) both;animation-delay:calc(va
   <div id="update">Update</div>
   <div id="prof" title="Profiles"></div>
   <div class="btn" id="menu" title="Menu: sign in to sync, profiles, settings">⋯</div>
+  <i id="prog"></i>
 </div>
 <div id="strip"></div>
 <div id="rz"></div>
@@ -198,6 +229,7 @@ const LOCK = 'M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1
 const PERSON = 'M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z';
 const SEARCH = 'M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z';
 const WARN = 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z';
+const INFO = 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z';
 const STAR = 'M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z';
 const STAR_O = 'M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z';
 const PANELS = [
@@ -209,6 +241,7 @@ const PANELS = [
 const ADD = 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z';
 const GEAR = 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z';
 let chipPhoto = {key: 0, uri: ''};
+let mixing = 0;
 let full = '', lastTabs = '', lastStrip = '', lastLook = '';
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const dark = () => !document.documentElement.classList.contains('light');
@@ -249,22 +282,131 @@ function applyGeo(g) {
   st.setProperty('--gy', ((at && at[1]) || 0) + 'px');
 }
 
-/** Restarts a short one-shot animation class on an element. */
-function bump(el, cls = 'pop') {
-  el.classList.remove(cls);
+const EASE = 'cubic-bezier(.22,1,.36,1)', EXIT = 'cubic-bezier(.4,0,1,1)', SPRING = 'cubic-bezier(.34,1.45,.64,1)';
+/** Nudges an element whose value changed; a nudge that still runs is not started again. */
+function bump(el) {
+  if (el.getAnimations().some(a => a.animationName === 'tick')) return;
+  el.classList.remove('tick');
   void el.offsetWidth;
-  el.classList.add(cls);
+  el.classList.add('tick');
+}
+
+let drawn = false; // the first state shows at once, without motion
+const NONE = {width: '0px', paddingLeft: '0px', paddingRight: '0px', marginLeft: '-4px', marginRight: '0px', opacity: 0, transform: 'scale(.9)'};
+/**
+ * Shows or hides a chip of the toolbar: it opens from nothing (and takes back the gap), so its neighbours
+ * glide aside. `change` updates its content; a new width is glided to as well. Chips that float (the star)
+ * only fade and scale.
+ */
+function chip(el, on, change, disp = 'flex') {
+  on = !!on;
+  const was = !!el.__on;
+  if (was === on && !(on && change)) return;
+  el.__on = on;
+  if (reduced.matches || !drawn || document.hidden) {
+    if (el.__run) el.__run.cancel();
+    el.__run = null;
+    if (on && change) change();
+    el.style.display = on ? disp : 'none';
+    return;
+  }
+  const cs = getComputedStyle(el), free = cs.position === 'absolute', keys = free ? ['opacity', 'transform'] : Object.keys(NONE);
+  const pick = o => Object.fromEntries(keys.map(k => [k, o[k]]));
+  const from = was || el.__run ? pick(cs) : pick(NONE);
+  if (el.__run) el.__run.cancel();
+  el.__run = null;
+  if (on && change) change();
+  if (on) el.style.display = disp;
+  const to = on ? pick(cs) : pick(NONE);
+  if (was === on && Math.abs(parseFloat(from.width) - parseFloat(to.width)) < .5) return;
+  const still = free ? {} : el.id === 'prof' ? {minWidth: '0px'} : {minWidth: '0px', overflow: 'hidden'};
+  const run = el.__run = el.animate([{...from, ...still}, {...to, ...still}], {duration: on ? 280 : 160, easing: on ? EASE : EXIT, fill: 'forwards'});
+  run.onfinish = () => { if (!on) el.style.display = 'none'; run.cancel(); el.__run = null; };
+}
+
+/* Loading: the line under the toolbar and the Stop button follow the active tab. */
+const began = new Map(); // tab id -> when its page started to load
+let lineId = null, lineOn = false, lineShow = 0, line = null;
+function showLoading(tabs) {
+  const now = performance.now(), t = tabs.find(x => x.active), on = !!(t && t.loading), same = !!t && t.id === lineId;
+  const busy = new Set(tabs.filter(x => x.loading).map(x => x.id));
+  busy.forEach(id => { if (!began.has(id)) began.set(id, now); });
+  [...began.keys()].forEach(id => { if (!busy.has(id)) began.delete(id); });
+  if (on && !(same && lineOn)) startLine(now - began.get(t.id));
+  else if (!on && lineOn) endLine(same);
+  lineId = t ? t.id : null;
+  lineOn = on;
+  setStop(on);
+}
+function startLine(age) {
+  const p = $('prog');
+  clearTimeout(lineShow);
+  if (line) line.cancel();
+  line = null;
+  p.style.opacity = 0;
+  // A page that is there at once shows no line at all.
+  lineShow = setTimeout(() => { p.style.opacity = 1; }, Math.max(0, 100 - age));
+  if (reduced.matches) return;
+  // Fast first, then slower and slower; it never claims to be done.
+  line = p.animate([{transform: 'scaleX(0)'}, {transform: 'scaleX(.35)', offset: .04}, {transform: 'scaleX(.65)', offset: .2}, {transform: 'scaleX(.88)'}], {duration: 12000, fill: 'forwards'});
+  line.currentTime = age;
+}
+function endLine(done) {
+  const p = $('prog'), shown = p.style.opacity === '1', at = getComputedStyle(p).transform;
+  clearTimeout(lineShow);
+  if (line) line.cancel();
+  line = null;
+  p.style.opacity = 0;
+  if (!shown || reduced.matches) return;
+  // Loaded: the line closes, then fades. Another tab: it only fades.
+  line = done ? p.animate([{transform: at, opacity: 1, easing: EASE}, {transform: 'none', opacity: 1, offset: .33}, {transform: 'none', opacity: 0}], {duration: 620})
+    : p.animate([{transform: at, opacity: 1}, {transform: at, opacity: 0}], {duration: 160, easing: EXIT});
+}
+let stopping = false, stopWait = 0, stopEnd = -1e9;
+function setStop(on) {
+  if (on) { if (!stopping && !stopWait) stopWait = setTimeout(() => putStop(true), 120); return; }
+  clearTimeout(stopWait);
+  stopWait = 0;
+  if (stopping) putStop(false);
+}
+function putStop(on) {
+  stopWait = 0;
+  stopping = on;
+  if (!on) stopEnd = performance.now();
+  $('reload').classList.toggle('stop', on);
+  $('reload').title = on ? 'Stop loading' : 'Reload (Ctrl+R)';
 }
 sysDark.addEventListener('change', () => { lastLook = ''; if (window.__last) F.render(window.__last); });
 
-function tabInner(t) {
-  return `${svg(MASK_D, 14, 'mask')}<span>${esc(t.title)}</span>${svg(LOCK, 12, 'lk')}<b data-close="${t.id}" title="Close tab (Ctrl+W)">✕</b>`;
+/** The node of one tab: built once, then only its classes and texts change (see syncTabs). `.lead` is the icon slot. */
+function tabNode(id) {
+  const n = document.createElement('div');
+  n.dataset.id = id;
+  n.innerHTML = `<i class="lead"><i class="spin"></i><img class="fav" alt="" draggable="false"></i>${svg(MASK_D, 14, 'mask')}<span></span>${svg(LOCK, 12, 'lk')}<b data-close="${+id}" title="Close tab (Ctrl+W)">✕</b>`;
+  n.__title = n.querySelector('span');
+  n.__fav = n.querySelector('.fav');
+  return n;
 }
 
-/** Same as removing the node, after its exit transition (at once with reduced motion). */
-function leave(n) {
-  if (reduced.matches) { n.remove(); return; }
-  setTimeout(() => n.remove(), 340);
+/** Site icons by number, as Ferrow sends them (favicon.rs). */
+const icons = new Map(), askedIcons = new Set();
+function setIcon(n, k) {
+  if (!k || !icons.has(k)) {
+    if (k && !askedIcons.has(k)) { askedIcons.add(k); send({t: 'icon', id: k}); }
+    return false;
+  }
+  if (n.__icon !== k) { n.__icon = k; n.__fav.src = icons.get(k); }
+  return true;
+}
+
+/** Closes a tab's place from its real size, then removes the node (at once with reduced motion). */
+function leave(n, vertical) {
+  if (reduced.matches || document.hidden) { n.remove(); return; }
+  if (!vertical) { n.style.maxWidth = n.offsetWidth + 'px'; void n.offsetWidth; n.style.maxWidth = '0px'; }
+  n.classList.remove('entering');
+  n.classList.add('closing');
+  n.addEventListener('transitionend', e => { if (e.target === n && e.propertyName === (vertical ? 'height' : 'max-width')) n.remove(); });
+  setTimeout(() => n.remove(), 700);
 }
 
 /**
@@ -280,25 +422,22 @@ function syncTabs(list, tabs, vertical) {
   const oldOrder = live.map(n => n.dataset.id).filter(id => want.has(id));
   old.forEach((n, id) => {
     if (want.has(id)) return;
-    n.classList.add('closing');
-    leave(n);
+    leave(n, vertical);
   });
   const fresh = [];
   const nodes = tabs.map(t => {
     const id = String(t.id);
     let n = old.get(id);
     if (!n) {
-      n = document.createElement('div');
-      n.dataset.id = id;
+      n = tabNode(id);
       if (list.dataset.ready && !reduced.matches) { n.classList.add('entering'); fresh.push(n); }
     }
-    const cls = `tab${t.active ? ' on' : ''}${t.sleeping ? ' sleep' : ''}${t.private ? ' private' : ''}${t.locked ? ' locked' : ''}`;
+    const cls = `tab${t.active ? ' on' : ''}${t.sleeping ? ' sleep' : ''}${t.private ? ' private' : ''}${t.locked ? ' locked' : ''}${t.loading ? ' loading' : ''}${setIcon(n, t.icon) ? ' icon' : ''}${drag && drag.id === t.id ? ' carry' : ''}`;
     const keep = n.classList.contains('entering') ? ' entering' : '';
     if (n.className !== cls + keep) n.className = cls + keep;
     const title = `${t.title}${t.locked ? ' (locked)' : ''}`;
     if (n.title !== title) n.title = title;
-    const inner = tabInner(t);
-    if (n.__inner !== inner) { n.innerHTML = inner; n.__inner = inner; }
+    if (n.__title.textContent !== t.title) n.__title.textContent = t.title;
     return n;
   });
   let ref = list.firstChild;
@@ -308,21 +447,21 @@ function syncTabs(list, tabs, vertical) {
     else list.insertBefore(n, ref);
   }
   list.dataset.ready = '1';
-  if (fresh.length) requestAnimationFrame(() => requestAnimationFrame(() => fresh.forEach(n => n.classList.remove('entering'))));
   // Order of the surviving tabs changed: slide each from its old place.
   const newOrder = nodes.map(n => n.dataset.id).filter(id => before.has(id));
   if (!reduced.matches && newOrder.join() !== oldOrder.join()) {
     nodes.forEach(n => {
       const a = before.get(n.dataset.id);
-      if (!a) return;
+      if (!a || n.classList.contains('carry')) return;
+      if (n.__slide) n.__slide.cancel();
       const b = n.getBoundingClientRect();
       const d = vertical ? a.top - b.top : a.left - b.left;
       if (Math.abs(d) < 1) return;
-      n.style.transition = 'none';
-      n.style.transform = vertical ? `translateY(${d}px)` : `translateX(${d}px)`;
-      requestAnimationFrame(() => { n.style.transition = ''; n.style.transform = ''; });
+      n.__slide = n.animate([{transform: `translate${vertical ? 'Y' : 'X'}(${d}px)`}, {transform: 'none'}], {duration: 320, easing: EASE});
     });
   }
+  // The new tabs were laid out closed just now; from here they open.
+  if (fresh.length) { void list.offsetWidth; fresh.forEach(n => n.classList.remove('entering')); }
 }
 
 function renderTabs(s) {
@@ -334,10 +473,11 @@ function renderTabs(s) {
   lastTabs = key;
   const el = $('tabs');
   const vertical = side === 'left' || side === 'right';
-  const shape = JSON.stringify([side, frame, macframe, !!s.max]);
+  const shape = JSON.stringify([side, frame, macframe]);
   if (el.dataset.shape !== shape) {
     // Side or frame changed: new skeleton (the tab list inside is filled below).
     el.dataset.shape = shape;
+    delete el.dataset.max;
     delete el.dataset.ready; // rebuilt skeleton: tabs appear without the grow-in
     el.className = (vertical ? 'v ' : 'h ') + side;
     const newBtn = `<div class="tbtn new" data-act="new" title="New tab (Ctrl+T)">${svg(ADD, 18)}</div>`;
@@ -346,43 +486,93 @@ function renderTabs(s) {
       el.innerHTML = `<div class="vbtns">${newBtn.replace('</svg>', '</svg>New tab')}${incBtn}</div><div id="tl"></div>`;
       el.querySelector('.vbtns .inc').style.flex = '0 0 40px';
     } else {
-      el.innerHTML = newBtn + incBtn + (frame ? winButtons(s.max) : macframe ? '<div class="drag"></div>' : '');
+      el.innerHTML = newBtn + incBtn + (frame ? '<div class="drag"></div><div id="winctl"></div>' : macframe ? '<div class="drag"></div>' : '');
     }
   }
+  if (frame && el.dataset.max !== String(!!s.max)) { el.dataset.max = !!s.max; $('winctl').innerHTML = winButtons(s.max); }
   syncTabs(vertical ? $('tl') : el, s.tabs, vertical);
+  keepDrag();
   if (vertical) el.querySelector('.tab.on')?.scrollIntoView({block: 'nearest', behavior: reduced.matches ? 'auto' : 'smooth'});
 }
 
 const wsvg = d => `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1">${d}</svg>`;
 function winButtons(max) {
-  return '<div class="drag"></div><div id="winctl">' +
-    `<div class="wc" data-wc="min" title="Minimize">${wsvg('<path d="M0 5.5h10"/>')}</div>` +
+  return `<div class="wc" data-wc="min" title="Minimize">${wsvg('<path d="M0 5.5h10"/>')}</div>` +
     `<div class="wc" data-wc="max" title="${max ? 'Restore' : 'Maximize'}">${wsvg(max ? '<path d="M2.5 2.5V.5h7v7h-2M.5 2.5h7v7h-7z"/>' : '<rect x=".5" y=".5" width="9" height="9"/>')}</div>` +
-    `<div class="wc x" data-wc="close" title="Close">${wsvg('<path d="M.5 .5l9 9M9.5 .5l-9 9"/>')}</div></div>`;
+    `<div class="wc x" data-wc="close" title="Close">${wsvg('<path d="M.5 .5l9 9M9.5 .5l-9 9"/>')}</div>`;
 }
 
+/** A button of the strip. Titles and addresses come from the user: text only, never markup. */
+function stripButton(title, icon) {
+  const b = document.createElement('div');
+  b.className = 'sb';
+  b.title = title;
+  if (icon) b.innerHTML = svg(icon, 19);
+  return b;
+}
+function webIcon(b, p) {
+  let origin = '';
+  try { origin = new URL(p.url).origin; } catch (e) {}
+  const img = new Image();
+  img.alt = '';
+  img.onerror = () => {
+    const l = document.createElement('div');
+    l.className = 'letter';
+    l.textContent = (webName(p)[0] || '?').toUpperCase();
+    img.replaceWith(l);
+  };
+  img.src = origin + '/favicon.ico';
+  b.replaceChildren(img);
+}
+function webName(p) {
+  try { return p.title || new URL(p.url).hostname.replace(/^www\./, '') || p.url; } catch (e) { return p.title || p.url; }
+}
+/** Closed place of a strip item (it also takes back the gap of the list). */
+const FLAT = {height: '0px', marginTop: '0px', marginBottom: '-4px', opacity: 0, transform: 'scale(.6)'};
+/** Keyed by panel: a click only moves the highlight; an added or removed web panel opens or closes its place. */
 function renderStrip(s) {
-  const l = s.look;
+  const l = s.look, el = $('strip');
   const key = JSON.stringify([l.sidebar, l.panel, l.webPanels]);
   if (key === lastStrip) return;
   lastStrip = key;
-  const el = $('strip');
   el.className = l.sidebar || 'left';
-  const item = (k, title, inner) => `<div class="sb${l.panel === k ? ' on' : ''}" data-panel="${esc(k)}" title="${esc(title)}">${inner}</div>`;
-  let h = PANELS.map(([k, t, d]) => item(k, t, svg(d, 19))).join('');
-  const first = !el.innerHTML;
-  if (l.webPanels.length) h += '<div class="sep"></div>';
-  h += l.webPanels.map(p => {
-    let host = '', origin = '';
-    try { const u = new URL(p.url); host = u.hostname.replace(/^www\./, ''); origin = u.origin; } catch (e) {}
-    const name = p.title || host || p.url;
-    const letter = esc((name[0] || '?').toUpperCase());
-    return item('web:' + p.id, name + '\nRight-click to remove', `<img src="${esc(origin)}/favicon.ico" alt="" onerror="this.outerHTML='<div class=letter>${letter}</div>'">`);
-  }).join('');
-  h += item('add', 'Add web panel', svg(ADD, 19));
-  h += '<div class="grow"></div>' + `<div class="sb" data-act="settings" title="Settings">${svg(GEAR, 18)}</div>`;
-  el.innerHTML = h;
-  el.querySelectorAll('.sb').forEach((b, i) => b.style.setProperty('--i', i));
+  const first = !el.firstChild, still = first || reduced.matches || document.hidden;
+  const want = PANELS.map(([k, t, d]) => [k, () => stripButton(t, d)]);
+  if (l.webPanels.length) want.push(['-sep', () => { const d = document.createElement('div'); d.className = 'sep'; return d; }]);
+  for (const p of l.webPanels) want.push(['web:' + p.id, () => stripButton('', ''), p]);
+  want.push(['add', () => stripButton('Add web panel', ADD)], ['-grow', () => { const d = document.createElement('div'); d.className = 'grow'; return d; }],
+    ['-settings', () => { const b = stripButton('Settings', GEAR); b.dataset.act = 'settings'; return b; }]);
+  const old = new Map([...el.children].filter(n => !n.__out).map(n => [n.__key, n])), keys = new Set(want.map(w => w[0]));
+  old.forEach((n, k) => {
+    if (keys.has(k)) return;
+    if (still) { n.remove(); return; }
+    n.__out = true;
+    n.style.pointerEvents = 'none';
+    const c = getComputedStyle(n);
+    n.animate([Object.fromEntries(Object.keys(FLAT).map(x => [x, c[x]])), FLAT], {duration: 200, easing: EXIT, fill: 'forwards'}).onfinish = () => n.remove();
+  });
+  let ref = el.firstChild;
+  want.forEach(([k, make, p], i) => {
+    let n = old.get(k);
+    const fresh = !n;
+    if (fresh) {
+      n = make();
+      n.__key = k;
+      if (k[0] !== '-') n.dataset.panel = k;
+      n.style.setProperty('--i', i);
+    }
+    if (p) {
+      if (n.__url !== p.url) { n.__url = p.url; webIcon(n, p); }
+      n.title = webName(p) + '\nRight-click to remove';
+    }
+    n.classList.toggle('on', l.panel === k);
+    while (ref && ref !== n && ref.__out) ref = ref.nextSibling;
+    if (ref === n) ref = ref.nextSibling; else el.insertBefore(n, ref);
+    if (fresh && !still) {
+      const c = getComputedStyle(n);
+      n.animate([FLAT, Object.fromEntries(Object.keys(FLAT).map(x => [x, c[x]]))], {duration: 280, easing: SPRING});
+    }
+  });
   if (first) {
     // The strip webview just appeared: its buttons slide in one after another.
     document.body.classList.add('intro');
@@ -390,6 +580,16 @@ function renderStrip(s) {
   }
 }
 
+let noticing = 0, sug = null, asked = null;
+/** The icon in the address field: how the shown page came, or a magnifier while the user types something else. */
+function showSite() {
+  const s = window.__last, typing = asked !== null;
+  if (!s) return;
+  const secure = !typing && s.url.startsWith('https://') && !s.failed;
+  const [d, tip] = typing || !s.url ? [SEARCH, ''] : secure ? [LOCK, 'Secure connection'] : s.failed ? [INFO, 'This page did not load'] : [s.url.startsWith('http://') ? WARN : SEARCH, 'Not secure'];
+  $('site').classList.toggle('secure', secure);
+  $('site').innerHTML = `<title>${tip}</title><path d="${d}"/>`;
+}
 window.F = {
   render(s) {
     $('ext').style.display = s.noExt ? 'none' : '';
@@ -404,44 +604,48 @@ window.F = {
     if (ROLE === 'strip') return renderStrip(s);
     if (ROLE === 'tabs' || s.look.tabs === 'top') renderTabs(s);
     if (ROLE !== 'bar') return;
-    document.body.classList.toggle('private', !!s.private);
+    if (!drawn) setTimeout(() => { drawn = true; });
+    showLoading(s.tabs);
+    if (document.body.classList.contains('private') !== !!s.private) {
+      if (drawn) { $('bar').classList.add('mix'); clearTimeout(mixing); mixing = setTimeout(() => $('bar').classList.remove('mix'), 450); }
+      document.body.classList.toggle('private', !!s.private);
+    }
     addr.placeholder = s.private ? 'Search privately' : 'Search or type a URL';
     const sameUrl = full === s.url;
     full = s.url;
-    if (document.activeElement !== addr) addr.value = pretty(s.url);
-    const secure = s.url.startsWith('https://');
-    $('site').classList.toggle('secure', secure);
-    const d = !s.url ? SEARCH : secure ? LOCK : s.url.startsWith('http://') ? WARN : SEARCH;
-    $('site').innerHTML = `<title>${!s.url ? '' : secure ? 'Secure connection' : 'Not secure'}</title><path d="${d}"/>`;
-    $('star').style.display = s.url && !s.private ? 'grid' : 'none';
+    if (!sameUrl) noticing = clearTimeout(noticing) || 0;
+    if (document.activeElement !== addr && !noticing) addr.value = pretty(s.url);
+    showSite();
+    chip($('star'), s.url && !s.private, null, 'grid');
     if ($('star').classList.contains('on') !== !!s.bookmarked && sameUrl) bump($('star'));
     $('star').classList.toggle('on', !!s.bookmarked);
     $('star').title = s.bookmarked ? 'Remove bookmark' : 'Bookmark this page';
     $('starpath').setAttribute('d', s.bookmarked ? STAR : STAR_O);
-    $('store').style.display = s.store ? 'flex' : 'none';
+    chip($('store'), s.store);
     if ($('count').textContent !== String(s.blocked)) {
       if (sameUrl && s.blocked) bump($('count'));
       $('count').textContent = s.blocked;
     }
-    $('agent').style.display = s.agent ? 'flex' : 'none';
+    chip($('agent'), s.agent);
     $('shield').classList.toggle('disabled', !s.adblock);
     const dl = s.downloads || {active: 0, progress: -1};
-    $('dlcount').style.display = dl.active ? 'block' : 'none';
-    if ($('dlcount').textContent !== String(dl.active)) { $('dlcount').textContent = dl.active; if (dl.active) bump($('dlcount')); }
+    // The last number stays while the badge fades out.
+    if (dl.active && $('dlcount').textContent !== String(dl.active)) { $('dlcount').textContent = dl.active; if ($('dlcount').classList.contains('on')) bump($('dlcount')); }
+    $('dlcount').classList.toggle('on', !!dl.active);
     $('dlring').style.display = dl.active && dl.progress >= 0 ? 'block' : 'none';
     $('dlbar').style.width = (Math.max(0, dl.progress) * 100).toFixed(1) + '%';
     $('dl').classList.toggle('open', s.side === 'downloads');
     $('dl').title = dl.active ? `Downloads: ${dl.active} active` : 'Downloads';
     const pf = s.profile || {};
     const pe = $('prof');
-    pe.style.display = pf.show ? 'grid' : 'none';
     if (pf.show) {
       // A letter in the profile colour, or a plain person icon while no account or profile is set.
       const plain = !pf.initial, photo = !!pf.photo && chipPhoto.key === pf.photo && !!chipPhoto.uri;
       if (pf.photo && chipPhoto.key !== pf.photo) { chipPhoto = {key: pf.photo, uri: ''}; send({t: 'photo'}); }
       pe.classList.toggle('plain', plain && !photo);
       if (photo) { if (pe.dataset.photo !== String(pf.photo)) pe.innerHTML = `<img src="${esc(chipPhoto.uri)}" alt="">`; }
-      else if (plain) pe.innerHTML = svg(PERSON, 16); else pe.textContent = pf.initial;
+      else if (!plain) { if (pe.textContent !== pf.initial || pe.dataset.photo) pe.textContent = pf.initial; }
+      else if (!pe.querySelector('svg')) pe.innerHTML = svg(PERSON, 16);
       pe.dataset.photo = photo ? pf.photo : '';
       pe.classList.toggle('on', s.side === 'profiles');
       pe.style.background = plain ? '' : pf.color;
@@ -449,21 +653,37 @@ window.F = {
       if (pe.dataset.sync !== pf.sync) { if (pe.dataset.sync) bump(pe); pe.dataset.sync = pf.sync; }
       pe.title = pf.title || `Profile: ${pf.name}`;
     }
-    const u = $('update');
-    u.style.display = s.update ? 'flex' : 'none';
-    u.textContent = s.updating ? 'Downloading update…' : s.update ? `Update to ${s.update}` : '';
+    chip(pe, pf.show, null, 'grid');
+    const u = $('update'), say = s.updating ? 'Downloading update…' : `Update to ${s.update}`;
+    chip(u, s.update, u.textContent === say ? null : () => { u.textContent = say; });
   },
   /** Account photo for the profile button, answer to {t:'photo'}. */
   photo(key, uri) { chipPhoto = {key, uri}; if (window.__last) F.render(window.__last); },
-  focusAddress() { addr.focus(); addr.select(); }
+  icon(k, uri) { icons.set(k, uri); lastTabs = ''; if (window.__last) F.render(window.__last); },
+  /** Answer to {t:'suggest'}: rows and the text to complete to (suggest.rs). */
+  suggest(r) {
+    if (document.activeElement !== addr || addr.value !== r.q) return; // typed on meanwhile
+    sug = Object.assign(r, {sel: 0});
+    if (r.done) { addr.value = r.done.text; addr.setSelectionRange(r.q.length, r.done.text.length); }
+  },
+  focusAddress() { addr.focus(); addr.select(); },
+  /** A short message in place of the address. */
+  notice(text) {
+    if (ROLE !== 'bar' || document.activeElement === addr) return;
+    clearTimeout(noticing);
+    addr.value = text;
+    noticing = setTimeout(() => { noticing = 0; if (document.activeElement !== addr) addr.value = pretty(full); }, 5000);
+  }
 };
+/** Only the real search engines: any other host must be readable in the address bar. */
+const SEARCH_HOST = /^(www\.google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})|www\.bing\.com|(www\.)?duckduckgo\.com|www\.startpage\.com|www\.ecosia\.org|search\.brave\.com)$/;
 /** Address shown while not editing: search words for a search, otherwise the URL without "https://" and a trailing "/". */
 function pretty(u) {
   if (!u) return '';
   try {
     const x = new URL(u);
     const q = x.searchParams.get('q');
-    if (q && /(^|\.)(google|bing|duckduckgo|startpage|ecosia|search\.brave)\./.test(x.hostname) && /search|^\/$/.test(x.pathname)) return q;
+    if (q && x.protocol === 'https:' && SEARCH_HOST.test(x.hostname) && /^\/(search|sp\/search|do\/search)?$/.test(x.pathname)) return q;
     return (x.protocol === 'https:' ? '' : x.protocol + '//') + x.host.replace(/^www\./, '') + (x.pathname === '/' && !x.search ? '' : x.pathname + x.search + x.hash);
   } catch (e) { return u; }
 }
@@ -482,8 +702,59 @@ $('tabs').addEventListener('mousedown', e => {
   if (close) { send({t: 'close', id: +close.dataset.close}); return; }
   const tab = e.target.closest('.tab');
   if (tab && e.button === 1) { send({t: 'close', id: +tab.dataset.id}); return; }
-  if (tab) send({t: 'switch', id: +tab.dataset.id});
+  if (tab) { send({t: 'switch', id: +tab.dataset.id}); if (e.button === 0) startDrag(tab, e); }
 });
+
+/** Dragging a tab: it follows the pointer, and takes the place of a tab it covers by half. */
+let drag = null;
+function startDrag(tab, e) {
+  const v = $('tabs').classList.contains('v');
+  drag = {id: +tab.dataset.id, v, from: v ? e.clientY : e.clientX, on: false};
+}
+const dragNode = () => document.querySelector(`#tabs .tab[data-id="${drag.id}"]:not(.closing)`);
+addEventListener('mousemove', e => {
+  if (!drag) return;
+  if (!(e.buttons & 1)) return endDrag();
+  const at = drag.v ? e.clientY : e.clientX, n = dragNode();
+  if (!n) { drag = null; return; }
+  if (!drag.on) {
+    if (Math.abs(at - drag.from) < 7) return;
+    drag.on = true;
+    n.classList.add('carry');
+    if (n.__slide) n.__slide.cancel();
+  }
+  const tabs = [...n.parentNode.children].filter(x => x.classList.contains('tab') && !x.classList.contains('closing'));
+  // offsetLeft/Top ignore the transforms: the real places in the strip.
+  const pos = x => drag.v ? x.offsetTop : x.offsetLeft, size = x => drag.v ? x.offsetHeight : x.offsetWidth;
+  const first = tabs[0], last = tabs[tabs.length - 1];
+  if (drag.start === undefined) drag.start = pos(n);
+  const want = Math.max(pos(first), Math.min(pos(last) + size(last) - size(n), drag.start + at - drag.from));
+  n.style.transform = `translate${drag.v ? 'Y' : 'X'}(${want - pos(n)}px)`;
+  // The leading edge counts: half of the neighbour covered = its place.
+  const i = tabs.indexOf(n);
+  let to = i;
+  while (to > 0 && want < pos(tabs[to - 1]) + size(tabs[to - 1]) / 2) to--;
+  while (to < tabs.length - 1 && want + size(n) > pos(tabs[to + 1]) + size(tabs[to + 1]) / 2) to++;
+  if (to !== i && drag.asked !== to) { drag.asked = to; drag.want = want; send({t: 'moveTab', id: drag.id, k: String(to)}); }
+});
+/** The strip was drawn again with the carried tab in a new place: it stays below the pointer. */
+function keepDrag() {
+  if (!drag || !drag.on) return;
+  const n = dragNode();
+  drag.asked = undefined;
+  if (n && drag.want !== undefined) n.style.transform = `translate${drag.v ? 'Y' : 'X'}(${drag.want - (drag.v ? n.offsetTop : n.offsetLeft)}px)`;
+}
+function endDrag() {
+  const n = drag && drag.on && dragNode();
+  drag = null;
+  if (!n) return;
+  const from = n.style.transform;
+  n.style.transform = '';
+  n.classList.remove('carry');
+  if (from && !reduced.matches) n.animate([{transform: from}, {transform: 'none'}], {duration: 220, easing: EASE});
+}
+addEventListener('mouseup', endDrag);
+addEventListener('blur', endDrag);
 $('tabs').addEventListener('click', e => {
   const b = e.target.closest('.wc');
   if (b) send({t: 'win', k: b.dataset.wc});
@@ -508,7 +779,10 @@ $('strip').addEventListener('contextmenu', e => {
 document.addEventListener('contextmenu', e => { if (e.target !== addr) e.preventDefault(); });
 $('back').onclick = () => send({t: 'back'});
 $('fwd').onclick = () => send({t: 'fwd'});
-$('reload').onclick = () => send({t: 'reload'});
+$('reload').onclick = () => {
+  if (stopping) send({t: 'stop'});
+  else if (performance.now() - stopEnd > 300) send({t: 'reload'}); // a click meant for Stop must not start the page again
+};
 $('home').onclick = () => send({t: 'home'});
 const box = id => { const r = $(id).getBoundingClientRect(); return [r.left, r.top, r.width, r.height].join(','); };
 $('menu').onclick = () => send({t: 'mainMenu', data: box('menu')});
@@ -520,12 +794,36 @@ $('update').onclick = () => send({t: 'openUpdate'});
 $('dl').onclick = () => send({t: 'downloads'});
 $('prof').onclick = () => send({t: 'profiles'});
 $('prof').addEventListener('contextmenu', () => send({t: 'profileMenu', data: box('prof')}));
+/** Suggestions: `sug` = the last answer, `asked` = what the user typed, with an open list. */
+const endSuggest = () => { if (asked === null) return; sug = asked = null; send({t: 'suggestEnd'}); showSite(); };
+addr.addEventListener('input', e => {
+  sug = null;
+  if (!addr.value.trim()) return endSuggest();
+  const first = asked === null;
+  asked = addr.value;
+  if (first) showSite();
+  // Completed only while typing at the end: not after a paste, a deletion or inside a composition.
+  const on = e.inputType === 'insertText' && !e.isComposing && addr.selectionEnd === asked.length;
+  send({t: 'suggest', data: asked, on, k: box('addr')});
+});
 addr.addEventListener('keydown', e => {
-  if (e.key === 'Enter') { send({t: 'nav', url: addr.value}); addr.blur(); }
-  if (e.key === 'Escape') addr.blur();
+  if (e.isComposing) return;
+  if (e.key === 'Enter') {
+    const url = !sug ? addr.value : sug.sel ? sug.rows[sug.sel].url : sug.done && addr.value === sug.done.text ? sug.done.url : addr.value;
+    send({t: 'nav', url});
+    addr.blur();
+  } else if (e.key === 'Escape') {
+    if (asked !== null) { const t = asked; endSuggest(); addr.value = t; } else addr.blur();
+  } else if (sug && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    e.preventDefault();
+    const n = sug.rows.length;
+    sug.sel = (sug.sel + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+    addr.value = sug.sel ? sug.rows[sug.sel].show : sug.done ? sug.done.text : asked;
+    send({t: 'suggestMark', id: sug.sel});
+  }
 });
 addr.addEventListener('focus', () => { if (full) addr.value = full; addr.select(); });
-addr.addEventListener('blur', () => { addr.value = pretty(full); });
+addr.addEventListener('blur', () => { endSuggest(); addr.value = pretty(full); });
 document.addEventListener('keydown', e => {
   const c = e.ctrlKey || e.metaKey;
   let k = null;
@@ -547,7 +845,7 @@ send({t: 'ready', data: navigator.userAgent});
 #dl .dlr{position:absolute;left:2px;top:2px;width:30px;height:30px;transform:rotate(-90deg);pointer-events:none;opacity:0;transition:opacity .35s ease}
 #dl.busy{color:var(--accent)}
 #dl.busy .badge{top:auto;bottom:-1px;right:-3px}
-#dl.one .badge{display:none!important}
+#dl.one .badge{opacity:0;transform:scale(.4)}
 #dl.busy .dlr{opacity:1}
 #dl .dlr circle{fill:none;stroke-width:2.2;stroke-linecap:round}
 #dl .dlr .t{stroke:color-mix(in srgb,var(--muted) 30%,transparent)}
@@ -588,7 +886,7 @@ send({t: 'ready', data: navigator.userAgent});
 </script>
 <style>
 /* Saved passwords for this page, or "Save password?" (pw_ui.rs sends `pw` with the chrome state). */
-#pw{display:none;align-items:center;gap:6px;height:28px;min-width:30px;padding:0 7px;border-radius:8px;color:var(--accent);flex:none;cursor:pointer;font-size:12.5px;font-weight:600;max-width:340px;animation:rise .35s var(--spring)}
+#pw{display:none;align-items:center;gap:6px;height:28px;min-width:30px;padding:0 7px;border-radius:8px;color:var(--accent);flex:none;cursor:pointer;font-size:12.5px;font-weight:600;max-width:340px;white-space:nowrap;transition:background-color var(--t2) var(--ease),color var(--t2) var(--ease)}
 #pw:hover{background:var(--hover)}
 #pw.ask{background:var(--accent);color:var(--on-accent);padding:0 11px 0 9px}
 #pw.ask:hover{filter:brightness(1.07)}
@@ -607,11 +905,10 @@ send({t: 'ready', data: navigator.userAgent});
   F.render = s => {
     render(s);
     const p = s && s.pw;
-    b.style.display = p ? 'flex' : 'none';
-    if (!p) return;
-    b.classList.toggle('ask', !!p.ask);
+    if (!p) return chip(b, false);
     b.title = p.title;
-    if (text.textContent !== p.text) text.textContent = p.text;
+    const same = text.textContent === p.text && b.classList.contains('ask') === !!p.ask;
+    chip(b, true, same ? null : () => { b.classList.toggle('ask', !!p.ask); text.textContent = p.text; });
   };
 })();
 </script>

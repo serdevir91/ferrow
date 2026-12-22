@@ -46,8 +46,10 @@ class Passwords private constructor(ctx: Context, name: String) : SQLiteOpenHelp
         val port = if (u.port > 0) ":${u.port}" else ""
         val twin = if (host.startsWith("www.")) host.removePrefix("www.") else "www.$host"
         val schemes = if (u.scheme == "https") listOf("https", "http") else listOf("http")
-        val near = schemes.flatMap { s -> listOf("$s://$host$port", "$s://$twin$port") }.toSet()
         val site = site(host)
+        // No registrable domain (IP address, shared host such as github.io itself): only the very same host.
+        val hosts = if (site != null && site(twin) == site) listOf(host, twin) else listOf(host)
+        val near = schemes.flatMap { s -> hosts.map { "$s://$it$port" } }.toSet()
         val rows = if (site == null) {
             val marks = near.joinToString(",") { "?" }
             query("SELECT id,origin,username,secret,created,used FROM logins WHERE origin IN ($marks) ORDER BY used DESC", near.toTypedArray())
@@ -216,30 +218,13 @@ class Passwords private constructor(ctx: Context, name: String) : SQLiteOpenHelp
         /** Single background thread for password database work. */
         val io = Executors.newSingleThreadExecutor { r -> Thread(r, "passwords").apply { isDaemon = true } }
 
+        /**
+         * Registrable domain of [host] by the Public Suffix List of the core ("m.facebook.com" -> "facebook.com"); null for IP
+         * addresses, localhost and hosts that belong to many owners (github.io), which then only match themselves.
+         */
+        fun site(host: String): String? = Native.registrableDomain(host.lowercase().trimEnd('.')).ifEmpty { null }
+
         /** scheme://host[:port], lowercase; a bare host gets https. Null for anything that is not http(s). */
-        /** Shared hosting where every subdomain is a different owner: never match across them. */
-        private val SHARED = setOf("github.io", "gitlab.io", "herokuapp.com", "blogspot.com", "appspot.com", "netlify.app",
-            "vercel.app", "pages.dev", "workers.dev", "web.app", "firebaseapp.com", "azurewebsites.net", "cloudfront.net",
-            "wordpress.com", "tumblr.com", "glitch.me", "onrender.com", "fly.dev", "surge.sh", "ngrok.io", "ngrok-free.app",
-            "s3.amazonaws.com", "myshopify.com", "wixsite.com", "weebly.com", "substack.com", "neocities.org")
-        /** Second-level labels under country domains (example.com.tr, example.co.uk). */
-        private val SLD = setOf("co", "com", "net", "org", "gov", "edu", "ac", "gen", "biz", "info", "web", "bel", "av",
-            "k12", "tv", "ne", "or", "go", "mil", "nom", "ltd", "plc", "sch", "me")
-
-        /** Registrable domain of [host] ("m.facebook.com" -> "facebook.com"); null for IPs, localhost and shared hosting. */
-        fun site(host: String): String? {
-            val h = host.lowercase().trimEnd('.')
-            if (h.isEmpty() || !h.contains('.') || h.first().isDigit() && h.all { it.isDigit() || it == '.' } || h.contains(':')) return null
-            val parts = h.split('.')
-            if (SHARED.any { h == it || h.endsWith(".$it") }) {
-                val shared = SHARED.first { h == it || h.endsWith(".$it") }
-                val n = shared.count { it == '.' } + 2
-                return if (parts.size >= n) parts.takeLast(n).joinToString(".") else null
-            }
-            val n = if (parts.size >= 3 && parts.last().length == 2 && parts[parts.size - 2] in SLD) 3 else 2
-            return if (parts.size >= n) parts.takeLast(n).joinToString(".") else null
-        }
-
         fun origin(url: String?): String? {
             var s = url?.trim() ?: return null
             if (s.isEmpty()) return null

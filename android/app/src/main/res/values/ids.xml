@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Motion.flip: set on a group while its glide waits for the next layout. -->
+    <item name="motion_flip" type="id" />
+</resources>

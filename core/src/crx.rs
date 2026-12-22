@@ -41,7 +41,7 @@ pub fn store_id(input: &str) -> Option<String> {
 /// Download URL of the current CRX for a Web Store id.
 pub fn download_url(id: &str) -> String {
     format!(
-        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0&acceptformat=crx2,crx3&x=id%3D{id}%26uc"
+        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=159.0&acceptformat=crx3&x=id%3D{id}%26uc"
     )
 }
 
@@ -50,33 +50,48 @@ pub fn id_of_key(key: &[u8]) -> String {
     Sha256::digest(key)[..16].iter().flat_map(|b| [b >> 4, b & 15]).map(|n| (b'a' + n) as char).collect()
 }
 
-/// Splits a CRX into (public keys, zip bytes). A plain zip gives no keys.
-pub fn split(bytes: &[u8]) -> Result<(Vec<Vec<u8>>, &[u8]), String> {
+/// Splits a package into (verified public key of its id, zip bytes). A plain zip has no key.
+///
+/// CRX3 only, checked like Chrome does: every proof must verify over the signed header data and
+/// the zip, and one of the proven keys must be the key of the id the package names. Without that a
+/// file could carry somebody else's public key and take over that extension's id and storage.
+pub fn split(bytes: &[u8]) -> Result<(Option<Vec<u8>>, &[u8]), String> {
+    const BROKEN: &str = "Broken .crx file.";
+    const FORGED: &str = "The signature of this extension is not valid. It may be damaged or changed.";
     if !bytes.starts_with(b"Cr24") {
-        return if bytes.starts_with(b"PK") { Ok((Vec::new(), bytes)) } else { Err("Not a Chrome extension (.crx or .zip).".into()) };
+        return if bytes.starts_with(b"PK") { Ok((None, bytes)) } else { Err("Not a Chrome extension (.crx or .zip).".into()) };
     }
-    let le = |i: usize| -> Result<usize, String> {
-        bytes.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize).ok_or_else(|| "Broken .crx file.".to_string())
-    };
+    let le = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize).ok_or(BROKEN);
     match le(4)? {
         3 => {
-            let len = le(8)?;
-            let header = bytes.get(12..12 + len).ok_or("Broken .crx file.")?;
-            let zip = &bytes[12 + len..];
-            let mut keys = Vec::new();
-            for (field, proof) in proto_fields(header) {
-                if field == 2 || field == 3 {
-                    keys.extend(proto_fields(proof).into_iter().filter(|(f, _)| *f == 1).map(|(_, k)| k.to_vec()));
+            let header = 12usize.checked_add(le(8)?).and_then(|end| bytes.get(12..end)).ok_or(BROKEN)?;
+            let zip = &bytes[12 + header.len()..];
+            let fields = proto_fields(header);
+            let signed = fields.iter().find(|(f, _)| *f == 10000).map(|(_, v)| *v).ok_or(FORGED)?;
+            let id = proto_fields(signed).into_iter().find(|(f, _)| *f == 1).map(|(_, v)| v).ok_or(FORGED)?;
+            let mut msg = b"CRX3 SignedData\0".to_vec();
+            msg.extend_from_slice(&(signed.len() as u32).to_le_bytes());
+            msg.extend_from_slice(signed);
+            msg.extend_from_slice(zip);
+            let mut own = None;
+            for (field, proof) in &fields {
+                if *field != 2 && *field != 3 {
+                    continue;
+                }
+                let parts = proto_fields(proof);
+                let part = |n: u64| parts.iter().find(|(f, _)| *f == n).map(|(_, v)| *v).unwrap_or_default();
+                let (key, sig) = (part(1), part(2));
+                let ok = if *field == 2 { crate::verify::rsa_sha256(key, &msg, sig) } else { crate::verify::ecdsa_sha256(key, &msg, sig) };
+                if !ok {
+                    return Err(FORGED.into());
+                }
+                if Sha256::digest(key)[..16] == *id {
+                    own = Some(key.to_vec());
                 }
             }
-            Ok((keys, zip))
+            own.map(|k| (Some(k), zip)).ok_or_else(|| FORGED.into())
         }
-        2 => {
-            let (klen, slen) = (le(8)?, le(12)?);
-            let key = bytes.get(16..16 + klen).ok_or("Broken .crx file.")?.to_vec();
-            let zip = bytes.get(16 + klen + slen..).ok_or("Broken .crx file.")?;
-            Ok((vec![key], zip))
-        }
+        2 => Err("This extension uses an old package format (CRX2) that is no longer safe to install.".into()),
         v => Err(format!("Unsupported .crx version {v}.")),
     }
 }
@@ -118,7 +133,12 @@ fn proto_fields(mut b: &[u8]) -> Vec<(u64, &[u8])> {
     out
 }
 
-/// Files of a zip archive as (path, contents). Stored and deflated entries; no zip64.
+/// Limits of a package: a small file must not unpack into all the memory.
+const MAX_FILE: usize = 256 << 20;
+const MAX_TOTAL: usize = 512 << 20;
+
+/// Files of a zip archive as (path, contents). Stored and deflated entries; no zip64. At most
+/// 65 535 entries (the format's own limit), 256 MB per file and 512 MB in total.
 pub fn unzip(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let u16le = |i: usize| zip.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize).ok_or("Broken zip.");
     let u32le = |i: usize| zip.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize).ok_or("Broken zip.");
@@ -126,6 +146,7 @@ pub fn unzip(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let count = u16le(eocd + 10)?;
     let mut p = u32le(eocd + 16)?;
     let mut files = Vec::new();
+    let mut total = 0usize;
     for _ in 0..count {
         if !zip.get(p..).is_some_and(|b| b.starts_with(&[0x50, 0x4b, 0x01, 0x02])) {
             return Err("Broken zip directory.".into());
@@ -146,9 +167,13 @@ pub fn unzip(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         let data = zip.get(start..start + csize).ok_or("Broken zip entry.")?;
         let body = match method {
             0 => data.to_vec(),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, 256 << 20).map_err(|_| format!("Cannot unpack {name}."))?,
+            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, MAX_FILE.min(MAX_TOTAL - total)).map_err(|_| format!("Cannot unpack {name}."))?,
             m => return Err(format!("Unsupported zip method {m} in {name}.")),
         };
+        total += body.len();
+        if total > MAX_TOTAL {
+            return Err("This package is too large.".into());
+        }
         files.push((name, body));
     }
     Ok(files)
@@ -161,7 +186,7 @@ fn json(bytes: &[u8]) -> Option<serde_json::Value> {
 
 /// Files of a package with `manifest.json` at the root (its Web Store key written in) and the id.
 fn prepare(bytes: &[u8], store: Option<&str>) -> Result<(String, serde_json::Value, Vec<(String, Vec<u8>)>), String> {
-    let (keys, zip) = split(bytes)?;
+    let (key, zip) = split(bytes)?;
     let mut files = unzip(zip)?;
     // Some packers put everything in one top folder; strip it so manifest.json is at the root.
     if !files.iter().any(|(n, _)| n == "manifest.json") {
@@ -171,17 +196,20 @@ fn prepare(bytes: &[u8], store: Option<&str>) -> Result<(String, serde_json::Val
     }
     let mi = files.iter().position(|(n, _)| n == "manifest.json").ok_or("No manifest.json.")?;
     let mut manifest = json(&files[mi].1).ok_or("manifest.json is not valid JSON.")?;
-    let key = match store {
-        Some(s) => keys.iter().find(|k| id_of_key(k) == s),
-        None => keys.first(),
-    };
-    let id = match (key, store) {
+    let id = match (&key, store) {
         (Some(k), _) => id_of_key(k),
-        (None, Some(s)) => s.to_string(),
+        (None, Some(_)) => return Err("This file is not the signed Chrome Web Store package.".into()),
         (None, None) => id_of_key(&Sha256::digest(bytes)),
     };
-    if let (Some(k), Some(obj)) = (key, manifest.as_object_mut()) {
-        obj.insert("key".into(), base64::engine::general_purpose::STANDARD.encode(k).into());
+    if store.is_some_and(|s| s != id) {
+        return Err("This package belongs to another extension.".into());
+    }
+    if let Some(obj) = manifest.as_object_mut() {
+        // Only a key that signed the package may name its id (a zip's own `key` proves nothing).
+        obj.remove("key");
+        if let Some(k) = &key {
+            obj.insert("key".into(), base64::engine::general_purpose::STANDARD.encode(k).into());
+        }
     }
     files[mi].1 = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
     Ok((id, manifest, files))
@@ -349,18 +377,82 @@ mod tests {
         out
     }
 
-    /// CRX3 around `zip` with one RSA proof carrying `key`.
-    fn crx3(key: &[u8], zip: &[u8]) -> Vec<u8> {
-        let mut proof = vec![0x0a, key.len() as u8];
-        proof.extend_from_slice(key);
-        let mut header = vec![0x12, proof.len() as u8];
-        header.extend_from_slice(&proof);
+    fn field(n: u64, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for mut v in [n << 3 | 2, body.len() as u64] {
+            while v > 0x7f {
+                out.push(v as u8 | 0x80);
+                v >>= 7;
+            }
+            out.push(v as u8);
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// An ECDSA P-256 key as (key pair, SubjectPublicKeyInfo).
+    fn key() -> (ring::signature::EcdsaKeyPair, Vec<u8>) {
+        use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING as ALG};
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ALG, &rng).unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(&ALG, pkcs8.as_ref(), &rng).unwrap();
+        // SEQ { SEQ { ecPublicKey, prime256v1 }, BIT STRING } header of every P-256 key.
+        let mut spki = vec![0x30, 0x59, 0x30, 0x13, 6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, 6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7, 3, 0x42, 0];
+        spki.extend_from_slice(pair.public_key().as_ref());
+        (pair, spki)
+    }
+
+    /// CRX3 around `zip` signed by `pair`, naming the id of `id_key`.
+    fn crx3(pair: &ring::signature::EcdsaKeyPair, spki: &[u8], id_key: &[u8], zip: &[u8]) -> Vec<u8> {
+        let signed = field(1, &Sha256::digest(id_key)[..16]);
+        let mut msg = b"CRX3 SignedData\0".to_vec();
+        msg.extend_from_slice(&(signed.len() as u32).to_le_bytes());
+        msg.extend_from_slice(&signed);
+        msg.extend_from_slice(zip);
+        let sig = pair.sign(&ring::rand::SystemRandom::new(), &msg).unwrap();
+        let mut header = field(3, &[field(1, spki), field(2, sig.as_ref())].concat());
+        header.extend(field(10000, &signed));
         let mut out = b"Cr24".to_vec();
         out.extend_from_slice(&3u32.to_le_bytes());
         out.extend_from_slice(&(header.len() as u32).to_le_bytes());
         out.extend_from_slice(&header);
         out.extend_from_slice(zip);
         out
+    }
+
+    #[test]
+    fn refuses_forged_packages() {
+        let z = zip(&[("manifest.json", br#"{"manifest_version":3,"name":"A","version":"1","key":"c3RvbGVu"}"#, false)]);
+        let ((pair, spki), (_, victim)) = (key(), key());
+        let good = crx3(&pair, &spki, &spki, &z);
+        assert_eq!(split(&good).unwrap().0.as_deref(), Some(&spki[..]));
+        // One changed byte in the zip.
+        let mut bad = good.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert!(split(&bad).unwrap_err().contains("signature"));
+        // Somebody else's id, or somebody else's key next to our signature.
+        assert!(split(&crx3(&pair, &spki, &victim, &z)).unwrap_err().contains("signature"));
+        assert!(split(&crx3(&pair, &victim, &victim, &z)).unwrap_err().contains("signature"));
+        // Expected from the store under another id; a zip or CRX2 is no store package.
+        assert!(prepare(&good, Some(&id_of_key(&victim))).unwrap_err().contains("another extension"));
+        assert!(prepare(&z, Some(&id_of_key(&spki))).is_err());
+        assert!(split(b"Cr24\x02\0\0\0\0\0\0\0\0\0\0\0").is_err());
+        // The `key` of an unsigned zip is dropped: it would give the folder another extension's id.
+        assert!(prepare(&z, None).unwrap().1.get("key").is_none());
+        // Cut files do not panic.
+        for n in 0..good.len().min(400) {
+            let _ = split(&good[..n]);
+        }
+    }
+
+    /// A real package: `FERROW_CRX=<file> FERROW_CRX_ID=<store id> cargo test -p ferrow-core real_crx -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_crx() {
+        let (file, id) = (std::env::var("FERROW_CRX").unwrap(), std::env::var("FERROW_CRX_ID").unwrap());
+        let (got, m) = inspect(&std::fs::read(file).unwrap(), Some(&id)).unwrap();
+        assert_eq!(got, id);
+        println!("{} {}", m["name"], m["version"]);
     }
 
     #[test]
@@ -381,24 +473,25 @@ mod tests {
             ("_locales/en/messages.json", br#"{"appName":{"message":"Test Ext"}}"#, false),
             ("js/a.js", b"console.log(1)", true),
         ]);
-        let key = b"public-key-bytes";
-        let id = id_of_key(key);
+        let (pair, key) = key();
+        let id = id_of_key(&key);
+        let crx3 = |key: &[u8], z: &[u8]| crx3(&pair, key, key, z);
         let root = std::env::temp_dir().join(format!("ferrow-crx-test-{}", std::process::id()));
-        let u = unpack(&crx3(key, &z), Some(&id), &root).unwrap();
+        let u = unpack(&crx3(&key, &z), Some(&id), &root).unwrap();
         assert_eq!((u.id.as_str(), u.name.as_str(), u.version.as_str()), (id.as_str(), "Test Ext", "1.2"));
         assert_eq!((u.options.as_deref(), u.popup.as_deref()), (Some("opt.html"), Some("pop.html")));
         assert_eq!(std::fs::read_to_string(u.dir.join("js/a.js")).unwrap(), "console.log(1)");
         let m = json(&std::fs::read(u.dir.join("manifest.json")).unwrap()).unwrap();
-        assert_eq!(m["key"].as_str().unwrap(), base64::engine::general_purpose::STANDARD.encode(key));
+        assert_eq!(m["key"].as_str().unwrap(), base64::engine::general_purpose::STANDARD.encode(&key));
         assert_eq!(list(&root).len(), 1);
-        let (iid, m) = inspect(&crx3(key, &z), Some(&id)).unwrap();
+        let (iid, m) = inspect(&crx3(&key, &z), Some(&id)).unwrap();
         assert_eq!((iid.as_str(), m["name"].as_str()), (id.as_str(), Some("Test Ext")));
         // A newer version written in place drops files it no longer has.
         let z2 = zip(&[("manifest.json", br#"{"manifest_version":3,"name":"T2","version":"1.3"}"#, true)]);
-        let u2 = unpack_in_place(&crx3(key, &z2), Some(&id), &root).unwrap();
+        let u2 = unpack_in_place(&crx3(&key, &z2), Some(&id), &root).unwrap();
         assert_eq!(u2.version, "1.3");
         assert!(!u2.dir.join("js/a.js").exists());
-        let u3 = unpack(&crx3(key, &z), Some(&id), &root).unwrap();
+        let u3 = unpack(&crx3(&key, &z), Some(&id), &root).unwrap();
         assert_eq!(u3.version, "1.2");
         assert_eq!(list(&root).len(), 1);
         let _ = std::fs::remove_dir_all(&root);

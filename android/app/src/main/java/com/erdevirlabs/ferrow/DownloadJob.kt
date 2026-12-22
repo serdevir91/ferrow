@@ -47,7 +47,7 @@ class DownloadReceiver : BroadcastReceiver() {
             Downloads.ACTION_ADOPT -> {
                 val id = intent.getLongExtra("id", 0)
                 if (id == 0L) return
-                Downloads.adopt(app, id, intent.getStringExtra("name") ?: "download", intent.getStringExtra("mime") ?: "", intent.getStringExtra("url") ?: "")
+                Downloads.adopt(app, id, intent.getStringExtra("name") ?: "download", intent.getStringExtra("mime") ?: "", intent.getStringExtra("url") ?: "", intent.getBooleanExtra("incognito", false))
             }
         }
     }
@@ -145,7 +145,8 @@ internal object DlNotify {
         channels(ctx)
         val item = d.item()
         val uri = Downloads.uriFor(ctx, item)
-        val tap = if (uri != null) Intent(Intent.ACTION_VIEW).setDataAndType(uri, Downloads.mimeOf(item.name, item.mime))
+        // An app package never goes straight to the installer: the downloads screen asks first.
+        val tap = if (uri != null && !WebRules.isAppPackage(item.name, item.mime)) Intent(Intent.ACTION_VIEW).setDataAndType(uri, Downloads.mimeOf(item.name, item.mime))
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK) else null
         val pi = if (tap != null && tap.resolveActivity(ctx.packageManager) != null)
             PendingIntent.getActivity(ctx, (d.id and 0x7FFFFFFF).toInt(), tap, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)

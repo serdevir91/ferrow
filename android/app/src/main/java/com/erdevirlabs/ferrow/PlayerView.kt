@@ -9,7 +9,6 @@ import android.media.AudioManager
 import android.net.Uri
 import android.provider.Settings
 import android.view.WindowManager
-import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -160,21 +159,16 @@ class PlayerView(private val act: Activity, val cfg: JSONObject, private val hos
         val target = parts[0] + "://" + parts[1] + "/" + (parts.getOrNull(2) ?: "") + (if (query.isNotEmpty()) "?$query" else "")
         return try {
             val page = cfg.optString("page")
-            val c = URL(target).openConnection() as HttpURLConnection
-            c.connectTimeout = 15000
-            c.readTimeout = 30000
-            c.instanceFollowRedirects = true
+            val asked = range?.let { "bytes=$it" } ?: headers.entries.firstOrNull { it.key.equals("Range", true) }?.value
+            // Cookies only for the page's own site: an open redirect there must not carry them to another host.
+            val c = WebFetch.open(target, page, cookiesFrom = page) { c ->
             c.setRequestProperty("User-Agent", cfg.optString("ua").ifEmpty { System.getProperty("http.agent") ?: "Mozilla/5.0" })
             c.setRequestProperty("Accept", headers["Accept"] ?: "*/*")
             // Plain bytes: HttpURLConnection would unzip gzip itself while Content-Length stays the zipped size.
             c.setRequestProperty("Accept-Encoding", "identity")
-            if (page.startsWith("http")) {
-                c.setRequestProperty("Referer", page)
-                Uri.parse(page).let { p -> c.setRequestProperty("Origin", "${p.scheme}://${p.authority}") }
-            }
-            val asked = range?.let { "bytes=$it" } ?: headers.entries.firstOrNull { it.key.equals("Range", true) }?.value
+            WebRules.origin(page).takeIf { it.isNotEmpty() }?.let { c.setRequestProperty("Origin", it) }
             if (asked != null) c.setRequestProperty("Range", asked)
-            CookieManager.getInstance().getCookie(target)?.let { c.setRequestProperty("Cookie", it) }
+            }
             val code = c.responseCode
             if (BuildConfig.DEBUG) android.util.Log.d("FerrowProxy", "$target range=$asked -> $code ${c.getHeaderField("Content-Range")} len=${c.getHeaderField("Content-Length")}")
             val type = c.contentType ?: "application/octet-stream"

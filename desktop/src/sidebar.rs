@@ -241,6 +241,23 @@ impl Stores {
         self.flush(true);
     }
 
+    /// Removes what was visited at or after `from` (Unix time), also on the other synced devices.
+    pub fn clear_history_since(&mut self, from: u64) {
+        let gone: Vec<String> = self.history.iter().filter(|e| e.time >= from).map(|e| e.url.clone()).collect();
+        self.history.retain(|e| e.time < from);
+        if let Some(r) = self.removed.as_mut() {
+            for u in gone {
+                if !r.urls.contains(&u) {
+                    r.urls.push(u);
+                }
+            }
+        }
+        self.save_removed();
+        self.rev += 1;
+        self.history_dirty = true;
+        self.flush(true);
+    }
+
     pub fn add_note(&mut self, text: &str) {
         let text = text.trim();
         if text.is_empty() {

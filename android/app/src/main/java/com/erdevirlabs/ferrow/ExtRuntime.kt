@@ -116,11 +116,11 @@ object ExtRuntime {
 
     /** Sends [o] into the context's page. [done] gets true when a receiver was there. */
     private fun deliver(c: Ctx, o: JSONObject, done: ((Boolean) -> Unit)? = null) {
-        val js = if (c.kind == CONTENT) "(function(){var G=window.__ferrowWX,f=G&&G[${JSONObject.quote(c.ext)}];return f?f($o):false})()"
-        else "(window.__ferrowExtIn?window.__ferrowExtIn($o):false)"
         main.post {
             val v = c.view.get()
             if (v == null) { done?.invoke(false); return@post }
+            val js = if (c.kind == CONTENT) "(function(){'use strict';var f=${hub(v, c.ext)};return typeof f==='function'?f($o):false})()"
+            else "(window.__ferrowExtIn?window.__ferrowExtIn($o):false)"
             v.evaluateJavascript(js) { r -> done?.invoke(r == "true") }
         }
     }
@@ -129,6 +129,29 @@ object ExtRuntime {
         if (id == 0) return
         deliver(c, JSONObject().put("t", "ret").put("id", id).apply { if (err != null) put("e", err) else put("v", v ?: JSONObject.NULL) })
     }
+
+    /**
+     * Content scripts share the page's JavaScript world, so their hub hides in a closure behind the function
+     * `__ferrowWX(key, name[, value])`. [key] is random per page and never readable from the page; [mark] is what the
+     * real function answers for '#', so a function the page planted under that name first is never used.
+     */
+    private class HubKey(val key: String, val mark: String)
+    private val hubKeys = java.util.WeakHashMap<WebView, HubKey>() // UI thread
+    private fun hubKey(v: WebView) = hubKeys.getOrPut(v) { HubKey(token(), token()) }
+
+    /** JS expression: entry [name] of the page's hub, or undefined. */
+    private fun hub(v: WebView, name: String): String = hubKey(v).let { k ->
+        "(function(W){return typeof W==='function'&&W('${k.key}','#')==='${k.mark}'?W('${k.key}',${JSONObject.quote(name)}):undefined})(window.__ferrowWX)" }
+
+    // ------------------------------------------------------------ activeTab
+
+    /** Extension id to the page the user opened it on (chrome `activeTab`); gone at the next page load. */
+    private val grants = ConcurrentHashMap<String, WeakReference<WebView>>()
+
+    /** The user opened the popup of [ext] from Ferrow's own menu: it may use the page in front until that page changes. */
+    fun userInvoked(ext: String) { host?.extActive?.view?.let { grants[ext] = WeakReference(it) } }
+
+    private fun granted(w: WebExt, t: Tab): Boolean = "activeTab" in w.permissions && t.view != null && grants[w.id]?.get() === t.view
 
     // ------------------------------------------------------------ tab hooks (MainActivity)
 
@@ -139,6 +162,8 @@ object ExtRuntime {
 
     /** A tab starts a new page: its content-script contexts and ports end. */
     fun pageStarted(view: WebView) {
+        hubKeys.remove(view)
+        grants.values.removeAll { val v = it.get(); v == null || v === view }
         val gone = ctxs.values.filter { it.kind == CONTENT && it.view.get() === view }
         if (gone.isEmpty()) return
         gone.forEach { ctxs.remove(it.token) }
@@ -167,14 +192,18 @@ object ExtRuntime {
     private fun contentJs(view: WebView, tabId: Long, w: WebExt, url: String, parts: Boolean): String {
         val t = register(w.id, CONTENT, view, tabId)
         val id = JSONObject.quote(w.id)
+        val k = hubKey(view)
         val sb = StringBuilder(apiSrc.length + 4096)
-        sb.append("(function(){var G=window.__ferrowWX;if(!G){G={};try{Object.defineProperty(window,'__ferrowWX',{value:G})}catch(e){return}}if(G[")
-            .append(id).append("])return;var B=window.__ferrowExt;if(!B||!B.post)return;\n")
+        // Strict code: `caller` / `arguments` never lead the page into this closure. The extension's own code (P) stays outside it, as it may be sloppy.
+        sb.append("(function(P){'use strict';var K='").append(k.key).append("',S='").append(k.mark).append("',W=window.__ferrowWX;")
+            .append("if(!W){W=(function(K,S){var M=Object.create(null);M['#']=S;return function(k,n,v){if(k!==K)return;if(v!==undefined)M[n]=v;return M[n]}})(K,S);")
+            .append("try{Object.defineProperty(window,'__ferrowWX',{value:W})}catch(e){return}}")
+            .append("if(typeof W!=='function'||window.__ferrowWX!==W||W(K,'#')!==S||W(K,").append(id).append("))return;var B=window.__ferrowExt;if(!B||!B.post)return;\n")
             .append(apiSrc)
-            .append("\nvar T=").append(JSONObject.quote(t)).append(",hub=__fxMake(").append(cfg(w, "content")).append(",function(s){return B.post(T,s)});")
-            .append("G[").append(id).append("]=function(o){hub.in(o);return true};var c0;G[").append(id).append("+':c']=function(){return c0||(c0=hub.api(0,location.href))};\n")
-        if (parts) sb.append("__fxRun(hub,").append(w.partsJs(false)).append(",").append(JSONArray(w.topFlags(url))).append(",").append(id).append(",G);\n")
-        return sb.append("})();").toString()
+            .append("\nvar G=function(n){return W(K,n)},T=").append(JSONObject.quote(t)).append(",hub=__fxMake(").append(cfg(w, "content")).append(",function(s){return B.post(T,s)});")
+            .append("W(K,").append(id).append(",function(o){hub.in(o);return true});var c0;W(K,").append(id).append("+':c',function(){return c0||(c0=hub.api(0,location.href))});\n")
+            .append("if(P)__fxRun(hub,P,").append(JSONArray(w.topFlags(url))).append(",").append(id).append(",G);\n")
+        return sb.append("})(").append(if (parts) w.partsJs(false) else "null").append(");").toString()
     }
 
     private fun cfg(w: WebExt, ctx: String): JSONObject = JSONObject().put("id", w.id).put("ctx", ctx).put("base", w.origin)
@@ -205,22 +234,26 @@ object ExtRuntime {
     private val notFound get() = WebResourceResponse("text/plain", "utf-8", 404, "Not Found", mapOf("Access-Control-Allow-Origin" to "*"), ByteArrayInputStream(ByteArray(0)))
 
     /**
-     * Requests to `https://<id>.ferrow-ext/`. [extView] = background, popup or options WebView (every file);
-     * tab pages only get web_accessible_resources. Null = not an extension URL.
+     * Requests to `https://<id>.ferrow-ext/`. [own] = the extension a background, popup or options WebView belongs
+     * to: it gets every file of that one. Tabs ([own] null), other extensions and pages of other sites framed inside
+     * an extension page only get web_accessible_resources. Null = not an extension URL.
      */
-    fun intercept(view: WebView, req: WebResourceRequest, extView: Boolean, pageUrl: String?): WebResourceResponse? {
+    fun intercept(view: WebView, req: WebResourceRequest, own: String?, pageUrl: String?): WebResourceResponse? {
         val u = req.url
         val id = WebExt.idOf(u) ?: return null
         val w = web(id) ?: return notFound
         val path = Uri.decode((u.path ?: "/").removePrefix("/")).ifEmpty { "index.html" }
-        if (!extView) {
-            if (!w.accessible(path, pageUrl)) return notFound
+        val from = req.requestHeaders?.entries?.firstOrNull { it.key.equals("Referer", true) }?.value.orEmpty()
+        val foreign = own != id || (!req.isForMainFrame && from.isNotEmpty() && WebExt.idOf(Uri.parse(from)) != id)
+        if (foreign) {
+            if (!w.accessible(path, if (own == null) pageUrl else from.ifEmpty { null })) return notFound
             return file(w, path, mapOf("Access-Control-Allow-Origin" to "*"), view) ?: notFound
         }
         if (path == WebExt.API_JS) {
             val kind = if (u.getQueryParameter("ctx") == "bg" && bgs[id]?.view === view) BG else PAGE
             val t = register(id, kind, view, -1)
-            val js = apiSrc + "\n(function(){var B=window.__ferrowExt,T=" + JSONObject.quote(t) + ",cfg=" + cfg(w, if (kind == BG) "bg" else "page") + PAGE_BOOT
+            // The Referer can be missing: a page of another origin must not get this token into its own window either.
+            val js = apiSrc + "\n(function(){if(location.origin!==" + JSONObject.quote(w.origin.removeSuffix("/")) + ")return;var B=window.__ferrowExt,T=" + JSONObject.quote(t) + ",cfg=" + cfg(w, if (kind == BG) "bg" else "page") + PAGE_BOOT
             return WebResourceResponse("text/javascript", "utf-8", 200, "OK", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(js.toByteArray()))
         }
         if (path == w.background) return html(w.backgroundHtml())
@@ -230,8 +263,7 @@ object ExtRuntime {
     private fun html(s: String) = WebResourceResponse("text/html", "utf-8", 200, "OK", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(s.toByteArray()))
 
     private fun file(w: WebExt, path: String, headers: Map<String, String>, view: WebView): WebResourceResponse? {
-        val f = File(w.dir, path)
-        if (!f.isFile || !f.canonicalPath.startsWith(w.dir.canonicalPath + File.separator)) return null
+        val f = w.inside(path) ?: return null
         val mime = WebExt.mime(path)
         if (mime == "text/html" && headers.isEmpty()) return html(WebExt.withApi(f.readText(), "page"))
         if (mime == "text/css") return WebResourceResponse(mime, "utf-8", 200, "OK", headers, ByteArrayInputStream(w.fixCss(f.readText()).toByteArray()))
@@ -353,7 +385,7 @@ if(cfg.ctx==='bg'){
     /** WebViewClient of background, popup and options WebViews. Links to the web open in a tab. */
     open class ExtClient(private val ext: String, private val loaded: (String) -> Unit = {}) : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? =
-            intercept(view, req, true, null)
+            intercept(view, req, ext, null)
 
         override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
             if (WebExt.idOf(req.url) == ext) return false
@@ -436,8 +468,14 @@ if(cfg.ctx==='bg'){
     /** One call from JavaScript. Returns the answer, or "" when it comes later through [reply]. */
     private fun handle(c: Ctx, id: Int, m: String, a: JSONArray): String {
         val w = web(c.ext) ?: return err("Extension context invalidated.")
+        // Content scripts live in the page's own JavaScript world: whatever they may do, the page may do too.
+        if (c.kind == CONTENT) ExtPolicy.refuse(m, a, sessionOpen = w.id in sessionOpen, own = w.origin)?.let { return err(it) }
         bgs[c.ext]?.used = System.currentTimeMillis()
         when (m) {
+            "storage.access" -> {
+                if (a.optString(0) == "session") { if (a.optString(1) == "TRUSTED_AND_UNTRUSTED_CONTEXTS") sessionOpen.add(w.id) else sessionOpen.remove(w.id) }
+                return ok(null)
+            }
             "storage.get" -> return ok(storage(w.id, a.getString(0)).let { s -> synchronized(s) { pick(s, a.opt(1)) } })
             "storage.bytes" -> return ok(storage(w.id, a.getString(0)).let { s -> synchronized(s) { pick(s, a.opt(1)).toString().length } })
             "storage.set" -> { storageSet(w.id, a.getString(0), a.getJSONObject(1)); return ok(null) }
@@ -458,7 +496,7 @@ if(cfg.ctx==='bg'){
             "tabs.connect" -> return ok(tabConnect(c, w, a.optLong(0), a.optString(1), if (a.isNull(2)) null else a.optInt(2)))
             "pmsg" -> { portMessage(c, a.getInt(0), a.opt(1)); return ok(null) }
             "pclose" -> { portClose(c, a.getInt(0)); return ok(null) }
-            "resp" -> { response(a.getInt(0), a.optJSONObject(1) ?: JSONObject().put("none", 1)); return ok(null) }
+            "resp" -> { response(a.getInt(0), a.optJSONObject(1) ?: JSONObject().put("none", 1), c); return ok(null) }
             "fetch" -> { io.execute { proxyFetch(c, id, w, a) }; return "" }
         }
         main.post {
@@ -474,7 +512,8 @@ if(cfg.ctx==='bg'){
             "tabs.send" -> tabSend(c, id, w, a.optLong(0), a.opt(1), if (a.isNull(2)) null else a.optInt(2))
             "frames" -> {
                 val v = c.view.get() ?: return
-                v.evaluateJavascript("(function(){var G=window.__ferrowWX;if(G)G[${JSONObject.quote(w.id)}+':f']=${w.partsJs(true)}})()") { reply(c, id, null) }
+                val k = hubKey(v)
+                v.evaluateJavascript("(function(W,F){'use strict';if(typeof W==='function'&&W('${k.key}','#')==='${k.mark}')W('${k.key}',${JSONObject.quote(w.id + ":f")},F)})(window.__ferrowWX,${w.partsJs(true)})") { reply(c, id, null) }
             }
             "tabs.query" -> reply(c, id, JSONArray(query(w, a.optJSONObject(0) ?: JSONObject())))
             "tabs.get" -> reply(c, id, tabById(a.optLong(0))?.let { tabJson(it, w) }, if (tabById(a.optLong(0)) == null) "No tab with id: ${a.optLong(0)}." else null)
@@ -482,6 +521,7 @@ if(cfg.ctx==='bg'){
             "tabs.create" -> {
                 val d = a.optJSONObject(0) ?: JSONObject()
                 val url = resolve(w, d.optString("url", ""))
+                if (!ExtPolicy.mayOpen(url, w.origin)) { reply(c, id, null, "Cannot open this address."); return }
                 if (WebExt.idOf(Uri.parse(url)) == w.id) { ExtPages.open(w, url.removePrefix(w.origin)); reply(c, id, null); return }
                 val t = h?.extOpenTab(url.ifEmpty { "about:blank" }, d.optBoolean("active", true))
                 reply(c, id, t?.let { tabJson(it, w) })
@@ -489,7 +529,11 @@ if(cfg.ctx==='bg'){
             "tabs.update" -> {
                 val t = (if (a.isNull(0)) h?.extActive else tabById(a.optLong(0))) ?: run { reply(c, id, null, "No tab."); return }
                 val d = a.optJSONObject(1) ?: JSONObject()
-                d.optString("url").takeIf { it.isNotEmpty() }?.let { u -> t.view?.loadUrl(resolve(w, u)) ?: run { t.url = resolve(w, u) } }
+                d.optString("url").takeIf { it.isNotEmpty() }?.let { u ->
+                    val url = resolve(w, u)
+                    if (!ExtPolicy.mayOpen(url, w.origin)) { reply(c, id, null, "Cannot open this address."); return }
+                    t.view?.loadUrl(url) ?: run { t.url = url }
+                }
                 if (d.optBoolean("active") || d.optBoolean("highlighted")) h?.extShowTab(t)
                 reply(c, id, tabJson(t, w))
             }
@@ -523,7 +567,10 @@ if(cfg.ctx==='bg'){
 
     // ------------------------------------------------------------ messaging
 
-    private class Pending(val from: Ctx, val id: Int, var left: Int) { var done = false }
+    private class Pending(val from: Ctx, val id: Int, var left: Int) { val to = ArrayList<Ctx>() }
+
+    /** The same end of a conversation: one context, or content scripts of one extension in one page (they share a dispatcher). */
+    private fun same(a: Ctx, b: Ctx) = a === b || a.kind == CONTENT && b.kind == CONTENT && a.ext == b.ext && a.view.get() != null && a.view.get() === b.view.get()
     private val pending = HashMap<Int, Pending>()
     private var nextMid = 1
 
@@ -532,9 +579,10 @@ if(cfg.ctx==='bg'){
         if (c.kind == CONTENT) {
             val t = tabById(c.tabId)
             val top = t?.view?.url ?: t?.url ?: ""
-            val u = if (url.startsWith("http") || url.startsWith("about:")) url else top
+            // The page can call this too: only frames of the tab's own site exist here, so anything else is made up.
+            val u = if (frameId != 0 && (WebRules.sameOrigin(url, top) || url == "about:blank" || url == "about:srcdoc")) url else top
             s.put("url", u).put("frameId", frameId).put("documentId", c.token.take(16) + ":" + frameId)
-            try { s.put("origin", Uri.parse(u).let { "${it.scheme}://${it.authority}" }) } catch (e: Exception) {}
+            try { s.put("origin", WebRules.origin(if (u.startsWith("about:")) top else u)) } catch (e: Exception) {}
             t?.let { tabJson(it, w, full = true) }?.let { s.put("tab", it) }
         } else s.put("url", c.view.get()?.url ?: w.origin).put("origin", w.origin.removeSuffix("/"))
         return s
@@ -549,8 +597,9 @@ if(cfg.ctx==='bg'){
         val p = Pending(c, id, targets.size + if (needBg) 1 else 0)
         pending[mid] = p
         val o = JSONObject().put("t", "msg").put("mid", mid).put("msg", msg ?: JSONObject.NULL).put("sender", sender(c, w, frameId, url))
+        p.to.addAll(targets)
         targets.forEach { t -> deliver(t, o) { got -> if (!got) response(mid, JSONObject().put("none", 1)) } }
-        if (needBg) bg(w) { b -> deliver(b, o) { got -> if (!got) response(mid, JSONObject().put("none", 1)) } }
+        if (needBg) bg(w) { b -> p.to.add(b); deliver(b, o) { got -> if (!got) response(mid, JSONObject().put("none", 1)) } }
     }
 
     /** tabs.sendMessage: to the extension's content scripts in a tab. */
@@ -564,16 +613,17 @@ if(cfg.ctx==='bg'){
         val target = tabCtx(w, tabId)
         if (target == null) { reply(c, id, null, "Could not establish connection. Receiving end does not exist."); return }
         val mid = nextMid++
-        pending[mid] = Pending(c, id, 1)
+        pending[mid] = Pending(c, id, 1).apply { to.add(target) }
         val o = JSONObject().put("t", "msg").put("mid", mid).put("msg", msg ?: JSONObject.NULL).put("sender", sender(c, w, 0, ""))
         if (frameId != null) o.put("frameId", frameId)
         deliver(target, o) { got -> if (!got) { pending.remove(mid); reply(c, id, null, "Could not establish connection. Receiving end does not exist.") } }
     }
 
-    /** A receiver answered message [mid]: {r: value}, {e: error} or {none: 1} (no listener answers). */
-    private fun response(mid: Int, r: JSONObject) {
+    /** A receiver ([by], null = Ferrow) answered message [mid]: {r: value}, {e: error} or {none: 1} (no listener answers). */
+    private fun response(mid: Int, r: JSONObject, by: Ctx? = null) {
         main.post {
             val p = pending[mid] ?: return@post
+            if (by != null && p.to.none { same(it, by) }) return@post
             if (r.has("none")) {
                 p.left--
                 if (p.left <= 0) { pending.remove(mid); reply(p.from, p.id, JSONObject().put("none", 1)) }
@@ -622,15 +672,18 @@ if(cfg.ctx==='bg'){
         return pid
     }
 
-    private fun other(p: Port, from: String): End? = if (p.a.token == from) p.b else p.a
+    private fun isEnd(e: End?, c: Ctx): Boolean = e != null && (e.token == c.token || ctxs[e.token]?.let { same(it, c) } == true)
 
     private fun portMessage(c: Ctx, pid: Int, msg: Any?) {
         val p = ports[pid] ?: return
+        if (p.a.ext != c.ext) return
         bgs[p.a.ext]?.used = System.currentTimeMillis()
         main.post {
+            val first = isEnd(p.a, c)
+            if (!first && !isEnd(p.b, c)) return@post // not this caller's port
             // The far end may not be known yet (background still loading): wait for it.
             fun send(tries: Int) {
-                val e = other(p, c.token)
+                val e = if (first) p.b else p.a
                 if (e == null) { if (tries < 100 && ports[pid] === p) main.postDelayed({ send(tries + 1) }, 100); return }
                 ctxs[e.token]?.let { deliver(it, JSONObject().put("t", "pmsg").put("pid", pid).put("msg", msg ?: JSONObject.NULL)) }
             }
@@ -640,9 +693,11 @@ if(cfg.ctx==='bg'){
 
     /** Ends port [pid] and tells the other side ([from] = the side that closed it, null = Ferrow). */
     private fun portClose(from: Ctx?, pid: Int) {
-        val p = ports.remove(pid) ?: return
+        val p = ports[pid] ?: return
+        if (from != null && !isEnd(p.a, from) && !isEnd(p.b, from)) return
+        if (ports.remove(pid) == null) return
         val o = JSONObject().put("t", "pclose").put("pid", pid)
-        listOfNotNull(p.a, p.b).filter { it.token != from?.token }.forEach { e -> ctxs[e.token]?.let { deliver(it, o) } }
+        listOfNotNull(p.a, p.b).filter { from == null || !isEnd(it, from) }.forEach { e -> ctxs[e.token]?.let { deliver(it, o) } }
     }
 
     private fun closePorts(tokens: Set<String>) {
@@ -667,7 +722,7 @@ if(cfg.ctx==='bg'){
             .put("selected", active).put("pinned", false).put("incognito", h.extIncognito).put("status", if (t.loading) "loading" else "complete")
             .put("discarded", t.view == null).put("autoDiscardable", true).put("audible", false).put("groupId", -1)
             .put("mutedInfo", JSONObject().put("muted", false)).put("openerTabId", if (t.opener != 0L) t.opener else JSONObject.NULL)
-        if (full || "tabs" in w.permissions || w.hostAllowed(t.url) || "activeTab" in w.permissions && active)
+        if (full || "tabs" in w.permissions || w.hostAllowed(t.url) || granted(w, t))
             o.put("url", t.url).put("title", t.title).put("favIconUrl", "").put("pendingUrl", if (t.loading) t.url else JSONObject.NULL)
         return o
     }
@@ -693,10 +748,9 @@ if(cfg.ctx==='bg'){
         val v = t?.view ?: run { reply(c, id, null, "No tab with id: ${a.opt(0)}."); return }
         if (!canAccess(w, t)) { reply(c, id, null, "Cannot access contents of the page."); return }
         val code = if (!a.isNull(1)) "return " + a.getString(1) else (a.optJSONArray(2)?.let { WebExt.strings(it) } ?: emptyList())
-            .joinToString("\n;\n") { File(w.dir, it.removePrefix("/")).takeIf { f -> f.isFile }?.readText() ?: "" }
-        val id2 = JSONObject.quote(w.id)
+            .joinToString("\n;\n") { w.inside(it)?.readText() ?: "" }
         v.evaluateJavascript(contentJs(v, t.id, w, v.url ?: "", false)) {
-            v.evaluateJavascript("(function(){var G=window.__ferrowWX,chrome=G&&G[$id2+':c']?G[$id2+':c']():undefined,browser=chrome;try{var r=(function(){\n$code\n})();return r&&typeof r.then==='function'?null:r}catch(e){console.error(e);return null}})()") { r ->
+            v.evaluateJavascript("(function(chrome,browser){try{var r=(function(){\n$code\n})();return r&&typeof r.then==='function'?null:r}catch(e){console.error(e);return null}}).apply(window,(function(){'use strict';var f=${hub(v, w.id + ":c")},c=typeof f==='function'?f():undefined;return [c,c]})())") { r ->
                 val res = try { JSONArray("[$r]").opt(0) } catch (e: Exception) { null }
                 reply(c, id, JSONArray().put(JSONObject().put("frameId", 0).put("documentId", "0").put("result", res ?: JSONObject.NULL)))
             }
@@ -708,15 +762,15 @@ if(cfg.ctx==='bg'){
         val v = t?.view ?: run { reply(c, id, null, "No tab."); return }
         if (!canAccess(w, t)) { reply(c, id, null, "Cannot access contents of the page."); return }
         val css = if (!a.isNull(1)) a.getString(1) else (a.optJSONArray(2)?.let { WebExt.strings(it) } ?: emptyList())
-            .joinToString("\n") { w.fixCss(File(w.dir, it.removePrefix("/")).takeIf { f -> f.isFile }?.readText() ?: "") }
+            .joinToString("\n") { w.fixCss(w.inside(it)?.readText() ?: "") }
         v.evaluateJavascript("(function(c){try{var s=new CSSStyleSheet();s.replaceSync(c);document.adoptedStyleSheets=document.adoptedStyleSheets.concat([s])}catch(e){var st=document.createElement('style');st.textContent=c;(document.head||document.documentElement).appendChild(st)}})(${JSONObject.quote(css)})") { reply(c, id, null) }
     }
 
-    /** Script / CSS / capture access to a tab: its site is in the host permissions, or activeTab on the active tab. */
+    /** Script / CSS / capture access to a tab: its site is in the host permissions, or the user opened the extension on it (activeTab). */
     private fun canAccess(w: WebExt, t: Tab): Boolean {
         val u = t.view?.url ?: t.url
         if (!u.startsWith("http") || ExtInstall.isStore(u)) return false
-        return w.hostAllowed(u) || ("activeTab" in w.permissions && t === host?.extActive)
+        return w.hostAllowed(u) || granted(w, t)
     }
 
     /** tabs.captureVisibleTab: the active tab's WebView drawn into a PNG / JPEG data URL. */
@@ -753,6 +807,8 @@ if(cfg.ctx==='bg'){
 
     private val stores = HashMap<String, JSONObject>()
     private val writes = HashSet<String>()
+    /** Extensions that opened `storage.session` to content scripts (`setAccessLevel`); closed by default, like in Chrome. */
+    private val sessionOpen: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private fun storeFile(id: String, area: String) = File(Extensions.dataDir(app, id), "storage/$area.json")
 
@@ -825,12 +881,14 @@ if(cfg.ctx==='bg'){
             }
         }
         val o = ev("storage", JSONArray().put(ch).put(area))
-        receivers(id).forEach { deliver(it, o) }
+        receivers(id).filter { it.kind != CONTENT || area != "session" || id in sessionOpen }.forEach { deliver(it, o) }
     }
 
     /** Drops the in-memory storage of [id] (removed or replaced). */
     fun forget(id: String) {
         synchronized(stores) { stores.keys.removeAll { it.startsWith("$id/") } }
+        sessionOpen.remove(id)
+        grants.remove(id)
         stop(id)
         ExtDnr.forget(id)
     }
@@ -877,8 +935,8 @@ if(cfg.ctx==='bg'){
     /** A content script reads one of its extension's own files (the page's CSP would block the request). */
     private fun ownFile(c: Ctx, id: Int, w: WebExt, url: String) {
         val path = Uri.decode(url.removePrefix(w.origin).substringBefore('?').substringBefore('#'))
-        val f = File(w.dir, path)
-        if (!f.isFile || !f.canonicalPath.startsWith(w.dir.canonicalPath + File.separator)) {
+        val f = w.inside(path)
+        if (f == null) {
             reply(c, id, JSONObject().put("status", 404).put("statusText", "Not Found").put("url", url).put("body", ""))
             return
         }

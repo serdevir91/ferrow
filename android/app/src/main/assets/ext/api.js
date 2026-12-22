@@ -109,7 +109,7 @@ function __fxMake(cfg, post) {
         set: function () { var x = A(arguments); return cbify(call('storage.set', [name, JSON.parse(JSON.stringify(x[0][0] || {}))]), x[1]); },
         remove: function () { var x = A(arguments); return cbify(call('storage.remove', [name, [].concat(x[0][0])]), x[1]); },
         clear: function () { var x = A(arguments); return cbify(call('storage.clear', [name]), x[1]); },
-        setAccessLevel: val(undefined),
+        setAccessLevel: function () { var x = A(arguments); return cbify(call('storage.access', [name, String((x[0][0] || {}).accessLevel || '')]), x[1]); },
         onChanged: E('storage.' + name),
         QUOTA_BYTES: name === 'sync' ? 102400 : 10485760, QUOTA_BYTES_PER_ITEM: 8192, MAX_ITEMS: 512,
         MAX_WRITE_OPERATIONS_PER_HOUR: 1800, MAX_WRITE_OPERATIONS_PER_MINUTE: 120
@@ -395,7 +395,7 @@ function __fxFetch(hub, allowed, T) {
 }
 
 // Runs content-script parts P in the top page (TOP = Kotlin's match per part) and, for all_frames
-// parts, in same-origin frames (frame variants are fetched from Kotlin on first need: G[ID + ':f']).
+// parts, in same-origin frames (frame variants are fetched from Kotlin on first need: G(ID + ':f')).
 function __fxRun(hub, P, TOP, ID, G) {
   var seen = new WeakSet(), hooked = new WeakSet(), observed = new WeakSet(), ids = new WeakMap(), fid = 0, FP = null, waiting = [], asked = false;
   function rx(l) { return l.map(function (s) { try { return new RegExp(s); } catch (e) { return /$^/; } }); }
@@ -408,9 +408,23 @@ function __fxRun(hub, P, TOP, ID, G) {
     catch (e) { try { var st = d.createElement('style'); st.textContent = c; (d.head || d.documentElement).appendChild(st); } catch (x) {} }
   }
   function when(d, at, f) {
-    if (at === 'start') return f();
+    if (at === 'start') {
+      // Chrome runs "document_start" once <html> exists; Ferrow can be earlier than that.
+      if (d.documentElement) return f();
+      var o = new MutationObserver(function () { if (d.documentElement) { o.disconnect(); f(); } });
+      o.observe(d, { childList: true });
+      return;
+    }
     if (d.readyState === 'loading') { d.addEventListener('DOMContentLoaded', function () { if (at === 'end') f(); else setTimeout(f, 0); }, { once: true }); return; }
     if (at === 'end') f(); else setTimeout(f, 0);
+  }
+  // Chrome keeps world "MAIN" scripts apart from the rest; here both share the page. A MAIN script that hides the
+  // extension's own style sheets from the page (Dark Reader) must not hide them from the extension too.
+  function keepSheets(W) {
+    try {
+      var get = Object.getOwnPropertyDescriptor(W.Document.prototype, 'styleSheets').get, d = W.document;
+      if (!Object.getOwnPropertyDescriptor(d, 'styleSheets')) Object.defineProperty(d, 'styleSheets', { configurable: true, get: function () { return get.call(d); } });
+    } catch (e) {}
   }
   function run(W, frameId, top) {
     var d, u;
@@ -423,7 +437,8 @@ function __fxRun(hub, P, TOP, ID, G) {
     if (!list.length) return;
     if (!top && !FP) { waiting.push([W, frameId]); ask(); return; }
     seen.add(d);
-    var chrome = top ? G[ID + ':c']() : hub.api(frameId, u);
+    if (list.some(function (i) { return P[i].w; })) keepSheets(W);
+    var chrome = top ? G(ID + ':c')() : hub.api(frameId, u);
     list.forEach(function (i) {
       var p = top ? P[i] : FP[i];
       if (p.c) when(d, 'start', function () { css(d, p.c); });
@@ -433,7 +448,7 @@ function __fxRun(hub, P, TOP, ID, G) {
   function ask() {
     if (asked) return;
     asked = true;
-    hub.call('frames', []).then(function () { FP = G[ID + ':f']; var w = waiting; waiting = []; if (FP) w.forEach(function (x) { run(x[0], x[1], false); }); });
+    hub.call('frames', []).then(function () { FP = G(ID + ':f'); var w = waiting; waiting = []; if (FP) w.forEach(function (x) { run(x[0], x[1], false); }); });
   }
   function frameOf(f, depth) {
     var W;

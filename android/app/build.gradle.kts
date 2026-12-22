@@ -17,8 +17,8 @@ android {
         applicationId = "com.erdevirlabs.ferrow"
         minSdk = 26
         targetSdk = 36
-        versionCode = 26
-        versionName = "0.0.26-beta"
+        versionCode = 27
+        versionName = "0.0.27-beta"
         // Updater test only: -PtestVersionCode=1 -PtestVersionName=0.0.1-beta builds an "old" app.
         (findProperty("testVersionCode") as String?)?.let { versionCode = it.toInt() }
         (findProperty("testVersionName") as String?)?.let { versionName = it }
@@ -60,6 +60,8 @@ android {
 
     buildTypes {
         release {
+            // Test builds only: pages open to devtools (adb forward), same signature as a release.
+            isDebuggable = hasProperty("testDebuggable")
             isMinifyEnabled = false
             signingConfig = if (ksFile.exists()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }

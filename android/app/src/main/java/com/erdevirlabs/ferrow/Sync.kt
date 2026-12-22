@@ -510,7 +510,7 @@ class AndroidLocal(private val ctx: Context, private val shadow: ShadowDb) : Syn
             out.add(SyncItem(SyncKinds.HISTORY, h.url, h.url, JSONObject().put("url", h.url).put("title", h.title).put("visits", h.visits).put("last", h.last), h.last, h.last))
         if (SyncKinds.NOTE in kinds) {
             val ids = shadow.noteIds().entries.associate { (sid, lid) -> lid to sid }
-            for (n in Notes.list(ctx)) {
+            for (n in Notes.read(ctx) ?: throw java.io.IOException("The notes file is damaged")) {
                 val lid = n.id.toString()
                 out.add(SyncItem(SyncKinds.NOTE, ids[lid] ?: "$me-$lid", lid,
                     JSONObject().put("text", n.text).put("url", n.url).put("title", n.title).put("time", n.time), n.time, n.time))

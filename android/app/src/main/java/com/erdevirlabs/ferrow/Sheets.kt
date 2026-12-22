@@ -2,6 +2,7 @@ package com.erdevirlabs.ferrow
 
 import android.app.Dialog
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
@@ -50,6 +51,8 @@ class Sheet(val ui: Ui) {
         isClickable = true
         setOnClickListener { dismiss() }
     }
+    /** The card reaches this far below the screen, so the overshoot of its spring never shows a gap under it. */
+    private val below = ui.dp(32)
     /** What blurs behind the sheet: the activity's content (bars included). */
     private val backdrop: View? = ui.ctx.findViewById(android.R.id.content)
     private var blurHeld = false
@@ -80,7 +83,7 @@ class Sheet(val ui: Ui) {
         val w = ui.ctx.resources.displayMetrics.widthPixels
         // The card sits above the keyboard and below the status bar; its glass runs on behind the navigation bar.
         val holder = FrameLayout(ui.ctx).apply {
-            addView(card, FrameLayout.LayoutParams(if (w > ui.dp(600)) ui.dp(600) else -1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+            addView(card, FrameLayout.LayoutParams(if (w > ui.dp(600)) ui.dp(600) else -1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = -below })
             setOnApplyWindowInsetsListener { v, insets ->
                 val top: Int; val nav: Int; val ime: Int
                 if (Build.VERSION.SDK_INT >= 30) {
@@ -93,7 +96,7 @@ class Sheet(val ui: Ui) {
                     @Suppress("DEPRECATION") ime = insets.systemWindowInsetBottom
                 }
                 v.setPadding(0, top, 0, maxOf(0, ime - nav))
-                card.setPadding(0, 0, 0, nav)
+                card.setPadding(0, 0, 0, nav + below)
                 insets
             }
         }
@@ -162,7 +165,7 @@ class Sheet(val ui: Ui) {
                     card.pivotY = card.height.toFloat()
                     card.scaleX = 0.86f; card.scaleY = 0.86f
                     card.translationY = ui.dp(24).toFloat()
-                    card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(340).setInterpolator(Motion.spring).start()
+                    card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(Motion.SLOW).setInterpolator(Motion.spring).start()
                 } else {
                     card.alpha = 1f
                     card.translationY = card.height.toFloat()
@@ -172,6 +175,43 @@ class Sheet(val ui: Ui) {
             }
         })
     }
+
+    /** View that keeps the old height while the card shrinks ([resize]), its own minimum height, and how far the card slides down. */
+    private var kept: View? = null
+    private var keptMin = 0
+    private var keptBy = 0f
+
+    /**
+     * Runs [change] (new content in [part], a view inside the body) and glides the card's top edge to the new
+     * height. The card is laid out once or twice, never per frame: growing, it is laid out tall and slides up;
+     * shrinking, [part] keeps the old height while the card slides down and gets its own height at the end.
+     */
+    fun resize(part: View, change: () -> Unit) {
+        if (!Motion.on || !dialog.isShowing || card.height == 0 || closing || drag.held) { release(); change(); return }
+        val seen = card.height - card.translationY // what shows of the card now, also in the middle of a glide
+        release()
+        change()
+        val room = (card.parent as View).let { it.height - it.paddingTop - it.paddingBottom } + below
+        card.measure(View.MeasureSpec.makeMeasureSpec(card.width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(room, View.MeasureSpec.AT_MOST))
+        val to = card.measuredHeight
+        part.requestLayout()
+        val glide = card.animate().setStartDelay(0).setDuration(Motion.MID).setInterpolator(Motion.enter)
+        if (to >= seen) {
+            card.translationY = to - seen
+            glide.translationY(0f).withEndAction(null)
+        } else {
+            kept = part; keptMin = part.minimumHeight; keptBy = seen - to
+            part.minimumHeight = part.measuredHeight + (seen - to).toInt()
+            card.translationY = 0f
+            glide.translationY(keptBy).withEndAction { release(); card.translationY = 0f }
+        }
+        glide.start()
+    }
+
+    private fun release() { kept?.minimumHeight = keptMin; kept = null; keptBy = 0f }
+
+    /** Closes without telling [onDismiss]: the question is not answered but gone or waiting. */
+    fun drop() { onDismiss = null; dismiss() }
 
     /** Slides (or shrinks) the card away, fades the scrim and the blur, then closes the window. */
     fun dismiss() {
@@ -194,59 +234,75 @@ class Sheet(val ui: Ui) {
         Glass.hold(backdrop, false, animate = !ui.ctx.isFinishing)
     }
 
+    private val drag = DragToClose()
+
     /**
      * The card takes over a downward drag that starts anywhere on it while its list is scrolled to the top,
-     * so the whole sheet can be pulled down to close, not only the handle.
+     * so the whole sheet can be pulled down to close, not only the handle. A tap never stops the entry animation:
+     * the card is caught only when the finger passed the touch slop.
      */
     private inner class SheetCard : LinearLayout(ui.ctx) {
         private val slop = android.view.ViewConfiguration.get(ui.ctx).scaledTouchSlop
         private var x0 = 0f
         private var y0 = 0f
-        private val drag = DragToClose()
+
+        private fun pulled(e: MotionEvent): Boolean {
+            val dy = e.rawY - y0
+            return dy > slop && dy > kotlin.math.abs(e.rawX - x0) * 1.5f
+        }
+
         override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY; drag.onTouch(this, e) }
-                MotionEvent.ACTION_MOVE -> {
-                    val dy = e.rawY - y0
-                    if (dy > slop && dy > kotlin.math.abs(e.rawX - x0) * 1.5f && (scroll?.scrollY ?: 0) == 0) return true
-                }
+                MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY }
+                MotionEvent.ACTION_MOVE -> if (pulled(e) && (scroll?.scrollY ?: 0) == 0) { drag.grab(e); return true }
             }
             return false
         }
-        override fun onTouchEvent(e: MotionEvent) = drag.onTouch(this, e)
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (!drag.held && e.actionMasked == MotionEvent.ACTION_MOVE && pulled(e)) drag.grab(e)
+            if (drag.held) drag.move(e)
+            return true
+        }
     }
 
     /** Moves the card with the finger; a pull of 1/4 of its height or a fast fling closes the sheet. */
-    private inner class DragToClose : View.OnTouchListener {
+    private inner class DragToClose {
+        /** The finger has the card. */
+        var held = false
+            private set
         private var y0 = 0f
         private var t0 = 0L
         private var base = 0f
-        override fun onTouch(v: View, e: MotionEvent): Boolean {
-            val card = if (v is SheetCard) v else v.parent as View
-            if (closing) return true
+
+        /** Catches the card where the entry animation has it; what is left of a menu-style entry runs on under the finger. */
+        fun grab(e: MotionEvent) {
+            if (closing) return
+            held = true
+            card.animate().cancel(); scrim.animate().cancel()
+            if (card.alpha < 1f || card.scaleX != 1f) card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Motion.FAST).setInterpolator(Motion.standard).withEndAction(null).start()
+            y0 = e.rawY; t0 = e.downTime; base = card.translationY
+        }
+
+        fun move(e: MotionEvent) {
+            if (closing) { held = false; return }
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    // Catch the card where the entry animation has it, so a pull works at once.
-                    card.animate().cancel()
-                    card.alpha = 1f; card.scaleX = 1f; card.scaleY = 1f
-                    y0 = e.rawY; t0 = e.eventTime; base = maxOf(0f, card.translationY)
-                }
                 MotionEvent.ACTION_MOVE -> {
-                    card.translationY = maxOf(0f, base + e.rawY - y0)
+                    card.translationY = maxOf(minOf(0f, base), base + e.rawY - y0)
                     if (card.height > 0) scrim.alpha = 1f - (card.translationY / card.height).coerceIn(0f, 1f) * 0.7f
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val dy = e.rawY - y0
-                    val fast = dy > ui.dp(40) && e.eventTime - t0 < 250
+                    held = false
+                    val fast = e.rawY - y0 > ui.dp(40) && e.eventTime - t0 < 250
                     if (e.actionMasked == MotionEvent.ACTION_UP && (card.translationY > card.height / 4f || fast)) {
                         fromX = -1f; dismiss()
                     } else {
-                        card.animate().translationY(0f).setDuration(320).setInterpolator(Motion.spring).start()
-                        scrim.animate().alpha(1f).setDuration(200).start()
+                        card.animate().translationY(keptBy).alpha(1f).scaleX(1f).scaleY(1f).setDuration(Motion.SLOW).setInterpolator(Motion.spring)
+                            .withEndAction { if (kept != null) { release(); card.translationY = 0f } }.start()
+                        scrim.animate().alpha(1f).setDuration(Motion.FAST).start()
                     }
                 }
             }
-            return true
         }
     }
 
@@ -394,4 +450,10 @@ class BarChart(ctx: Context, private val pal: Palette, private val values: LongA
             }
         }
     }
+}
+
+/** A context without Android's autofill service: views made with it are never read or filled by one. */
+class NoAutofill(base: Context) : ContextWrapper(base) {
+    // "autofill" = Context.AUTOFILL_MANAGER_SERVICE (not visible to the compiler here).
+    override fun getSystemService(name: String): Any? = if (name == "autofill") null else super.getSystemService(name)
 }

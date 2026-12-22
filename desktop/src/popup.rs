@@ -39,6 +39,11 @@ const EDGE: f64 = 8.0;
 /// Inner padding of a menu: a submenu's first row lines up with the row that opens it.
 const INSET: f64 = 6.0;
 
+/// The open popup is the address suggestions list.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+static LIST: AtomicBool = AtomicBool::new(false);
+const LIST_KEY: &str = "suggest";
+
 /// A menu is open (read by the event monitors).
 static OPEN: AtomicBool = AtomicBool::new(false);
 /// Counts opened menus, so late messages and timers of an older one are ignored.
@@ -166,6 +171,20 @@ fn submenu_json(lines: &[Line], meta: &Value) -> Value {
     out.into()
 }
 
+/// A row of the address suggestions (`suggest.rs`).
+pub struct Row {
+    pub url: String,
+    pub text: String,
+    /// Shown at the end of the row: the address, or what Enter does.
+    pub note: String,
+    /// Icon name in `menu.html`.
+    pub pic: &'static str,
+}
+
+fn rows_json(rows: &[Row]) -> Value {
+    rows.iter().enumerate().map(|(i, r)| json!({"t": "item", "id": format!("go:{i}"), "on": true, "text": r.text, "note": r.note, "pic": r.pic})).collect()
+}
+
 struct Open {
     anchor: Anchor,
     lines: Vec<Line>,
@@ -183,6 +202,8 @@ pub struct Popup {
     /// Which menu is open or was closed last (its button toggles it).
     key: String,
     closed_at: Option<Instant>,
+    /// Addresses of the suggestion rows.
+    rows: Vec<String>,
     /// Menus shown since start (smoke test).
     pub shown: u32,
     #[cfg(target_os = "macos")]
@@ -231,6 +252,7 @@ impl Popup {
             closing: None,
             key: String::new(),
             closed_at: None,
+            rows: Vec::new(),
             shown: 0,
             #[cfg(target_os = "macos")]
             glass: Vec::new(),
@@ -361,9 +383,48 @@ impl App {
             "glass": cfg!(target_os = "macos") && look::glass_mode() == "native", "mac": cfg!(target_os = "macos"),
         });
         p.key = key.to_string();
+        LIST.store(false, Ordering::Relaxed);
         p.closing = None;
         p.eval(&format!("M.open({data})"));
         p.open = Some(Open { anchor, lines, started: Instant::now(), placed: false });
+    }
+
+    /// Address suggestions below the field at `rect`. The field keeps the keyboard: the list only
+    /// shows rows, so it needs a window that never takes the focus (macOS).
+    pub fn show_list(&mut self, rect: &str, rows: Vec<Row>, max: usize) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let (dark, anchor) = (crate::shell::is_dark(&self.window), self.button_anchor(rect));
+        let width = anchor.rect.w / screen::css(&self.window);
+        let Some(p) = self.popup.as_mut().filter(|p| p.ready && anchor.button) else { return };
+        p.rows = rows.iter().map(|r| r.url.clone()).collect();
+        if p.key == LIST_KEY && p.open.is_some() {
+            return p.eval(&format!("M.list({})", rows_json(&rows)));
+        }
+        let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+        let data = json!({
+            "gen": generation, "items": rows_json(&rows), "list": {"w": width, "max": max}, "dark": dark, "look": self.look.json(),
+            "glass": look::glass_mode() == "native", "mac": true,
+        });
+        p.key = LIST_KEY.into();
+        LIST.store(true, Ordering::Relaxed);
+        p.closing = None;
+        p.eval(&format!("M.open({data})"));
+        p.open = Some(Open { anchor, lines: Vec::new(), started: Instant::now(), placed: false });
+    }
+
+    /// The row the toolbar's arrow keys are on.
+    pub fn mark_list(&self, row: u32) {
+        if let Some(p) = self.popup.as_ref().filter(|p| p.key == LIST_KEY && p.open.is_some()) {
+            p.eval(&format!("M.mark({row})"));
+        }
+    }
+
+    pub fn close_list(&mut self) {
+        if let Some(p) = self.popup.as_mut().filter(|p| p.key == LIST_KEY) {
+            p.close();
+        }
     }
 
     /// Fallback. Native menus are modal: a smoke run, where nobody picks, would hang in one.
@@ -460,6 +521,10 @@ impl App {
     fn popup_pick(&mut self, id: &str) {
         if let Some(p) = &mut self.popup {
             p.closed_at = None; // a pick is not a toggle
+            if let Some(n) = id.strip_prefix("go:") {
+                let url = n.parse().ok().and_then(|n: usize| p.rows.get(n).cloned());
+                return url.into_iter().for_each(|u| self.suggest_pick(&u));
+            }
         }
         self.on_menu(id);
     }
@@ -514,7 +579,9 @@ impl App {
                 if let Some(v) = &p.view {
                     let _ = v.load_html(MENU_HTML); // `ready` switches the own menus on again
                 }
-                self.native_menu(&o.lines);
+                if !o.lines.is_empty() {
+                    self.native_menu(&o.lines);
+                }
             }
         }
     }
@@ -533,7 +600,7 @@ mod mac {
     use tao::event_loop::EventLoopProxy;
     use tao::window::Window;
 
-    use super::OPEN;
+    use super::{LIST, OPEN};
     use crate::Ev;
     use crate::screen::{self, R};
 
@@ -643,6 +710,10 @@ mod mac {
             // SAFETY: AppKit passes a valid event for the duration of the call.
             let ev = unsafe { e.as_ref() };
             let kind = ev.r#type();
+            // Suggestions: the address field has the keys and closes the list itself.
+            if kind == NSEventType::KeyDown && LIST.load(Ordering::Relaxed) {
+                return pass;
+            }
             if kind == NSEventType::KeyDown {
                 if ev.modifierFlags().contains(NSEventModifierFlags::Command) {
                     send(&p, r#"{"t":"dismiss"}"#.into()); // a shortcut ends the menu and still works

@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><title>Downloads</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--on-accent:#0b1220;--soft:#38bdf822;--line:#e3ded6;--track:#ece7df;--bad:#cf4a46;--ok:#2e9d62;--e:var(--ease,cubic-bezier(.22,1,.36,1))}
+:root{--bg:#f4f1ec;--card:#fff;--fg:#1d2024;--muted:#6b7079;--accent:#38bdf8;--on-accent:#0b1220;--soft:#38bdf822;--line:#e3ded6;--track:#ece7df;--bad:#cf4a46;--ok:#2e9d62;--e:var(--ease)}
 @media (prefers-color-scheme:dark){:root{--bg:#101215;--card:#1b1e22;--fg:#eceef1;--muted:#8a9099;--line:#2a2e34;--track:#262a30;--bad:#f07a76;--ok:#4caf7a}}
 *{box-sizing:border-box}
 html,body{margin:0}
@@ -99,7 +99,7 @@ body.full .row{padding:10px;gap:12px}
 body.full .fi{width:40px;height:40px;border-radius:10px}
 body.full .mt{font-size:12.5px}
 body.full .bar{height:6px;max-height:6px;border-radius:3px}
-.det{grid-column:1/-1;font-size:12.5px;color:var(--muted);display:grid;grid-template-columns:auto 1fr;gap:3px 12px;padding:4px 10px 12px 62px;animation:rowIn .3s var(--e) both}
+.det{grid-column:1/-1;font-size:12.5px;color:var(--muted);display:grid;grid-template-columns:auto 1fr;gap:3px 12px;padding:4px 10px 12px 62px}
 .det b{font-weight:500;color:var(--fg);word-break:break-all;user-select:text}
 .det button{font-size:12px;border:1px solid var(--line);background:transparent;border-radius:7px;padding:3px 9px}
 .det button.danger{color:var(--bad)}
@@ -277,6 +277,8 @@ function makeRow(d) {
   return {el, keys: {}};
 }
 
+/** The open details block below a row. */
+const detOf = el => { const n = el.nextElementSibling; return n && n.classList.contains('det') && !n.__out ? n : null; };
 function setIf(r, key, val, fn) { if (r.keys[key] !== val) { r.keys[key] = val; fn(val); } }
 
 function update(r, d) {
@@ -302,17 +304,19 @@ function update(r, d) {
   setIf(r, 'pct', pct.toFixed(1), v => { q('.bar i').style.width = v + '%'; });
   setIf(r, 'acts', `${d.status}|${d.exists}|${open.has(d.id)}`, () => { q('.acts').innerHTML = acts(d); });
   if (!PANEL) {
-    let det = el.nextElementSibling && el.nextElementSibling.classList.contains('det') ? el.nextElementSibling : null;
+    let det = detOf(el);
     if (open.has(d.id)) {
-      if (!det) { det = document.createElement('div'); det.className = 'det'; el.after(det); }
+      const fresh = !det;
+      if (fresh) { det = document.createElement('div'); det.className = 'det'; el.after(det); r.keys.det = null; }
       setIf(r, 'det', details(d), v => { det.innerHTML = v; });
-    } else if (det) { det.remove(); r.keys.det = null; }
+      if (fresh) Motion.enter(det);
+    } else if (det) { Motion.leave(det, true); r.keys.det = null; }
   }
 }
 
 function drop(r) {
   const el = r.el;
-  if (el.nextElementSibling && el.nextElementSibling.classList.contains('det')) el.nextElementSibling.remove();
+  if (detOf(el)) Motion.leave(detOf(el), true);
   el.style.height = el.offsetHeight + 'px';
   el.getBoundingClientRect();
   el.classList.add('out');

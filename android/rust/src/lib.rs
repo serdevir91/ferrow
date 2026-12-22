@@ -46,11 +46,13 @@ pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_initBlockerFiles(
             let s = JString::from(obj);
             let path = jstr(&mut env, &s);
             if let Ok(bytes) = std::fs::read(&path) {
-                texts.push(String::from_utf8_lossy(&bytes).into_owned());
+                // uBlock Origin's own lists (Filters.kt REMOTE names) may use its `trusted-*` scriptlets.
+                let trusted = std::path::Path::new(&path).file_name().is_some_and(|n| n.to_string_lossy().starts_with("ubo-"));
+                texts.push((String::from_utf8_lossy(&bytes).into_owned(), trusted));
             }
         }
     }
-    let blocker = Blocker::new(texts.iter().map(String::as_str), res.as_deref());
+    let blocker = Blocker::with_trust(texts.iter().map(|(t, trusted)| (t.as_str(), *trusted)), res.as_deref());
     drop(texts);
     let rules = blocker.rule_count;
     if let Ok(mut g) = BLOCKER.write() {
@@ -239,4 +241,19 @@ pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_crxUnpack(
         None => serde_json::json!({"error": "No data."}),
     };
     out(&mut env, &r.to_string())
+}
+
+/// Registrable domain (eTLD+1) of a host by the Public Suffix List; "" for IPs, single labels and
+/// public suffixes (`ferrow_core::site`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_registrableDomain(mut env: JNIEnv, _: JClass, host: JString) -> jstring {
+    let h = jstr(&mut env, &host);
+    out(&mut env, &ferrow_core::site::registrable_domain(&h).unwrap_or_default())
+}
+
+/// Signature check of a release's `SHA256SUMS.txt` for the GitHub flavor's updater (`ferrow_core::verify`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_releaseSums(mut env: JNIEnv, _: JClass, sums: JString, sig: JString) -> jboolean {
+    let (sums, sig) = (jstr(&mut env, &sums), jstr(&mut env, &sig));
+    ferrow_core::verify::release_sums(sums.as_bytes(), &sig).into()
 }

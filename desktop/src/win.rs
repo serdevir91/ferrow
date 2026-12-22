@@ -130,6 +130,84 @@ pub fn attach(wv: &wry::WebView, page: Arc<Mutex<String>>, blocked: Arc<AtomicU3
     Ok(())
 }
 
+/// What a tab's page does besides loading: new address without a load, full screen, a dead process.
+pub fn follow(wv: &wry::WebView, id: u32, proxy: &tao::event_loop::EventLoopProxy<crate::Ev>) {
+    use crate::{nav::NavEv, Ev};
+    use webview2_com::{ContainsFullScreenElementChangedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler};
+    let core = wv.webview();
+    let (p1, p2, p3) = (proxy.clone(), proxy.clone(), proxy.clone());
+    let mut token = 0i64;
+    // SAFETY: UI thread, live view; WebView2 keeps the handlers for the life of the view.
+    unsafe {
+        let _ = core.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |core, args| {
+                let (Some(core), Some(args)) = (core, args) else { return Ok(()) };
+                let (mut new, mut uri) = (BOOL(0), PWSTR::null());
+                args.IsNewDocument(&mut new)?;
+                if !new.as_bool() {
+                    core.Source(&mut uri)?;
+                    let _ = p1.send_event(Ev::Nav(NavEv::Address(id, take_pwstr(uri))));
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+        let _ = core.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |core, _| {
+                let Some(core) = core else { return Ok(()) };
+                let mut on = BOOL(0);
+                core.ContainsFullScreenElement(&mut on)?;
+                let _ = p2.send_event(Ev::Nav(NavEv::PageFull(id, on.as_bool())));
+                Ok(())
+            })),
+            &mut token,
+        );
+        let _ = core.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                args.ProcessFailedKind(&mut kind)?;
+                if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                    let _ = p3.send_event(Ev::Nav(NavEv::BrowserGone));
+                } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                    let _ = p3.send_event(Ev::Nav(NavEv::Crashed(id)));
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
+/// Browser shortcuts (`keys.rs`), taken before the page sees them.
+pub fn accelerators(wv: &wry::WebView, proxy: &tao::event_loop::EventLoopProxy<crate::Ev>) {
+    use webview2_com::AcceleratorKeyPressedEventHandler;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+    let p = proxy.clone();
+    let mut token = 0i64;
+    // SAFETY: UI thread, live view.
+    unsafe {
+        let _ = wv.controller().add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let (mut kind, mut vk) = (COREWEBVIEW2_KEY_EVENT_KIND::default(), 0u32);
+                args.KeyEventKind(&mut kind)?;
+                args.VirtualKey(&mut vk)?;
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
+                    return Ok(());
+                }
+                let down = |k: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| GetKeyState(k.0 as i32) < 0;
+                if let Some(k) = crate::keys::command(vk, crate::keys::Held { ctrl: down(VK_CONTROL), shift: down(VK_SHIFT), alt: down(VK_MENU) }) {
+                    args.SetHandled(true)?;
+                    let _ = p.send_event(crate::Ev::Nav(crate::nav::NavEv::Key(k)));
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
 /// An extension as WebView2 knows it.
 #[derive(Debug, Clone)]
 pub struct ExtState {
@@ -149,6 +227,35 @@ fn ext_state(e: &ICoreWebView2BrowserExtension) -> windows::core::Result<ExtStat
         e.Name(&mut name)?;
         e.IsEnabled(&mut on)?;
         Ok(ExtState { id: take_pwstr(id), name: take_pwstr(name), enabled: on.as_bool() })
+    }
+}
+
+/// Clears browsing data from `from` (Unix time) on (`clear.rs`).
+pub fn clear_data(wv: &wry::WebView, what: crate::clear::What, from: u64, done: impl Fn(bool) + 'static) -> windows::core::Result<()> {
+    let mut kinds = 0;
+    if what.history {
+        kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY.0 | COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY.0;
+    }
+    if what.cookies {
+        kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE.0;
+    }
+    if what.cache {
+        kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE.0;
+    }
+    let handler = webview2_com::ClearBrowsingDataCompletedHandler::create(Box::new(move |r| {
+        done(r.is_ok());
+        Ok(())
+    }));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or_default();
+    unsafe { profile(wv)?.cast::<ICoreWebView2Profile2>()?.ClearBrowsingDataInTimeRange(COREWEBVIEW2_BROWSING_DATA_KINDS(kinds), from as f64, now + 86_400.0, &handler) }
+}
+
+/// "Developer tools" in Settings: F12, Ctrl+Shift+I and "Inspect" in the page menu (from the next page on).
+pub fn dev_tools(wv: &wry::WebView, on: bool) {
+    unsafe {
+        if let Ok(s) = wv.webview().Settings() {
+            let _ = s.SetAreDevToolsEnabled(on);
+        }
     }
 }
 

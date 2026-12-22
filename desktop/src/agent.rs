@@ -142,7 +142,7 @@ fn read_bridge(data: &Path) -> Option<(u16, String)> {
 }
 
 #[cfg(windows)]
-fn alive(pid: u32) -> bool {
+pub fn alive(pid: u32) -> bool {
     use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
     use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     unsafe {
@@ -155,7 +155,7 @@ fn alive(pid: u32) -> bool {
 }
 
 #[cfg(not(windows))]
-fn alive(pid: u32) -> bool {
+pub fn alive(pid: u32) -> bool {
     unsafe extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
@@ -1146,11 +1146,30 @@ fn platform_key(k: &Key) -> Key {
     k
 }
 
+/// Files a page must never get through an agent (a text on a web page may have told it to): keys, logins and
+/// Ferrow's own data.
+fn secret(p: &Path) -> bool {
+    let real = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let low = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+    let at = low(&real);
+    const DIRS: [&str; 12] = [
+        "/.ssh/", "/.gnupg/", "/.aws/", "/.azure/", "/.kube/", "/.docker/", "/.config/gcloud/", "/.config/gh/", "/library/keychains/", "/appdata/roaming/microsoft/protect/", "/appdata/roaming/microsoft/credentials/",
+        "/appdata/local/microsoft/credentials/",
+    ];
+    const FILES: [&str; 7] = [".netrc", ".git-credentials", ".npmrc", ".pypirc", "bridge.json", "login data", "local state"];
+    let name = at.rsplit('/').next().unwrap_or("");
+    let own = low(&crate::profiles::base_dir().canonicalize().unwrap_or_else(|_| crate::profiles::base_dir()));
+    DIRS.iter().any(|d| format!("{at}/").contains(d)) || FILES.contains(&name) || name == ".env" || name.starts_with(".env.") || format!("{at}/").starts_with(&format!("{}/", own.trim_end_matches('/')))
+}
+
 fn paths_of(a: &Value) -> Result<Vec<PathBuf>, String> {
     let paths: Vec<PathBuf> = a["paths"].as_array().map(|v| v.iter().filter_map(|p| p.as_str().map(PathBuf::from)).collect()).unwrap_or_default();
     for p in &paths {
         if !p.is_absolute() || !p.exists() {
             return Err(format!("No such file: {} (give the full path).", p.display()));
+        }
+        if secret(p) {
+            return Err(format!("{} holds keys or passwords: AI agents cannot upload it. The user can choose the file by hand.", p.display()));
         }
     }
     Ok(paths)
@@ -1610,13 +1629,15 @@ fn agent_url(u: &str) -> Result<String, String> {
     }
 }
 
+const OWN_PAGE: &str = "This is one of Ferrow's own pages (new tab, settings ...): AI agents cannot read or use it. Open a web page first.";
+
 /// Refusal for a page that holds a saved password (`pw_ui.rs`).
 const FILLED: &str = "The user filled a saved password into this page: AI agents cannot look at it until it loads again (reload or navigate).";
 
 /// Wraps a function body: the page answers `{value}` or `{error}` as a JSON string.
 fn wrap(body: &str) -> String {
     format!(
-        "(function(){{try{{if(window.__ferrowFilled)return JSON.stringify({{error:{FILLED:?}}});var __v=(function(){{\n{body}\n}}).call(window);if(__v&&__v.error)return JSON.stringify({{error:String(__v.error)}});return JSON.stringify({{value:__v===undefined?null:__v}})}}catch(e){{return JSON.stringify({{error:String(e&&e.message||e)}})}}}})()"
+        "(function(){{try{{if(location.protocol==='ferrow:'||/^ferrow\\.[a-z-]+$/.test(location.hostname))return JSON.stringify({{error:{OWN_PAGE:?}}});if(window.__ferrowFilled)return JSON.stringify({{error:{FILLED:?}}});var __v=(function(){{\n{body}\n}}).call(window);if(__v&&__v.error)return JSON.stringify({{error:String(__v.error)}});return JSON.stringify({{value:__v===undefined?null:__v}})}}catch(e){{return JSON.stringify({{error:String(e&&e.message||e)}})}}}})()"
     )
 }
 
@@ -1658,10 +1679,13 @@ impl App {
     /// The tab's webview for page access (scripts, screenshots): not on Ferrow's own pages.
     fn agent_page(&mut self, id: Option<u32>) -> Result<usize, String> {
         let i = self.agent_tab(id)?;
+        if self.tabs[i].failed {
+            return Err(format!("{} did not load (no connection, wrong address or a certificate error). Navigate again.", self.tabs[i].url));
+        }
         // What the webview really shows counts, also while the tab's own record is behind.
         let live = self.tabs[i].view.as_ref().and_then(|v| v.url().ok()).is_some_and(|u| is_internal(&u));
         if live || is_internal(&self.tabs[i].url) {
-            return Err("This is one of Ferrow's own pages (new tab, settings ...): AI agents cannot read or use it. Open a web page first.".into());
+            return Err(OWN_PAGE.into());
         }
         if self.tabs[i].view.is_none() {
             self.wake_tab(i)?;
@@ -1780,6 +1804,13 @@ impl App {
             }
             Cmd::Navigate(id, url) => self.agent_tab(id).map(|i| {
                 let tid = self.tabs[i].id;
+                // One of Ferrow's pages stays on the screen until the new one answers: a script sent meanwhile would
+                // run in it. So the tab gets a new webview.
+                let own = self.tabs[i].failed || is_internal(&self.tabs[i].url) || self.tabs[i].view.as_ref().and_then(|v| v.url().ok()).is_some_and(|u| is_internal(&u));
+                if own {
+                    self.tabs[i].view = None;
+                    self.tabs[i].failed = false;
+                }
                 self.tabs[i].url = url.clone();
                 match &self.tabs[i].view {
                     Some(v) => {
@@ -1978,6 +2009,16 @@ pub fn settings_json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_and_logins_are_not_uploaded() {
+        for p in ["/Users/x/.ssh/id_ed25519", "/Users/x/.ssh", "/Users/x/Library/Keychains/login.keychain-db", "/work/.env", "/work/.env.local", "/Users/x/.netrc", "/Users/x/Library/Chrome/Default/Login Data"] {
+            assert!(secret(Path::new(p)), "{p}");
+        }
+        for p in ["/Users/x/Movies/video.mp4", "/Users/x/environment.txt", "/Users/x/.t3/attachments/a.png"] {
+            assert!(!secret(Path::new(p)), "{p}");
+        }
+    }
 
     #[test]
     fn keys() {

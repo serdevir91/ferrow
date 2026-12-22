@@ -65,8 +65,16 @@ object Profile {
     /** Opens profile [s]: its task comes to the front when it is running, else it starts in a new task. */
     fun open(ctx: Context, s: Int, signIn: Boolean = false, switch: Boolean = false) {
         ctx.startActivity(Intent(ctx, browser(s)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(SyncActivity.EXTRA_SIGNIN, signIn)
-            .putExtra(SyncActivity.EXTRA_SWITCH, switch))
+            .putExtra(SyncActivity.EXTRA_SWITCH, switch).putExtra(EXTRA_FROM, android.app.PendingIntent.getBroadcast(ctx, 0,
+                Intent("ferrow.none").setPackage(ctx.packageName), android.app.PendingIntent.FLAG_IMMUTABLE)))
     }
+
+    private const val EXTRA_FROM = "ferrow.from"
+
+    /** [i] was sent by Ferrow itself (any of its processes): only Ferrow can hand over a PendingIntent Ferrow created. */
+    fun own(ctx: Context, i: Intent): Boolean = try {
+        @Suppress("DEPRECATION") (i.getParcelableExtra(EXTRA_FROM) as? android.app.PendingIntent)?.creatorPackage == ctx.packageName
+    } catch (e: Exception) { false }
 
     /**
      * Google sign-in for profile [s]: the sync screen of the current profile, or the other profile's window,
@@ -117,7 +125,7 @@ object Profile {
         val app = ctx.applicationContext
         Sync.cancelJob(app, s)
         for (db in listOf("ferrow.db", "passwords.db", "sync.db")) app.deleteDatabase(name(db, s))
-        for (sp in listOf("ferrow", "stats", "sync")) {
+        for (sp in listOf("ferrow", "stats", "sync", "siteperms")) {
             if (Build.VERSION.SDK_INT >= 24) app.deleteSharedPreferences(name(sp, s))
             File(app.dataDir, "shared_prefs/${name(sp, s)}.xml").delete()
         }
@@ -137,6 +145,7 @@ class FerrowApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Profile.prepare()
+        registerActivityLifecycleCallbacks(Notice.watcher)
         Sync.init(this)
     }
 }
@@ -204,7 +213,7 @@ object Profiles {
     enum class Kind(val label: String) { BOOKMARKS("Bookmarks"), HISTORY("History"), PASSWORDS("Passwords"), NOTES("Notes"), SETTINGS("Settings"), SCRIPTS("User scripts") }
 
     /** Settings that belong to one profile and are never copied (accent = the profile's colour). */
-    private val LOCAL_KEYS = setOf("accent", "session", "active", "tabs", "lastUpdateCheck", "laterUpdate", "laterUpdateAt", "defaultAsked", "gestureTipShown")
+    private val LOCAL_KEYS = setOf("accent", "session", "active", "tabs", "lastUpdateCheck", "laterUpdate", "laterUpdateAt", "engineCheckAt", "engineLatest", "engineSeen", "defaultAsked", "gestureTipShown")
 
     /**
      * Merges the chosen kinds of profile [from] into this process's profile. Source files are read

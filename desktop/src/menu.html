@@ -37,6 +37,11 @@ box-shadow:0 14px 30px -10px var(--shade),0 3px 10px -3px var(--shade2)}
 .row.danger.cur .i{color:#ff4d5e}
 .row.off{color:var(--muted)}
 .row.off .i{opacity:.6}
+.row .n{flex:0 1 auto;max-width:58%;min-width:0;overflow:hidden;text-overflow:ellipsis;letter-spacing:0;transition:none}
+/* Address suggestions: as wide as the address field, new rows in place while typing. */
+.menu.list{max-width:none;min-width:0;overflow:hidden}
+.menu.list .row{transition:none}
+.menu.list .row .i{transition:none;transform:none}
 .cap{padding:7px 10px 4px;font-size:11.5px;font-weight:600;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sep{height:1px;margin:6px 10px;background:linear-gradient(90deg,transparent,var(--line) 12%,var(--line) 88%,transparent)}
 @media (prefers-reduced-motion:reduce){*{animation-duration:1ms!important;transition-duration:0s!important}}
@@ -57,6 +62,8 @@ const P = {
   notes: 'M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z',
   download: 'M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z',
   puzzle: 'M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5a2.5 2.5 0 0 0-5 0V5H4c-1.1 0-2 .9-2 2v3.8h1.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7s2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5a2.5 2.5 0 0 0 0-5z',
+  search: 'M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z',
+  globe: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm6.93 6h-2.95a15.65 15.65 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.92 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14a8.24 8.24 0 0 1 0-4h3.38a16.5 16.5 0 0 0 0 4H4.26zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56A7.99 7.99 0 0 1 5.08 16zm2.95-8H5.08a7.99 7.99 0 0 1 4.33-3.56A15.65 15.65 0 0 0 8.03 8zM12 19.96A14.1 14.1 0 0 1 10.09 16h3.82A14.1 14.1 0 0 1 12 19.96zM14.34 14H9.66a14.7 14.7 0 0 1 0-4h4.68a14.7 14.7 0 0 1 0 4zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95a8.03 8.03 0 0 1-4.33 3.56zM16.36 14a16.5 16.5 0 0 0 0-4h3.38a8.24 8.24 0 0 1 0 4h-3.38z',
   shield: 'M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z',
   gear: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z',
   sync: 'M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z',
@@ -102,6 +109,7 @@ const later = (f, ms) => timers.push(setTimeout(f, ms));
 
 function picture(it) {
   const m = it.meta || {};
+  if (it.pic) return svg(P[it.pic]);
   if (m.icon) return `<img src="${esc(m.icon)}" alt="">`;
   if (m.letter && m.color) return `<span class="dot" style="background:${esc(m.color)};color:${esc(m.onColor)}">${esc(m.letter)}</span>`;
   if (m.letter) return `<span class="let">${esc(m.letter)}</span>`;
@@ -116,6 +124,13 @@ function build(items, mac, root) {
   const el = document.createElement('div');
   el.className = 'menu';
   el.setAttribute('role', 'menu');
+  fill(el, items, mac);
+  el.__root = root;
+  document.body.appendChild(el);
+  return el;
+}
+
+function fill(el, items, mac) {
   el.innerHTML = items.map((it, i) => {
     if (it.t === 'sep') return '<div class="sep" role="separator"></div>';
     if (it.t === 'title') return `<div class="cap">${esc(it.text)}</div>`;
@@ -123,13 +138,17 @@ function build(items, mac, root) {
     const role = it.t === 'check' ? `menuitemradio" aria-checked="${!!it.checked}` : 'menuitem';
     return `<div class="row${it.on ? '' : ' off'}${DANGER.test(it.id) ? ' danger' : ''}" data-i="${i}" role="${role}" aria-disabled="${!it.on}"${it.t === 'sub' ? ' aria-haspopup="menu" aria-expanded="false"' : ''}>` +
       `<span class="i">${picture(it)}</span><span class="x">${esc(it.text)}</span>` +
-      (key ? `<span class="k">${esc(key)}</span>` : '') + (it.t === 'check' && it.checked ? svg(P.check, 'c') : '') + (it.t === 'sub' ? svg(P.chev, 'e') : '') + '</div>';
+      (key ? `<span class="k">${esc(key)}</span>` : '') + (it.note ? `<span class="k n">${esc(it.note)}</span>` : '') + (it.t === 'check' && it.checked ? svg(P.check, 'c') : '') + (it.t === 'sub' ? svg(P.chev, 'e') : '') + '</div>';
   }).join('');
   // No separator at the ends and never two in a row (a section may be empty).
   [...el.children].forEach(n => { if (n.matches('.sep') && (!n.previousElementSibling || n.previousElementSibling.matches('.sep') || !n.nextElementSibling)) n.remove(); });
-  el.__root = root;
-  document.body.appendChild(el);
-  return el;
+}
+
+/** Address suggestions: the window has room for all rows, the visible part follows their number. */
+function fitList() {
+  if (!S.rect) return;
+  S.rect = [S.rect[0], S.rect[1], S.rect[2], Math.min(S.full, S.el.childElementCount * 33 + 12)];
+  S.el.style.height = S.rect[3] + 'px';
 }
 
 /** Levels: 0 = the menu, 1 = the open submenu. */
@@ -266,7 +285,13 @@ window.M = {
     S = {gen: d.gen, items: d.items, el: build(d.items, d.mac, true), subs: new Map(), sub: null, cur: null};
     d.items.forEach((it, i) => { if (it.t === 'sub') S.subs.set(i, {items: it.items, el: build(it.items, d.mac, false), cur: null}); });
     const size = e => [Math.ceil(e.getBoundingClientRect().width), Math.ceil(e.getBoundingClientRect().height)];
-    const [w, h] = size(S.el);
+    let [w, h] = size(S.el);
+    if (d.list) {
+      S.el.classList.add('list');
+      [w, h] = [Math.round(d.list.w), d.list.max * 33 + 12];
+      S.full = h;
+      setCur(S, rowsOf(S)[0]);
+    }
     const subs = [...S.subs].map(([i, s]) => [S.el.querySelector(`[data-i="${i}"]`).offsetTop, ...size(s.el)]);
     send({t: 'size', gen: d.gen, w, h, subs});
   },
@@ -278,6 +303,7 @@ window.M = {
       Object.assign(l.el.style, {left: r[0] + 'px', top: r[1] + 'px', width: r[2] + 'px', height: r[3] + 'px', maxWidth: 'none'});
     };
     put(S, p.main);
+    if (S.full) fitList();
     S.left = p.left;
     [...S.subs.values()].forEach((s, i) => { put(s, p.subs[i]); s.el.style.transformOrigin = p.left ? 'right top' : 'left top'; });
     S.el.style.transformOrigin = `${p.right ? 'right' : 'left'} ${p.bottom ? 'bottom' : 'top'}`;
@@ -292,6 +318,17 @@ window.M = {
       later(() => send({t: 'shown', gen}), 0);
     })();
   },
+  /** New suggestions while the list is open. */
+  list(items) {
+    if (!S || S.done || !S.full) return;
+    S.items = items;
+    S.cur = null;
+    fill(S.el, items, true);
+    setCur(S, rowsOf(S)[0]);
+    fitList();
+    if (S.rect) glass();
+  },
+  mark(i) { if (S && !S.done && S.full) setCur(S, rowsOf(S)[i]); },
   close() { finish(); },
 };
 addEventListener('mousemove', e => point(e.clientX, e.clientY));

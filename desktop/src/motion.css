@@ -7,7 +7,7 @@
 @property --accent{syntax:'<color>';inherits:true;initial-value:#38bdf8}
 @property --on-accent{syntax:'<color>';inherits:true;initial-value:#0b1220}
 @property --soft{syntax:'<color>';inherits:true;initial-value:transparent}
-:root{--ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.34,1.45,.64,1);--fade:.42s;
+:root{--ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.34,1.45,.64,1);--exit:cubic-bezier(.4,0,.7,.2);--t1:.16s;--t2:.28s;--fade:.42s;
 transition:--bg var(--fade) var(--ease),--card var(--fade) var(--ease),--fg var(--fade) var(--ease),--muted var(--fade) var(--ease),--line var(--fade) var(--ease),--track var(--fade) var(--ease),--accent var(--fade) var(--ease),--on-accent var(--fade) var(--ease),--soft var(--fade) var(--ease)}
 :where(button,a,input,select,textarea,summary,label){transition:background-color .2s var(--ease),color .2s var(--ease),border-color .2s var(--ease),box-shadow .25s var(--ease),opacity .2s var(--ease),outline-color .2s var(--ease),filter .2s var(--ease),transform .18s var(--spring)}
 :where(button:not(:disabled),summary,[role=button]):hover{filter:brightness(1.05)}
@@ -17,16 +17,20 @@ transition:--bg var(--fade) var(--ease),--card var(--fade) var(--ease),--fg var(
 :where(input,textarea,select):focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
 @keyframes ferrow-rise{from{opacity:0;transform:translateY(8px)}}
 @keyframes ferrow-fade{from{opacity:0}}
+/* On its way out (motion.js). */
+.leaving{pointer-events:none!important}
 /* Side panel pages (side_panel.rs): the body slides over a background in the theme colour. */
 html.fpanel{background:var(--bg);overflow:hidden;height:100%}
 html.fpanel body{animation:none;min-height:100%;transition:transform .2s var(--ease)}
-html.fpanel.out body{transform:translateX(100%);pointer-events:none;transition:transform .18s cubic-bezier(.4,0,.7,.2)}
+html.fpanel.out body{transform:translateX(100%);pointer-events:none;transition:transform .18s var(--exit)}
 html.fpanel.out.left body{transform:translateX(-100%)}
 /* Closing (side_panel.rs `close_frame`): the webview itself gets narrower. The body keeps its width and stays at the moving edge. */
 html.fpanel.closing{overflow:hidden}
 html.fpanel.closing body{transition:none;pointer-events:none}
 html.fpanel.closing.left body{position:absolute;top:0;right:0}
 html.fpanel.closing body>*{opacity:0;transition:opacity .2s ease-in}
+/* Opened again while it closed. */
+html.fpanel.closing.back body>*{opacity:1;transition-timing-function:ease-out}
 /* Set while the page learns its edge: without it the first open on the left slides in from the right. */
 html.fpanel.cut body{transition:none!important}
 html.fpanel.in body>*{animation:ferrow-fade .22s .03s ease-out backwards}

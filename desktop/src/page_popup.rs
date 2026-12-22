@@ -31,8 +31,29 @@ pub fn request(proxy: &EventLoopProxy<Ev>, opener: u32, url: String, f: &NewWind
         #[cfg(not(target_os = "macos"))]
         return NewWindowResponse::Allow;
     }
+    #[cfg(windows)]
+    if behind() {
+        let _ = proxy.send_event(Ev::Nav(crate::nav::NavEv::Behind(url, opener, false)));
+        return NewWindowResponse::Deny;
+    }
     let _ = proxy.send_event(Ev::Open(url, opener));
     NewWindowResponse::Deny
+}
+
+/// Ctrl is held or the middle button was just used: the link opens behind the page. WebView2 reports such a
+/// click only as a new window.
+#[cfg(windows)]
+fn behind() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MBUTTON};
+    // SAFETY: plain calls. High bit = held now, low bit = pressed since the last question.
+    unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 || GetAsyncKeyState(VK_MBUTTON.0 as i32) != 0 }
+}
+
+/// A middle click from before the last second does not count (`behind`).
+#[cfg(windows)]
+pub fn forget_clicks() {
+    // SAFETY: as above.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_MBUTTON.0 as i32) };
 }
 
 /// Frees closed popups; called from the event loop, not from WebKit's own callback.
@@ -176,6 +197,10 @@ mod mac {
             config.setUserContentController(&scripts);
             let view = WKWebView::initWithFrame_configuration(mtm.alloc::<WKWebView>(), NSRect::new(NSPoint::new(0.0, 0.0), rect.size), config);
             view.setCustomUserAgent(f.opener.webview.customUserAgent().as_deref());
+            {
+                let o: &objc2::runtime::AnyObject = (*delegate).as_ref();
+                crate::nav_mac::add_dialogs(o.class());
+            }
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));

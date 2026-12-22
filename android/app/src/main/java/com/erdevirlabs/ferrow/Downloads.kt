@@ -97,8 +97,10 @@ object Downloads {
     internal class Dl(val id: Long, val url: String) {
         @Volatile var ua = ""
         @Volatile var cookie = ""
-        /** From an incognito tab: its cookie stays in memory only, never in the state file. */
+        /** From an incognito tab: address, referer and cookie stay in memory only, never in the state file. */
         @Volatile var incognito = false
+        /** Started in this (the main) process: its cookie store may be asked again after a redirect to another host. */
+        @Volatile var jar = false
         @Volatile var referer = ""
         @Volatile var mime = ""
         @Volatile var name = "download"
@@ -120,10 +122,10 @@ object Downloads {
 
         fun done(): Long = if (status == DONE) total.coerceAtLeast(0) else synchronized(segs) { segs.sumOf { it.pos - it.start } }
 
-        fun item() = Item(id, name, url, status, done(), total, created, finished, speed, error, mime, uri, path, insecure, incognito)
+        fun item() = Item(id, name, if (incognito) "" else url, status, done(), total, created, finished, speed, error, mime, uri, path, insecure, incognito)
 
         fun toJson(positions: LongArray? = null): JSONObject = JSONObject().apply {
-            put("id", id); put("url", url); put("ua", ua); put("cookie", if (incognito) "" else cookie); put("incognito", incognito); put("referer", referer)
+            put("id", id); put("url", if (incognito) "" else url); put("ua", ua); put("jar", jar); put("cookie", if (incognito) "" else cookie); put("incognito", incognito); put("referer", if (incognito) "" else referer)
             put("mime", mime); put("name", name); put("total", total); put("etag", etag); put("lastMod", lastMod)
             put("ranges", ranges); put("planned", planned); put("status", status); put("error", error)
             put("created", created); put("finished", finished); put("uri", uri); put("path", path)
@@ -139,7 +141,7 @@ object Downloads {
 
         companion object {
             fun fromJson(o: JSONObject) = Dl(o.getLong("id"), o.getString("url")).apply {
-                ua = o.optString("ua"); cookie = o.optString("cookie"); incognito = o.optBoolean("incognito"); referer = o.optString("referer")
+                ua = o.optString("ua"); cookie = o.optString("cookie"); incognito = o.optBoolean("incognito"); jar = o.optBoolean("jar"); referer = o.optString("referer")
                 mime = o.optString("mime"); name = o.optString("name", "download"); total = o.optLong("total", -1)
                 etag = o.optString("etag"); lastMod = o.optString("lastMod"); ranges = o.optBoolean("ranges")
                 planned = o.optBoolean("planned"); status = o.optInt("status"); error = o.optString("error")
@@ -189,6 +191,8 @@ object Downloads {
             if (isMain) {
                 // A download that was running when the process died continues.
                 found.values.forEach { if (it.status == RUNNING) it.status = QUEUED }
+                // An unfinished incognito download has no address after a restart: nothing to continue, nothing to keep.
+                found.values.filter { it.incognito && it.status != DONE }.forEach { d -> found.remove(d.id); stateFile(ctx, d.id).delete(); partFile(ctx, d.id).delete() }
                 // .part files without state belong to nothing.
                 dir(ctx).listFiles()?.forEach { f ->
                     val id = f.name.substringBefore('.').toLongOrNull()
@@ -248,12 +252,12 @@ object Downloads {
             }
             url.startsWith("http://") || url.startsWith("https://") -> {
                 val cookie = try { CookieManager.getInstance().getCookie(url) ?: "" } catch (e: Exception) { "" }
-                if (isMainProcess(act)) enqueue(act.applicationContext, url, ua, cookie, referer ?: "", name, mime ?: "")
+                if (isMainProcess(act)) enqueue(act.applicationContext, url, ua, cookie, referer ?: "", name, mime ?: "", jar = true)
                 else act.sendBroadcast(Intent(act, DownloadReceiver::class.java).setAction(ACTION_ADD)
                     .putExtra("url", url).putExtra("ua", ua).putExtra("cookie", cookie).putExtra("referer", referer ?: "")
                     .putExtra("name", name).putExtra("mime", mime ?: "")
                     // Incognito cookies stay in memory; a profile's download may keep its cookie for a resume.
-                    .putExtra("incognito", Profile.slot == 0))
+                    .putExtra("incognito", Profile.incognitoProcess))
                 toast(act, "Downloading $name")
             }
             else -> toast(act, "Cannot download this link")
@@ -291,6 +295,11 @@ object Downloads {
     }
 
     fun open(ctx: Context, item: Item) {
+        if (ctx is Activity && WebRules.isAppPackage(item.name, item.mime)) DownloadGuard.askOpen(ctx, item) { openNow(ctx, item) }
+        else openNow(ctx, item)
+    }
+
+    private fun openNow(ctx: Context, item: Item) {
         val uri = uriFor(ctx, item) ?: run { toast(ctx, "File not found"); return }
         try {
             ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeOf(item.name, item.mime))
@@ -360,7 +369,7 @@ object Downloads {
 
     // ------------------------------------------------------------------ queue
 
-    internal fun enqueue(ctx: Context, url: String, ua: String, cookie: String, referer: String, name: String, mime: String, incognito: Boolean = false) = io.execute {
+    internal fun enqueue(ctx: Context, url: String, ua: String, cookie: String, referer: String, name: String, mime: String, incognito: Boolean = false, jar: Boolean = false) = io.execute {
         ensure(ctx)
         // Same file already queued, running or paused: continue that one instead of a second copy.
         items.values.firstOrNull { it.url == url && (it.status == QUEUED || it.status == RUNNING || it.status == PAUSED) }?.let { old ->
@@ -370,7 +379,7 @@ object Downloads {
             return@execute
         }
         val d = Dl(newId(), url).apply {
-            this.ua = ua; this.cookie = cookie; this.incognito = incognito; this.referer = referer; this.name = sanitize(name); this.mime = mime
+            this.ua = ua; this.cookie = cookie; this.incognito = incognito; this.jar = jar; this.referer = referer; this.name = sanitize(name); this.mime = mime
             created = System.currentTimeMillis(); insecure = url.startsWith("http://")
         }
         items[d.id] = d
@@ -739,10 +748,13 @@ object Downloads {
             else -> null
         }
 
-        /** Opens [d.url] following up to 8 redirects (also between http and https). */
+        /**
+         * Opens [d.url] following up to 8 redirects (also between http and https). The cookie taken from the tab only goes to
+         * the first address (or its https twin); other hops get what the cookie store has for them, when it is the right one.
+         */
         private fun connect(range: String?, ifRange: String?): HttpURLConnection {
             var u = URL(d.url)
-            val firstHost = u.host
+            val first = WebRules.parse(d.url)
             var hops = 0
             while (true) {
                 val c = (u.openConnection() as HttpURLConnection).apply {
@@ -751,8 +763,11 @@ object Downloads {
                     readTimeout = 30_000
                     setRequestProperty("User-Agent", d.ua)
                     setRequestProperty("Accept-Encoding", "identity")
-                    if (d.cookie.isNotEmpty() && u.host == firstHost) setRequestProperty("Cookie", d.cookie)
-                    if (d.referer.isNotEmpty()) setRequestProperty("Referer", d.referer)
+                    val at = WebRules.parse(u.toString())
+                    val own = first != null && at != null && (at.origin == first.origin || at.host == first.host && first.scheme == "http" && first.port == 80 && at.scheme == "https" && at.port == 443)
+                    val cookie = if (own) d.cookie else if (d.jar) try { CookieManager.getInstance().getCookie(u.toString()).orEmpty() } catch (e: Exception) { "" } else ""
+                    if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
+                    WebRules.referer(d.referer, u.toString()).takeIf { it.isNotEmpty() }?.let { setRequestProperty("Referer", it) }
                     if (range != null) setRequestProperty("Range", range)
                     if (ifRange != null) setRequestProperty("If-Range", ifRange)
                 }
@@ -831,10 +846,10 @@ object Downloads {
     }
 
     /** A file written by this or the incognito process (data: or blob:) becomes a finished download. */
-    internal fun adopt(ctx: Context, id: Long, name: String, mime: String, url: String) {
+    internal fun adopt(ctx: Context, id: Long, name: String, mime: String, url: String, incognito: Boolean = Profile.incognitoProcess) {
         if (!isMainProcess(ctx)) {
             ctx.sendBroadcast(Intent(ctx, DownloadReceiver::class.java).setAction(ACTION_ADOPT)
-                .putExtra("id", id).putExtra("name", name).putExtra("mime", mime).putExtra("url", url))
+                .putExtra("id", id).putExtra("name", name).putExtra("mime", mime).putExtra("url", if (incognito) "" else url).putExtra("incognito", incognito))
             return
         }
         io.execute {
@@ -842,7 +857,7 @@ object Downloads {
             val part = partFile(ctx, id)
             if (!part.isFile) return@execute
             val d = Dl(id, url).apply {
-                this.name = sanitize(name); this.mime = mime; total = part.length(); planned = true
+                this.name = sanitize(name); this.mime = mime; this.incognito = incognito; total = part.length(); planned = true
                 created = System.currentTimeMillis(); status = RUNNING
             }
             items[id] = d
@@ -949,7 +964,8 @@ next();}).catch(function(e){B.fail(t,String(e))});})(${q(url)},${q(token)},${q(n
         if (want.isNotEmpty()) try { act.requestPermissions(want.toTypedArray(), REQ_PERMISSION) } catch (e: Exception) {}
     }
 
-    internal fun toast(ctx: Context, msg: String) = main.post { Toast.makeText(ctx.applicationContext, msg, Toast.LENGTH_SHORT).show() }
+    /** Notice bar of the open screen; a system toast only when no screen of Ferrow is open. */
+    internal fun toast(ctx: Context, msg: String) = main.post { if (!Notice.onScreen(msg)) Toast.makeText(ctx.applicationContext, msg, Toast.LENGTH_SHORT).show() }
 
     fun mimeOf(name: String, mime: String): String {
         val ext = name.substringAfterLast('.', "").lowercase()
@@ -986,16 +1002,5 @@ next();}).catch(function(e){B.fail(t,String(e))});})(${q(url)},${q(token)},${q(n
         return null
     }
 
-    /** No folders, no `..`, no control or reserved characters, at most 120 characters. */
-    fun sanitize(raw: String): String {
-        var n = raw.substringAfterLast('/').substringAfterLast('\\')
-        n = n.filter { it >= ' ' && it != '\u007f' && it !in "<>:\"|?*" }
-        n = n.replace("..", ".").trim().trim('.', ' ')
-        if (n.isBlank()) n = "download"
-        if (n.length > 120) {
-            val ext = n.substringAfterLast('.', "").take(10)
-            n = if (ext.isNotEmpty() && ext.length < n.length) n.take(119 - ext.length) + "." + ext else n.take(120)
-        }
-        return n
-    }
+    fun sanitize(raw: String): String = WebRules.fileName(raw)
 }

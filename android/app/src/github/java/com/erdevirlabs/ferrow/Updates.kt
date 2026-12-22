@@ -98,9 +98,12 @@ object Updates {
         return listOf("ferrow-$v-$abi.apk", "ferrow-$v-universal.apk").firstOrNull { it in rel.assets }
     }
 
+    private class UnsignedException : Exception()
+
     private fun download(act: Activity, ui: Ui, rel: Release, beforeInstall: () -> Unit) {
         val name = apkName(rel)
         val sumsUrl = rel.assets["SHA256SUMS.txt"]
+        val sigUrl = rel.assets["SHA256SUMS.txt.sig"]
         if (name == null || sumsUrl == null) { fail(act, "This release has no APK for your phone."); return }
         val bar = ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; isIndeterminate = true }
         val box = LinearLayout(act).apply { setPadding(ui.dp(24), ui.dp(16), ui.dp(24), 0); addView(bar, LinearLayout.LayoutParams(-1, -2)) }
@@ -111,7 +114,10 @@ object Updates {
             val dir = File(act.cacheDir, "update").apply { deleteRecursively(); mkdirs() }
             val apk = File(dir, name)
             val err = try {
-                val want = get(sumsUrl).lines().map { it.trim().split(Regex("\\s+")) }
+                // The checksums count only with the signature of the release key, which GitHub does not have.
+                val sums = get(sumsUrl)
+                if (sigUrl == null || !Native.releaseSums(sums, get(sigUrl))) throw UnsignedException()
+                val want = sums.lines().map { it.trim().split(Regex("\\s+")) }
                     .firstOrNull { it.size >= 2 && it.last().removePrefix("*") == name }?.first()?.lowercase()
                     ?: throw IllegalStateException("no checksum for $name")
                 val md = MessageDigest.getInstance("SHA-256")
@@ -137,6 +143,8 @@ object Updates {
                 null
             } catch (e: InterruptedException) {
                 ""
+            } catch (e: UnsignedException) {
+                "This release is not signed by Ferrow. It was not installed."
             } catch (e: SecurityException) {
                 "The download is damaged (checksum mismatch). Try again later."
             } catch (e: Exception) {

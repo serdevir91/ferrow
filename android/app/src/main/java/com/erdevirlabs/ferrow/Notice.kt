@@ -1,6 +1,8 @@
 package com.erdevirlabs.ferrow
 
 import android.app.Activity
+import android.app.Application
+import android.os.Bundle
 import android.text.TextUtils
 import android.view.ActionMode
 import android.view.Gravity
@@ -9,6 +11,7 @@ import android.view.View
 import android.view.Window
 import android.widget.FrameLayout
 import android.widget.TextView
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
 /**
@@ -25,7 +28,7 @@ class Notice private constructor(private val act: Activity, private val ui: Ui) 
     private val bar = TextView(act).apply {
         textSize = 13.5f
         setTextColor(ui.pal.fg)
-        setSingleLine()
+        maxLines = 2
         ellipsize = TextUtils.TruncateAt.END
         gravity = Gravity.CENTER
         setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8))
@@ -49,8 +52,8 @@ class Notice private constructor(private val act: Activity, private val ui: Ui) 
         }
     }
 
-    fun show(text: String) {
-        if (act.isFinishing) return
+    fun show(text: String, ms: Long = 2000) {
+        if (act.isFinishing || act.isDestroyed) return
         act.window.decorView.removeCallbacks(hideTask)
         // setContentView (layout change) empties the content view: put the bar back on top.
         if (bar.parent !== host) {
@@ -62,7 +65,7 @@ class Notice private constructor(private val act: Activity, private val ui: Ui) 
         bar.bringToFront()
         bar.text = text
         bar.animate().cancel()
-        if (!shown) {
+        if (bar.visibility != View.VISIBLE) { // else it turns around where the exit left it
             bar.alpha = 0f
             bar.translationY = -ui.dp(24).toFloat()
             bar.scaleX = 0.96f
@@ -70,7 +73,7 @@ class Notice private constructor(private val act: Activity, private val ui: Ui) 
         bar.visibility = View.VISIBLE
         shown = true
         bar.animate().alpha(1f).translationY(0f).scaleX(1f).setDuration(380).setInterpolator(Motion.spring).withEndAction(null).start()
-        act.window.decorView.postDelayed(hideTask, 2000)
+        act.window.decorView.postDelayed(hideTask, ms)
     }
 
     fun hide() {
@@ -85,8 +88,52 @@ class Notice private constructor(private val act: Activity, private val ui: Ui) 
     companion object {
         private val all = WeakHashMap<Activity, Notice>()
 
-        fun of(act: Activity, ui: Ui): Notice = all.getOrPut(act) { Notice(act, ui) }
+        /** The bar holds its activity, so the entry goes when the activity is destroyed (the weak key alone would never free it). */
+        fun of(act: Activity, ui: Ui): Notice {
+            all[act]?.let { return it }
+            val n = Notice(act, ui)
+            if (act.isDestroyed) return n
+            all[act] = n
+            act.application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityDestroyed(a: Activity) {
+                    if (a !== act) return
+                    all.remove(act)
+                    act.application.unregisterActivityLifecycleCallbacks(this)
+                }
+                override fun onActivityCreated(a: Activity, b: Bundle?) {}
+                override fun onActivityStarted(a: Activity) {}
+                override fun onActivityResumed(a: Activity) {}
+                override fun onActivityPaused(a: Activity) {}
+                override fun onActivityStopped(a: Activity) {}
+                override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
+            })
+            return n
+        }
 
-        fun show(act: Activity, ui: Ui, text: String) = of(act, ui).show(text)
+        private var screen = WeakReference<Activity>(null)
+        private val uis = WeakHashMap<Activity, WeakReference<Ui>>()
+
+        /** Every screen's [Ui] registers here, so that a message from the background finds the open screen. */
+        fun known(ui: Ui) { uis[ui.ctx] = WeakReference(ui) }
+
+        /** From FerrowApp: keeps track of the screen the user sees. */
+        val watcher = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(a: Activity) { screen = WeakReference(a) }
+            override fun onActivityStopped(a: Activity) { if (screen.get() === a) screen.clear() }
+            override fun onActivityCreated(a: Activity, b: Bundle?) {}
+            override fun onActivityStarted(a: Activity) {}
+            override fun onActivityPaused(a: Activity) {}
+            override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
+            override fun onActivityDestroyed(a: Activity) {}
+        }
+
+        /** Main thread. False = no screen of Ferrow is open. */
+        fun onScreen(text: String): Boolean {
+            val act = screen.get()?.takeIf { !it.isFinishing && !it.isDestroyed } ?: return false
+            show(act, uis[act]?.get() ?: return false, text)
+            return true
+        }
+
+        fun show(act: Activity, ui: Ui, text: String) { if (!act.isDestroyed) of(act, ui).show(text) }
     }
 }
