@@ -77,7 +77,7 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
     /** Awake WebViews; 0 = unlimited (tabs never reload when switching). */
     var maxLive by int("maxLive", 0)
     var restoreTabs by bool("restoreTabs", true)
-    /** Back gesture from the left screen edge goes forward (Android 14+ gesture navigation). */
+    /** Back gesture from the right screen edge goes forward (Android 14+ gesture navigation); off = both edges go back. */
     var edgeForward by bool("edgeForward", true)
     /** Blocked-count button inside the address field; off by default (the menu card shows the count). */
     var shieldInAddress by bool("shieldInAddress", false)

@@ -180,6 +180,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         p = Prefs(this, incognito)
         pal = Ui.applyTheme(this, p, incognito)
         super.onCreate(savedInstanceState)
+        if (!incognito && handOver(savedInstanceState)) return
         if (incognito && !p.incognitoScreenshots) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         Stats.init(applicationContext, persist = !incognito)
         Extensions.load(this)
@@ -232,6 +233,32 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         if (!autoMode && retained == null && !incognito && Profile.isDefault) Updates.cleanup(this)
         Motion.fadeIn(this) // theme or accent change: the old look fades out
         if (savedInstanceState == null) signInRequest(intent)
+    }
+
+    /** This window only passed its link on to the real one (see [handOver]) and was never set up. */
+    private var handedOver = false
+
+    /**
+     * One window per profile. Android starts another one inside the task of an app that opens a link without NEW_TASK, or
+     * on top of an open settings screen. Two windows keep two tab lists and save them over each other: tabs opened in one
+     * were gone and an old tab was back on screen when the other one showed. So the link goes to the window that is there.
+     */
+    private fun handOver(saved: Bundle?): Boolean {
+        @Suppress("DEPRECATION") if (lastNonConfigurationInstance != null) { mainWindow = java.lang.ref.WeakReference(this); return false }
+        val ownTask = try {
+            (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).appTasks.any {
+                @Suppress("DEPRECATION") (if (Build.VERSION.SDK_INT >= 29) it.taskInfo.taskId else it.taskInfo.id) == taskId
+            }
+        } catch (e: Exception) { true }
+        val other = mainWindow?.get()?.takeIf { it !== this && !it.isFinishing && !it.isDestroyed }
+        if (ownTask && other == null) { mainWindow = java.lang.ref.WeakReference(this); return false }
+        // Brought back by Android with the intent that once started it: that link is a saved tab already.
+        val old = saved != null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        val i = if (old) Intent(Intent.ACTION_MAIN) else Intent(intent)
+        handedOver = true
+        finish()
+        startActivity(i.setClass(this, javaClass).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        return true
     }
 
     /** Web address another app asks to open; other schemes (file:, content:, javascript:) are refused. */
@@ -1569,7 +1596,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
 
     private var lastBackAt = 0L
 
-    /** Left-edge back gesture: page forward (panels and the keyboard still close first). */
+    /** Right-edge back gesture: page forward (panels and the keyboard still close first). */
     private fun goForwardEdge() {
         val v = tabs.getOrNull(active)?.view
         when {
@@ -1612,8 +1639,9 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         sh.title("Swipe to go back and forward", null, R.drawable.ic_forward)
         sh.note("Swipe in from the left edge of the screen to go back.")
         sh.note("Swipe in from the right edge to go forward.")
-        sh.note("Change this in Settings, Layout.")
+        sh.note("Change this in Settings, Toolbar.")
         sh.button("Got it", primary = true) { sh.dismiss() }
+        sh.button("Make both edges go back") { p.edgeForward = false; sh.dismiss() }
         sh.show()
     }
 
@@ -1633,9 +1661,43 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         tabs.add(at, t)
         if (background) {
             if (at <= active) active++
+            loadBehind(t)
             refreshChrome()
         } else switchTo(at)
         return t
+    }
+
+    /** Loads a tab that is not on screen; with little memory left it loads when it is shown, as a sleeping tab does. */
+    private fun loadBehind(tab: Tab) {
+        if (memoryLow()) return
+        tab.lastUsed = System.nanoTime()
+        val v = wake(tab)
+        // Not in the window yet: without a size the page would be laid out for a screen of width 0.
+        val w = container.width
+        val h = container.height
+        if (w > 0 && h > 0) {
+            v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+            v.layout(0, 0, w, h)
+        }
+        enforceLiveLimit()
+    }
+
+    /**
+     * A tab opened in the background whose link needs the screen (video player, PDF viewer, another app) must not cover
+     * the page being read: it sleeps and loads when it is shown. False when [tab] is no such tab
+     * or already shows a page ([media]: that page is only the video file itself).
+     */
+    private fun waitUntilShown(tab: Tab, view: WebView, media: Boolean = false): Boolean {
+        if (tab.view !== view || tabs.getOrNull(active) === tab || tab.popupFrom != null) return false
+        val pages = view.copyBackForwardList()
+        if (if (media) pages.size > 1 else pages.size > 0 && pages.currentItem?.url != "about:blank") return false
+        main.post {
+            if (tab.view !== view) return@post
+            hibernate(tab)
+            tab.state = null // from the start: the link itself, not the empty page it left
+            if (tabs.getOrNull(active) === tab) switchTo(active) else refreshChrome()
+        }
+        return true
     }
 
     override fun closeTab(index: Int) {
@@ -1878,6 +1940,14 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             }
         } catch (e: Throwable) {
             Log.w(TAG, "thumbnail failed", e)
+        }
+    }
+
+    /** A site that sets no background of its own counts on white: its black text cannot be read on the dark theme's colour. */
+    private fun paper(view: WebView, url: String) {
+        if (p.darkenPages) return // the engine turns the text light instead
+        view.evaluateJavascript("getComputedStyle(document.documentElement).colorScheme.includes('dark')&&matchMedia('(prefers-color-scheme: dark)').matches") { dark ->
+            if (dark == "false" && pageUrl[view] == url) view.setBackgroundColor(android.graphics.Color.WHITE)
         }
     }
 
@@ -2182,10 +2252,11 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         Downloads.attach(this)
         setDownloadListener { url, ua, disposition, mime, _ ->
             if (p.videoPlayer && (mime?.lowercase() in HLS_TYPES || (Uri.parse(url).path ?: "").lowercase().endsWith(".m3u8"))) {
-                openPlayer(tab, JSONObject().put("src", url).put("title", Uri.parse(url).lastPathSegment ?: ""))
+                if (!waitUntilShown(tab, this)) openPlayer(tab, JSONObject().put("src", url).put("title", Uri.parse(url).lastPathSegment ?: ""))
                 return@setDownloadListener
             }
             if (p.pdfViewer && (url.startsWith("http://") || url.startsWith("https://")) && PdfActivity.isPdf(url, mime, disposition)) {
+                if (waitUntilShown(tab, this)) return@setDownloadListener
                 openPdf(url, ua, disposition, pageUrl[this])
                 afterDownload(tab, this, url)
                 return@setDownloadListener
@@ -2215,7 +2286,8 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 pageUrl[view] = url
-                pwUi.hide()
+                view.setBackgroundColor(pal.bg)
+                if (tabs.getOrNull(active) === tab) pwUi.hide()
                 pwUi.pageStarted(view)
                 if (WebRules.isWeb(url)) tab.mainUrl = url
                 tab.loads++
@@ -2252,7 +2324,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             override fun onPageCommitVisible(view: WebView, url: String) {
                 if (showError(view, url)) { if (tabs.getOrNull(active) === tab) hideHome(); return }
                 injectCosmetics(view, url); injectExtensions(view, url)
-                if (url.startsWith("http")) view.evaluateJavascript(TAP_JS, null)
+                if (url.startsWith("http")) { view.evaluateJavascript(TAP_JS, null); paper(view, url) }
                 if (tabs.getOrNull(active) === tab && !url.startsWith(HOME)) hideHome()
             }
 
@@ -2268,8 +2340,8 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 tab.broken = failed
                 if (!failed) { injectCosmetics(view, url); injectExtensions(view, url) }
                 if (!failed && url.startsWith("http")) { pwUi.inject(view, url); view.evaluateJavascript(TAP_JS, null) }
-                if (!failed && url.startsWith("http") && p.videoPlayer && !tab.pagePlaysVideo && tab.playerUrl != url && tabs.getOrNull(active) === tab)
-                    view.evaluateJavascript(MEDIA_DOC_JS) { r -> if (r == "1" && tab.view === view) { tab.playerUrl = url; openPlayer(tab, JSONObject().put("src", url).put("title", Uri.parse(url).lastPathSegment ?: ""), fromDoc = true) } }
+                if (!failed && url.startsWith("http") && p.videoPlayer && !tab.pagePlaysVideo && tab.playerUrl != url)
+                    view.evaluateJavascript(MEDIA_DOC_JS) { r -> if (r == "1" && tab.view === view && !waitUntilShown(tab, view, media = true) && tabs.getOrNull(active) === tab) { tab.playerUrl = url; openPlayer(tab, JSONObject().put("src", url).put("title", Uri.parse(url).lastPathSegment ?: ""), fromDoc = true) } }
                 tab.loading = false
                 tab.httpRetry = ""
                 if (WebRules.isHttps(url)) tab.httpFrom = ""
@@ -2354,7 +2426,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                     // By the page, not loadUrl: then the address stays the old page's until the new one is there.
                     req.isForMainFrame -> ({ to -> view.evaluateJavascript("location.href=${JSONObject.quote(to)}", null) })
                     else -> null
-                })
+                }) else if (from == null && req.isForMainFrame) waitUntilShown(tab, view)
                 if (from != null) main.post { dropEmpty(tab) }
                 return true
             }
@@ -2696,8 +2768,11 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         }
         val i = tabs.indexOf(from)
         val at = if (i >= 0) i + 1 else tabs.size
+        val stay = tabs.getOrNull(active) !== from // the user went on to another tab while the pop-up was checked
         tabs.add(at, t)
-        switchTo(at)
+        if (!stay) { switchTo(at); return }
+        if (at <= active) active++
+        refreshChrome()
     }
 
     @Deprecated("Simple activity results")
@@ -2748,6 +2823,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     }
 
     override fun onDestroy() {
+        if (handedOver) { super.onDestroy(); return }
         Sync.removeListener(syncItems)
         video.hidePlayer()
         dying.forEach { it.destroy() }
@@ -2826,6 +2902,8 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     override fun runAction(a: Action) = run(a, rootView)
 
     companion object {
+        /** The window of this process (one profile = one process), see [handOver]. */
+        private var mainWindow: java.lang.ref.WeakReference<MainActivity>? = null
         const val TAG = "Ferrow"
         const val HOME = "file:///android_asset/home.html"
         private const val REQ_FILE = 7

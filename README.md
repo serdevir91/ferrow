@@ -2,7 +2,7 @@
 
 A fast, light browser with a Rust core and built-in ad and tracker blocking.
 
-> **Status: 0.0.27 beta.** Ferrow is early software. Expect bugs and missing features.
+> **Status: 0.0.28 beta.** Ferrow is early software. Expect bugs and missing features.
 > Download from [Releases](https://github.com/serdevir91/ferrow/releases).
 
 Ferrow uses the engine that is already on your device: Android System WebView on Android,
