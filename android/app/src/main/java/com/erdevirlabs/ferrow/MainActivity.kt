@@ -110,6 +110,8 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
 
     // Browser chrome; rebuilt when the layout settings change. [container] holds the WebViews and survives rebuilds.
     private lateinit var container: FrameLayout
+    /** Disc of "pull down to refresh", over the page. */
+    private lateinit var refresher: PullRefresh
     /** [container] with the native new tab page ([home]) over it. */
     private lateinit var pageArea: FrameLayout
     private var home: HomeView? = null
@@ -302,7 +304,11 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         layoutKey = Prefs.layoutKey(p)
         (container.parent as? ViewGroup)?.removeView(container)
         home?.flush(); home = null
-        pageArea = FrameLayout(this).apply { addView(container, FrameLayout.LayoutParams(-1, -1)) }
+        refresher = PullRefresh(ui)
+        pageArea = FrameLayout(this).apply {
+            addView(container, FrameLayout.LayoutParams(-1, -1))
+            addView(refresher, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        }
         tabCounters.clear(); reloadButtons.clear(); starButtons.clear()
         suggest?.dismiss()
 
@@ -1797,7 +1803,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         pwUi.hide()
         if (index !in tabs.indices) return
         tabs.getOrNull(active)?.let { if (it !== tabs[index]) captureThumb(it) }
-        if (tabs.getOrNull(active) !== tabs[index]) { sitePerms.leave(); appLinks.leave(); jsDialogs.leave() }
+        if (tabs.getOrNull(active) !== tabs[index]) { refresher.drop(); sitePerms.leave(); appLinks.leave(); jsDialogs.leave() }
         closeFind()
         if (address.hasFocus()) hideKeyboard()
         active = index
@@ -2249,6 +2255,11 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
         applySettings(this, tab)
+        pull = object : PageView.Pull {
+            override fun start() = p.pullRefresh && onScreen(tab) && !refresher.busy && !finding && !video.active && WebRules.isWeb(tab.url)
+            override fun move(px: Float) = refresher.pull(px)
+            override fun end(up: Boolean) { if (!up) refresher.back() else if (refresher.release()) reload() }
+        }
         Downloads.attach(this)
         setDownloadListener { url, ua, disposition, mime, _ ->
             if (p.videoPlayer && (mime?.lowercase() in HLS_TYPES || (Uri.parse(url).path ?: "").lowercase().endsWith(".m3u8"))) {
@@ -2486,6 +2497,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 tab.progress = pr
                 if (tabs.getOrNull(active) !== tab) return
                 showProgress(tab, animate = true)
+                if (pr == 100) refresher.done()
                 if (pr == 100 || pr % 25 == 0) showAddress(tab)
             }
 

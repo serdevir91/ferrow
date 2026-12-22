@@ -41,9 +41,79 @@ class PageView(ctx: Context, private val incognito: Boolean) : WebView(ctx) {
     private var downX = 0f
     private var downY = 0f
 
-    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+    // ------------------------------------------------------------ pull down to refresh
+
+    /** What a pull at the top of the page does; [start] is asked once per pull. */
+    interface Pull {
+        fun start(): Boolean
+        fun move(px: Float)
+        /** [up]: the finger was lifted; false: the gesture was taken away. */
+        fun end(up: Boolean)
+    }
+
+    var pull: Pull? = null
+    private var single = false // one finger, gesture began at the top of the page
+    private var lastX = 0f
+    private var lastY = 0f
+    private var topY = NO // finger place where the page could not scroll up any further
+    private var pullY = NO // finger place where the pull began
+
+    /**
+     * The page tells when it has nothing left to scroll: that also covers pages that scroll in an inner box and pages that
+     * use the drag themselves (maps, games). Only near the start of the gesture: a long scroll that ends at the top is no pull.
+     */
+    override fun onOverScrolled(x: Int, y: Int, clampedX: Boolean, clampedY: Boolean) {
+        super.onOverScrolled(x, y, clampedX, clampedY)
+        if (pull == null || !single || !clampedY || topY != NO || scrollY > 0) return
+        val dy = lastY - downY
+        if (dy <= 0 || dy > 72 * resources.displayMetrics.density || abs(lastX - downX) > dy) return
+        topY = lastY
+        // `overscroll-behavior` on the page itself: it has its own pull gesture or wants none (as in Chrome).
+        evaluateJavascript("[document.documentElement,document.body].some(function(e){return e&&getComputedStyle(e).overscrollBehaviorY!='auto'})") {
+            if (it == "true") { single = false; if (pullY != NO) { pullY = NO; pull?.end(false) } }
+        }
+    }
+
+    /** True when the event belongs to a pull and the page must not see it. */
+    private fun pulled(e: MotionEvent): Boolean {
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y }
+            MotionEvent.ACTION_DOWN -> { single = scrollY <= 0; topY = NO; pullY = NO }
+            MotionEvent.ACTION_POINTER_DOWN -> { single = false; if (pullY != NO) { pullY = NO; pull?.end(false); return true } }
+            MotionEvent.ACTION_MOVE -> {
+                if (pullY == NO) {
+                    if (!single || topY == NO || e.y - topY < slop) return false
+                    if (pull?.start() != true) { single = false; return false }
+                    pullY = e.y
+                    resend(e, MotionEvent.ACTION_CANCEL)
+                }
+                if (e.y < pullY) { // back up: the page goes on with the finger
+                    pullY = NO; topY = NO; single = false
+                    pull?.end(false)
+                    resend(e, MotionEvent.ACTION_DOWN)
+                } else pull?.move(e.y - pullY)
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (pullY != NO) {
+                pullY = NO; single = false
+                pull?.end(e.actionMasked == MotionEvent.ACTION_UP)
+                return true
+            } else single = false
+        }
+        return false
+    }
+
+    private fun resend(e: MotionEvent, action: Int) {
+        val c = MotionEvent.obtain(e)
+        c.action = action
+        super.dispatchTouchEvent(c)
+        c.recycle()
+    }
+
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) { downX = e.x; downY = e.y }
+        lastX = e.x; lastY = e.y
+        if (pulled(e)) return true
+        when (e.actionMasked) {
             MotionEvent.ACTION_UP -> {
                 touchedAt = SystemClock.uptimeMillis()
                 if (abs(e.x - downX) <= slop && abs(e.y - downY) <= slop) mayPlay = true
@@ -78,6 +148,7 @@ class PageView(ctx: Context, private val incognito: Boolean) : WebView(ctx) {
             view.evaluateJavascript("location.origin") { done(text(it).takeIf(WebRules::isWeb)) }
         }
 
+        private const val NO = Float.NEGATIVE_INFINITY
         private const val TOUCH_MS = 8000L
         private const val PLAY_STREAMS_JS = "void(function(){var n=0,t=setInterval(function(){" +
             "document.querySelectorAll('video[autoplay],audio[autoplay]').forEach(function(m){if(m.srcObject&&m.paused)m.play().catch(function(){})});" +

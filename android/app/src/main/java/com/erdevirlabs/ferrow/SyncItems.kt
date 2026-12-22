@@ -19,7 +19,7 @@ object SyncPrefs {
         "addressTop" to false, "tabStrip" to true, "bottomBar" to false,
         "rowButtons" to Prefs.DEFAULT_ROW.joinToString(",") { it.name }, "barButtons" to Prefs.DEFAULT_BAR.joinToString(",") { it.name },
         "swipeTabs" to true, "engine" to Engine.GOOGLE.name, "homeUrl" to "", "textZoom" to 100, "darkenPages" to false,
-        "desktopDefault" to false, "adblock" to true, "block3pCookies" to true, "restoreTabs" to true, "edgeForward" to true,
+        "desktopDefault" to false, "adblock" to true, "block3pCookies" to true, "restoreTabs" to true, "edgeForward" to true, "pullRefresh" to true,
         "shieldInAddress" to false, "videoPlayer" to true, "pdfViewer" to true, "blockTapAds" to true, "newTabNext" to true,
         "savePasswords" to true, "dlConnections" to 4, "suggestions" to true, "remoteSuggestions" to true,
         "incognitoScreenshots" to false, "autoUpdate" to true,

@@ -79,6 +79,8 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
     var restoreTabs by bool("restoreTabs", true)
     /** Back gesture from the right screen edge goes forward (Android 14+ gesture navigation); off = both edges go back. */
     var edgeForward by bool("edgeForward", true)
+    /** Pulling down at the top of a page loads it again. */
+    var pullRefresh by bool("pullRefresh", true)
     /** Blocked-count button inside the address field; off by default (the menu card shows the count). */
     var shieldInAddress by bool("shieldInAddress", false)
     /** Full-screen videos and video links open in Ferrow's own player. */

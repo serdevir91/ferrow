@@ -307,6 +307,7 @@ open class SettingsActivity : Activity() {
                 rows.link("Bottom toolbar buttons", p.barButtons.joinToString(" · ") { it.label }) { editButtons(false) }
                 next("Gestures")
                 rows.toggle("Swipe toolbar to switch tabs", "Swipe left or right on the toolbar; swipe toward the page opens the tab manager", p.swipeTabs) { p.swipeTabs = it }
+                rows.toggle("Pull down to refresh", "At the top of a page, pull down to load it again", p.pullRefresh) { p.pullRefresh = it }
                 rows.segments("Swipe from the screen edge", listOf("back" to "Both go back", "forward" to "Right goes forward"), if (p.edgeForward) "forward" else "back",
                     "The left edge always goes back. Forward needs gesture navigation on Android 14 or newer") { p.edgeForward = it == "forward" }
             }
