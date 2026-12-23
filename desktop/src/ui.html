@@ -46,7 +46,6 @@ body[data-role=strip] #strip{display:flex}
 @keyframes pop{0%{transform:scale(.6);opacity:0}100%{transform:none;opacity:1}}
 /* A changed number or state: a small nudge that never hides the element. */
 @keyframes tick{40%{transform:scale(1.12)}}
-@keyframes spin{to{transform:rotate(1turn)}}
 @keyframes slidein{from{opacity:0;transform:translateX(var(--from,-10px))}}
 .tick{animation:tick .25s var(--spring)}
 /* Horizontal tabs (top or bottom). */
@@ -68,10 +67,10 @@ transition:background-color .25s var(--ease),color .25s var(--ease),box-shadow .
 #tabs.v .tab.closing{height:0;margin:0 0 -2px;transform:translateX(-10px)}
 .tab.sleep span{opacity:.6;font-style:italic}
 .tab span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* Slot before the title. While a page loads it opens for a small ring; quick loads do not open it. */
+/* Slot before the title. While a page loads it opens for a small globe; quick loads do not open it. */
 .tab .lead{display:grid;place-items:center;width:0;height:14px;margin-right:-6px;opacity:0;overflow:hidden;flex:none;transition:width var(--t2) var(--ease),margin var(--t2) var(--ease),opacity var(--t1) var(--ease)}
-.tab.loading .lead{width:14px;margin-right:0;opacity:1;transition-delay:.15s}
-.tab.icon .lead{width:16px;height:16px;margin-right:0;opacity:1}
+.tab.loading .lead{width:20px;margin:0 -2px;opacity:1;transition-delay:.15s}
+.tab.icon .lead{width:20px;height:16px;margin:0 -2px;opacity:1}
 .tab .fav{grid-area:1/1;width:16px;height:16px;border-radius:4px;object-fit:contain;opacity:0;transform:scale(.7);transition:opacity var(--t2) var(--ease),transform var(--t2) var(--ease)}
 .tab.icon .fav{opacity:1;transform:none}
 .tab.icon.loading .fav{opacity:0;transform:scale(.7);transition-delay:.15s}
@@ -80,8 +79,15 @@ transition:background-color .25s var(--ease),color .25s var(--ease),box-shadow .
 .tab.sleep .fav{filter:grayscale(1);opacity:.6}
 /* The tab the pointer carries; the others slide out of its way (syncTabs). */
 .tab.carry{z-index:5;pointer-events:none;transition:none;box-shadow:0 8px 20px -10px #000a}
-.tab .spin{grid-area:1/1;width:12px;height:12px;border-radius:50%;border:2px solid color-mix(in srgb,var(--muted) 35%,transparent);border-top-color:var(--accent)}
-.tab.loading .spin{animation:spin .8s linear infinite}
+/* Loading sign = the Ferrow mark: the globe turns while its arrow goes round it (behind it at the top). */
+.tab .spin{grid-area:1/1;width:20px;height:15px;fill:none;stroke:var(--accent)}
+.spin .mer{transform-box:fill-box;transform-origin:50% 50%}
+.spin .tip{fill:var(--fg);stroke:none;transform:translate(7px)}
+.tab.loading .mer{animation:globe 1.1s linear infinite}
+.tab.loading .mer+.mer{animation-delay:-.55s}
+.tab.loading .tip{animation:round 1.1s linear infinite}
+@keyframes globe{0%{transform:translateX(-5px) scaleX(0);opacity:0}25%{transform:translateX(-2.5px) scaleX(.7);opacity:1}50%{transform:none}75%{transform:translateX(2.5px) scaleX(.7);opacity:1}100%{transform:translateX(5px) scaleX(0);opacity:0}}
+@keyframes round{0%{transform:translate(8px,-1px) rotate(-60deg) scale(.9);opacity:.8}12%{transform:translate(5px,-4px) rotate(-165deg) scale(.7);opacity:.35}25%{transform:translate(0,-4px) rotate(-190deg) scale(.6);opacity:.2}38%{transform:translate(-5px,-1.5px) rotate(-205deg) scale(.7);opacity:.35}50%{transform:translate(-8px,2px) rotate(-250deg) scale(.9);opacity:.8}62%{transform:translate(-5px,4.5px) rotate(-345deg) scale(1);opacity:1}75%{transform:translate(0,4.5px) rotate(-370deg) scale(1.1);opacity:1}88%{transform:translate(5px,2px) rotate(-385deg) scale(1);opacity:1}100%{transform:translate(8px,-1px) rotate(-420deg) scale(.9);opacity:.8}}
 .tab b{width:20px;overflow:hidden;height:20px;border-radius:6px;display:grid;place-items:center;font-weight:400;opacity:.7;flex:none;transition:background-color .18s var(--ease),opacity .18s var(--ease),width var(--t2) var(--ease),margin var(--t2) var(--ease),transform .2s var(--spring)}
 .tab b:hover{background:var(--hover);opacity:1}
 .tab .lk{width:0;height:12px;margin-left:-6px;opacity:0;color:var(--accent);transition:width var(--t2) var(--ease),margin var(--t2) var(--ease),opacity var(--t1) var(--ease)}
@@ -128,8 +134,11 @@ body.frame:not(.max) #rz{display:block}
 body.tabs-off-top #bar{box-shadow:none}
 /* Bottom edge towards the page: a line that fades out at both ends. */
 #bar::after{content:"";position:absolute;left:0;right:0;bottom:0;height:1px;background:linear-gradient(90deg,transparent,var(--line) 12%,var(--line) 88%,transparent)}
-/* The page is loading: a thin line that runs ahead, then closes and fades. */
-#prog{position:absolute;left:0;right:0;bottom:0;height:2px;z-index:1;background:var(--accent);transform-origin:0 50%;opacity:0;pointer-events:none}
+/* The page is loading: the arrow of the Ferrow mark draws a line across the toolbar, then flies out on the right. */
+#track{position:absolute;inset:auto 0 0;height:7px;z-index:1;overflow:hidden;pointer-events:none}
+#prog{position:absolute;inset:0;opacity:0;transform:translateX(-100%)}
+#prog::before{content:"";position:absolute;left:0;right:7px;top:2.5px;height:2px;background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 25%,transparent),var(--accent) 70%)}
+#prog::after{content:"";position:absolute;right:0;top:0;width:9px;height:7px;background:var(--accent);clip-path:polygon(0 0,100% 50%,0 100%)}
 .btn{width:34px;height:34px;border-radius:8px;display:grid;place-items:center;font-size:17px;color:var(--fg);flex:none}
 .btn:hover{background:var(--hover)}
 .btn.off{opacity:.35}
@@ -211,7 +220,7 @@ body.intro .sb{animation:slidein .45s var(--spring) both;animation-delay:calc(va
   <div id="update">Update</div>
   <div id="prof" title="Profiles"></div>
   <div class="btn" id="menu" title="Menu: sign in to sync, profiles, settings">⋯</div>
-  <i id="prog"></i>
+  <div id="track"><i id="prog"></i></div>
 </div>
 <div id="strip"></div>
 <div id="rz"></div>
@@ -346,9 +355,10 @@ function startLine(age) {
   p.style.opacity = 0;
   // A page that is there at once shows no line at all.
   lineShow = setTimeout(() => { p.style.opacity = 1; }, Math.max(0, 100 - age));
+  p.style.transform = reduced.matches ? 'none' : '';
   if (reduced.matches) return;
   // Fast first, then slower and slower; it never claims to be done.
-  line = p.animate([{transform: 'scaleX(0)'}, {transform: 'scaleX(.35)', offset: .04}, {transform: 'scaleX(.65)', offset: .2}, {transform: 'scaleX(.88)'}], {duration: 12000, fill: 'forwards'});
+  line = p.animate([{transform: 'translateX(-100%)'}, {transform: 'translateX(-65%)', offset: .04}, {transform: 'translateX(-35%)', offset: .2}, {transform: 'translateX(-12%)'}], {duration: 12000, fill: 'forwards'});
   line.currentTime = age;
 }
 function endLine(done) {
@@ -358,8 +368,8 @@ function endLine(done) {
   line = null;
   p.style.opacity = 0;
   if (!shown || reduced.matches) return;
-  // Loaded: the line closes, then fades. Another tab: it only fades.
-  line = done ? p.animate([{transform: at, opacity: 1, easing: EASE}, {transform: 'none', opacity: 1, offset: .33}, {transform: 'none', opacity: 0}], {duration: 620})
+  // Loaded: the arrow flies out and takes the line with it. Another tab: it only fades.
+  line = done ? p.animate([{transform: at, opacity: 1}, {transform: 'translateX(100%)', opacity: 1}], {duration: 560, easing: 'cubic-bezier(.55,0,.75,.6)'})
     : p.animate([{transform: at, opacity: 1}, {transform: at, opacity: 0}], {duration: 160, easing: EXIT});
 }
 let stopping = false, stopWait = 0, stopEnd = -1e9;
@@ -382,7 +392,7 @@ sysDark.addEventListener('change', () => { lastLook = ''; if (window.__last) F.r
 function tabNode(id) {
   const n = document.createElement('div');
   n.dataset.id = id;
-  n.innerHTML = `<i class="lead"><i class="spin"></i><img class="fav" alt="" draggable="false"></i>${svg(MASK_D, 14, 'mask')}<span></span>${svg(LOCK, 12, 'lk')}<b data-close="${+id}" title="Close tab (Ctrl+W)">✕</b>`;
+  n.innerHTML = `<i class="lead"><svg class="spin" viewBox="-10 -7.5 20 15"><g stroke-width="1.5"><circle r="5"/><path d="M-5 0H5" stroke-width="1.2"/></g><g stroke-width="1.1"><ellipse class="mer" rx="2.2" ry="5"/><ellipse class="mer" rx="2.2" ry="5"/></g><path class="tip" d="M2.6 0L-1.8 -2.3V2.3Z"/></svg><img class="fav" alt="" draggable="false"></i>${svg(MASK_D, 14, 'mask')}<span></span>${svg(LOCK, 12, 'lk')}<b data-close="${+id}" title="Close tab (Ctrl+W)">✕</b>`;
   n.__title = n.querySelector('span');
   n.__fav = n.querySelector('.fav');
   return n;

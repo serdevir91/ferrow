@@ -304,10 +304,10 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         layoutKey = Prefs.layoutKey(p)
         (container.parent as? ViewGroup)?.removeView(container)
         home?.flush(); home = null
-        refresher = PullRefresh(ui)
+        refresher = PullRefresh(ui, container)
         pageArea = FrameLayout(this).apply {
             addView(container, FrameLayout.LayoutParams(-1, -1))
-            addView(refresher, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+            addView(refresher, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
         }
         tabCounters.clear(); reloadButtons.clear(); starButtons.clear()
         suggest?.dismiss()
@@ -2257,7 +2257,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         applySettings(this, tab)
         pull = object : PageView.Pull {
             override fun start() = p.pullRefresh && onScreen(tab) && !refresher.busy && !finding && !video.active && WebRules.isWeb(tab.url)
-            override fun move(px: Float) = refresher.pull(px)
+            override fun move(px: Float, x: Float) = refresher.pull(px, x)
             override fun end(up: Boolean) { if (!up) refresher.back() else if (refresher.release()) reload() }
         }
         Downloads.attach(this)
@@ -2333,6 +2333,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             }
 
             override fun onPageCommitVisible(view: WebView, url: String) {
+                if (tabs.getOrNull(active) === tab) refresher.done() // it can be read; the progress line shows the rest
                 if (showError(view, url)) { if (tabs.getOrNull(active) === tab) hideHome(); return }
                 injectCosmetics(view, url); injectExtensions(view, url)
                 if (url.startsWith("http")) { view.evaluateJavascript(TAP_JS, null); paper(view, url) }

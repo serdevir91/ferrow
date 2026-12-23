@@ -46,7 +46,8 @@ class PageView(ctx: Context, private val incognito: Boolean) : WebView(ctx) {
     /** What a pull at the top of the page does; [start] is asked once per pull. */
     interface Pull {
         fun start(): Boolean
-        fun move(px: Float)
+        /** The finger is [px] below the start of the pull, [x] from the left edge. */
+        fun move(px: Float, x: Float)
         /** [up]: the finger was lifted; false: the gesture was taken away. */
         fun end(up: Boolean)
     }
@@ -55,6 +56,7 @@ class PageView(ctx: Context, private val incognito: Boolean) : WebView(ctx) {
     private var single = false // one finger, gesture began at the top of the page
     private var lastX = 0f
     private var lastY = 0f
+    private var lastRaw = 0f // on the screen: the page itself moves during a pull
     private var topY = NO // finger place where the page could not scroll up any further
     private var pullY = NO // finger place where the pull began
 
@@ -67,7 +69,7 @@ class PageView(ctx: Context, private val incognito: Boolean) : WebView(ctx) {
         if (pull == null || !single || !clampedY || topY != NO || scrollY > 0) return
         val dy = lastY - downY
         if (dy <= 0 || dy > 72 * resources.displayMetrics.density || abs(lastX - downX) > dy) return
-        topY = lastY
+        topY = lastRaw
         // `overscroll-behavior` on the page itself: it has its own pull gesture or wants none (as in Chrome).
         evaluateJavascript("[document.documentElement,document.body].some(function(e){return e&&getComputedStyle(e).overscrollBehaviorY!='auto'})") {
             if (it == "true") { single = false; if (pullY != NO) { pullY = NO; pull?.end(false) } }
@@ -81,16 +83,16 @@ class PageView(ctx: Context, private val incognito: Boolean) : WebView(ctx) {
             MotionEvent.ACTION_POINTER_DOWN -> { single = false; if (pullY != NO) { pullY = NO; pull?.end(false); return true } }
             MotionEvent.ACTION_MOVE -> {
                 if (pullY == NO) {
-                    if (!single || topY == NO || e.y - topY < slop) return false
+                    if (!single || topY == NO || e.rawY - topY < slop) return false
                     if (pull?.start() != true) { single = false; return false }
-                    pullY = e.y
+                    pullY = e.rawY
                     resend(e, MotionEvent.ACTION_CANCEL)
                 }
-                if (e.y < pullY) { // back up: the page goes on with the finger
+                if (e.rawY < pullY) { // back up: the page goes on with the finger
                     pullY = NO; topY = NO; single = false
                     pull?.end(false)
                     resend(e, MotionEvent.ACTION_DOWN)
-                } else pull?.move(e.y - pullY)
+                } else pull?.move(e.rawY - pullY, e.x)
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (pullY != NO) {
@@ -111,7 +113,7 @@ class PageView(ctx: Context, private val incognito: Boolean) : WebView(ctx) {
 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) { downX = e.x; downY = e.y }
-        lastX = e.x; lastY = e.y
+        lastX = e.x; lastY = e.y; lastRaw = e.rawY
         if (pulled(e)) return true
         when (e.actionMasked) {
             MotionEvent.ACTION_UP -> {
