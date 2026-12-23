@@ -1,7 +1,12 @@
 package com.erdevirlabs.ferrow
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.DownloadManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.webkit.CookieManager
 import java.net.HttpURLConnection
 import java.net.URL
@@ -66,9 +71,26 @@ object DownloadGuard {
     /** Warns before an app package goes to the system installer. */
     fun askOpen(act: Activity, item: Downloads.Item, open: () -> Unit) {
         val ui = Ui(act, Palette.of(act, Prefs(act)))
+        // Android ends the installer without a word when the app that asks has no install permission (Google Play build).
+        val files = !mayInstall(act) && Downloads.mimeOf(item.name, item.mime) == APK
         ui.dialog().setTitle("Install this app?")
             .setMessage("${item.name}\n\n" + (if (item.host.isNotEmpty()) "Downloaded from ${item.host}. " else "") +
-                "Apps from outside a store can read your data or cost you money. Continue only when you trust the source.")
-            .setPositiveButton("Continue") { _, _ -> open() }.setNegativeButton("Cancel", null).show().guardTouches()
+                "Apps from outside a store can read your data or cost you money. Continue only when you trust the source." +
+                (if (files) "\n\nThe Google Play version of Ferrow cannot start the installer. Your phone's Files app can: tap the file there." else ""))
+            .setPositiveButton(if (files) "Open Files" else "Continue") { _, _ -> if (files) openFiles(act) else open() }
+            .setNegativeButton("Cancel", null).show().guardTouches()
     }
+
+    private const val APK = "application/vnd.android.package-archive"
+
+    /** True when this build may hand an APK to the system installer (only the `github` flavor asks for the permission). */
+    private fun mayInstall(ctx: Context): Boolean = try {
+        ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions
+            ?.contains(Manifest.permission.REQUEST_INSTALL_PACKAGES) == true
+    } catch (e: Exception) { false }
+
+    /** The phone's own list of the Downloads folder; its Files app may start the installer. */
+    private fun openFiles(act: Activity) = try {
+        act.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (e: Exception) { Downloads.toast(act, "Open your Files app, then the Downloads folder") }
 }
