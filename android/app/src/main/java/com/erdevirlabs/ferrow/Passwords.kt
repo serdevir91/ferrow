@@ -22,7 +22,7 @@ import javax.crypto.spec.GCMParameterSpec
  * All calls block: run them on [io].
  */
 class Passwords private constructor(ctx: Context, name: String) : SQLiteOpenHelper(ctx, name, null, 1) {
-    data class Login(val id: Long, val origin: String, val username: String, val password: String, val created: Long, val used: Long)
+    data class Login(val id: Long, val origin: String, val username: String, val password: String, val created: Long, val used: Long, val changed: Long = 0)
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE logins(id INTEGER PRIMARY KEY AUTOINCREMENT, origin TEXT NOT NULL, username TEXT NOT NULL, " +
@@ -32,38 +32,21 @@ class Passwords private constructor(ctx: Context, name: String) : SQLiteOpenHelp
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {}
 
-    fun all(): List<Login> = query("SELECT id,origin,username,secret,created,used FROM logins ORDER BY origin, username COLLATE NOCASE", emptyArray())
+    fun all(): List<Login> = query("SELECT $COLS FROM logins ORDER BY origin, username COLLATE NOCASE", emptyArray())
 
     /**
-     * Logins for [origin]: the same site first (www / bare twin, http rows on an https page), then other hosts of
-     * the same registrable domain (saved on m.facebook.com, now on www.facebook.com), like Chrome's suggestions.
-     * Only offered for a tap; [PasswordUi] labels them with their host.
+     * Logins to offer on a page of [origin]; [name] = the login name already chosen there ("" = none). Which ones and in
+     * what order: [PwMatch.offer]. Only offered for a tap; [PasswordUi] labels other hosts.
      */
-    fun forOrigin(origin: String): List<Login> {
+    fun forOrigin(origin: String, name: String = ""): List<Login> {
         val o = origin(origin) ?: return emptyList()
-        val u = Uri.parse(o)
-        val host = u.host ?: return emptyList()
-        val port = if (u.port > 0) ":${u.port}" else ""
-        val twin = if (host.startsWith("www.")) host.removePrefix("www.") else "www.$host"
-        val schemes = if (u.scheme == "https") listOf("https", "http") else listOf("http")
-        val site = site(host)
-        // No registrable domain (IP address, shared host such as github.io itself): only the very same host.
-        val hosts = if (site != null && site(twin) == site) listOf(host, twin) else listOf(host)
-        val near = schemes.flatMap { s -> hosts.map { "$s://$it$port" } }.toSet()
-        val rows = if (site == null) {
-            val marks = near.joinToString(",") { "?" }
-            query("SELECT id,origin,username,secret,created,used FROM logins WHERE origin IN ($marks) ORDER BY used DESC", near.toTypedArray())
-        } else {
-            query("SELECT id,origin,username,secret,created,used FROM logins WHERE origin LIKE ? ORDER BY used DESC", arrayOf("%$site%"))
-                .filter { l ->
-                    if (l.origin in near) return@filter true
-                    val lu = Uri.parse(l.origin)
-                    val h = lu.host ?: return@filter false
-                    lu.scheme in schemes && (if (lu.port > 0) ":${lu.port}" else "") == port && (h == site || h.endsWith(".$site"))
-                }
-        }
-        return rows.sortedBy { if (it.origin == o) 0 else if (it.origin in near) 1 else 2 }
+        val host = Uri.parse(o).host ?: return emptyList()
+        val rows = query("SELECT $COLS FROM logins WHERE origin LIKE ? ORDER BY used DESC", arrayOf("%${site(host) ?: host}%"))
+        return PwMatch.offer(rows, o, name, ::site)
     }
+
+    /** Logins saved for exactly [origin]. */
+    fun on(origin: String): List<Login> = query("SELECT $COLS FROM logins WHERE origin=? ORDER BY used DESC", arrayOf(origin))
 
     fun save(origin: String, username: String, password: String): Long {
         val o = origin(origin) ?: return -1
@@ -196,13 +179,14 @@ class Passwords private constructor(ctx: Context, name: String) : SQLiteOpenHelp
             while (c.moveToNext()) {
                 // A row the key cannot open (key lost after a restore) is skipped, never shown empty.
                 val pw = try { Crypto.decrypt(c.getBlob(3)) } catch (e: Exception) { Log.w(TAG, "cannot decrypt login ${c.getLong(0)}"); continue }
-                out.add(Login(c.getLong(0), c.getString(1), c.getString(2) ?: "", pw, c.getLong(4), c.getLong(5)))
+                out.add(Login(c.getLong(0), c.getString(1), c.getString(2) ?: "", pw, c.getLong(4), c.getLong(5), c.getLong(6)))
             }
         }
         return out
     }
 
     companion object {
+        private const val COLS = "id,origin,username,secret,created,used,changed"
         private const val TAG = "FerrowPasswords"
         @Volatile private var instance: Passwords? = null
         /** This process's profile (`passwords.db`, or `p<n>_passwords.db`). */
@@ -253,6 +237,59 @@ class Passwords private constructor(ctx: Context, name: String) : SQLiteOpenHelp
             for (i in chars.indices.reversed()) { val j = r.nextInt(i + 1); val t = chars[i]; chars[i] = chars[j]; chars[j] = t }
             return chars.joinToString("")
         }
+    }
+}
+
+/** Which saved logins fit a page. Same rules as `fit` and `offer` in desktop/src/vault.rs. */
+object PwMatch {
+    /** First labels that name the same service: www.shop.com, m.shop.com and login.shop.com are one place to sign in. */
+    private val SAME = setOf("www", "m", "mobile", "touch", "login", "signin", "auth", "sso", "id", "account", "accounts", "secure", "giris")
+
+    /** [host] without such labels, never shorter than its registrable domain [site]. */
+    private fun service(host: String, site: String): String {
+        var h = host
+        while (h != site && h.substringBefore('.') in SAME) h = h.substringAfter('.')
+        return h
+    }
+
+    /**
+     * 0 the same origin, 1 the same service (or its http row on an https page), 2 another host of the same registrable
+     * domain, null = never offered. [site] = registrable domain; null for an IP address or a shared host itself.
+     */
+    fun fit(page: String, saved: String, site: (String) -> String?): Int? {
+        if (page == saved) return 0
+        val (ps, ph, pp) = parts(page)
+        val (ss, sh, sp) = parts(saved)
+        // A password saved on https never goes to an http page.
+        if (pp != sp || !(ss == ps || (ps == "https" && ss == "http"))) return null
+        if (ph == sh) return 1
+        val s = site(ph) ?: return null
+        if (site(sh) != s) return null
+        return if (service(ph, s) == service(sh, s)) 1 else 2
+    }
+
+    private fun parts(origin: String): Triple<String, String, String> {
+        val rest = origin.substringAfter("://")
+        val i = rest.lastIndexOf(':').takeIf { it >= 0 && !rest.endsWith(']') } ?: rest.length
+        return Triple(origin.substringBefore("://"), rest.substring(0, i), rest.substring(i))
+    }
+
+    /**
+     * [rows] (last used first) that fit, best first. Other hosts of the domain (mail.firm.com on shop.firm.com) only when
+     * this service has no login of its own. One row per name: the best fit, then the password changed last, so an old
+     * password saved under a second address is not offered next to the current one. A [name] that is saved leaves only that login.
+     */
+    fun offer(rows: List<Passwords.Login>, page: String, name: String, site: (String) -> String?): List<Passwords.Login> {
+        val fits = rows.mapNotNull { r -> fit(page, r.origin, site)?.let { it to r } }.sortedBy { it.first }
+        val near = fits.filter { it.first < 2 }.ifEmpty { fits }
+        val best = LinkedHashMap<String, Pair<Int, Passwords.Login>>()
+        for (c in near) {
+            val key = c.second.username.lowercase()
+            val b = best[key]
+            if (b == null || (b.first == c.first && c.second.changed > b.second.changed)) best[key] = c
+        }
+        best[name.lowercase()]?.takeIf { name.isNotEmpty() }?.let { return listOf(it.second) }
+        return best.values.map { it.second }
     }
 }
 

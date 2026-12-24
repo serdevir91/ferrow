@@ -131,6 +131,8 @@ struct TabPw {
     new_field: bool,
     /// The menu opened by itself on this page already.
     opened: bool,
+    /// Sent to the site, not known to be accepted yet (`update` unused).
+    typed: Option<Pending>,
     ask: Option<Pending>,
     note: Option<(String, Instant)>,
 }
@@ -218,7 +220,7 @@ impl Worker {
         });
     }
 
-    fn offers(&mut self, origin: &str) -> Vec<Offer> {
+    fn offers(&mut self, origin: &str, name: &str) -> Vec<Offer> {
         let Ok(v) = self.vault() else { return Vec::new() };
         if !v.enabled() {
             return Vec::new();
@@ -227,7 +229,7 @@ impl Worker {
             let name = if r.username.is_empty() { "(no username)" } else { r.username.as_str() };
             if r.origin == origin { name.to_string() } else { format!("{name}  ·  {}", r.origin.strip_prefix("https://").unwrap_or(&r.origin)) }
         };
-        v.for_origin(origin).unwrap_or_default().iter().take(20).map(|r| (r.id, label(r))).collect()
+        v.for_origin(origin, name).unwrap_or_default().iter().take(20).map(|r| (r.id, label(r))).collect()
     }
 
     /// Merges what one source holds: passwords here, the rest on the event loop.
@@ -342,7 +344,7 @@ impl App {
         m.data.zeroize();
     }
 
-    /// From the page script: a login field is in use, or a login was submitted.
+    /// From the page script: a login field is in use, a login was submitted, or how that ended.
     fn on_pw_web(&mut self, tab: u32, m: &Msg, uri: &str) {
         if !ENABLED.load(Ordering::Relaxed) {
             return;
@@ -359,6 +361,14 @@ impl App {
                     return;
                 }
                 let user = user.trim().to_string();
+                with(|s| s.tabs.entry(tab).or_default().typed = Some(Pending { origin, user, pass, update: false, at: Instant::now() }));
+            }
+            // How it ended. Only an accepted login is offered for saving, never a mistyped password.
+            "settled" => {
+                let Some(Pending { origin, user, pass, at, .. }) = with(|s| s.tabs.get_mut(&tab).and_then(|t| t.typed.take())) else { return };
+                if !m.on || at.elapsed() > ASK_FOR {
+                    return;
+                }
                 self.pw_job(move |w| {
                     let Ok(v) = w.vault() else { return };
                     if !v.enabled() || v.never().iter().any(|h| h == vault::host(&origin)) {
@@ -372,8 +382,9 @@ impl App {
             "field" => {
                 let click = m.ext == "click" || test_menu().is_some();
                 let new = m.on;
+                let name: String = m.data.chars().take(256).collect();
                 self.pw_job(move |w| {
-                    let offers = w.offers(&origin);
+                    let offers = w.offers(&origin, &name);
                     w.send(PwEv::Offers(tab, origin, offers, new, click));
                 });
             }

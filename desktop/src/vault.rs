@@ -153,7 +153,23 @@ pub fn host(origin: &str) -> &str {
 
 pub use ferrow_core::site::registrable_domain as site;
 
-/// How well a saved origin fits the page: 0 the same origin, 1 www / bare twin or the http row on
+/// First labels that name the same service: www.shop.com, m.shop.com and login.shop.com are one
+/// place to sign in (same list as Android's `PwMatch`).
+const SAME: [&str; 13] = ["www", "m", "mobile", "touch", "login", "signin", "auth", "sso", "id", "account", "accounts", "secure", "giris"];
+
+/// `host` without such labels, never shorter than its registrable domain.
+fn service<'a>(host: &'a str, site: &str) -> &'a str {
+    let mut h = host;
+    while h != site {
+        match h.split_once('.') {
+            Some((first, rest)) if SAME.contains(&first) => h = rest,
+            _ => break,
+        }
+    }
+    h
+}
+
+/// How well a saved origin fits the page: 0 the same origin, 1 the same service or the http row on
 /// an https page, 2 another host of the same registrable domain; None = never offered.
 pub fn fit(page: &str, saved: &str) -> Option<u8> {
     if page == saved {
@@ -165,12 +181,42 @@ pub fn fit(page: &str, saved: &str) -> Option<u8> {
     if pp != sp || !(ss == ps || (ps == "https" && ss == "http")) {
         return None;
     }
-    if ph == sh || ph.strip_prefix("www.") == Some(sh) || sh.strip_prefix("www.") == Some(ph) {
-        // The twin rule must not cross owners on shared hosts ("www.github.io" / "github.io").
-        return (ph == sh || (site(ph).is_some() && site(ph) == site(sh))).then_some(1);
+    if ph == sh {
+        return Some(1);
     }
     let s = site(ph)?;
-    (site(sh).as_deref() == Some(s.as_str())).then_some(2)
+    if site(sh)? != s {
+        return None;
+    }
+    Some(if service(ph, &s) == service(sh, &s) { 1 } else { 2 })
+}
+
+/// The rows (last used first) to offer on `page`, best fit first. Other hosts of the domain only
+/// when this service has no login of its own. One row per name: the best fit, then the password
+/// changed last, so an old password under a second address is not offered next to the current one.
+/// A `name` (already chosen on the page, "" = none) that is saved leaves only that login.
+fn offer(rows: Vec<Row>, page: &str, name: &str) -> Vec<Row> {
+    let mut fits: Vec<(u8, Row)> = rows.into_iter().filter_map(|r| Some((fit(page, &r.origin)?, r))).collect();
+    fits.sort_by_key(|(f, _)| *f);
+    if fits.first().is_some_and(|(f, _)| *f < 2) {
+        fits.retain(|(f, _)| *f < 2);
+    }
+    let mut best: Vec<(u8, Row)> = Vec::new();
+    for c in fits {
+        match best.iter_mut().find(|b| b.1.username.to_lowercase() == c.1.username.to_lowercase()) {
+            Some(b) => {
+                if b.0 == c.0 && c.1.changed > b.1.changed {
+                    *b = c;
+                }
+            }
+            None => best.push(c),
+        }
+    }
+    let name = name.trim().to_lowercase();
+    if !name.is_empty() && best.iter().any(|b| b.1.username.to_lowercase() == name) {
+        best.retain(|b| b.1.username.to_lowercase() == name);
+    }
+    best.into_iter().map(|(_, r)| r).collect()
 }
 
 // ------------------------------------------------------------------ generator
@@ -308,11 +354,9 @@ impl Vault {
         Ok(self.rows_where("WHERE id=?", Some(&id.to_string()))?.pop())
     }
 
-    /// Logins that may be offered on a page of `page` (an [`origin`]), best fit first.
-    pub fn for_origin(&self, page: &str) -> Result<Vec<Row>, String> {
-        let mut v: Vec<(u8, Row)> = self.rows_where("ORDER BY used DESC", None)?.into_iter().filter_map(|r| Some((fit(page, &r.origin)?, r))).collect();
-        v.sort_by_key(|(f, _)| *f);
-        Ok(v.into_iter().map(|(_, r)| r).collect())
+    /// Logins to offer on a page of `page` (an [`origin`]), see [`offer`].
+    pub fn for_origin(&self, page: &str, name: &str) -> Result<Vec<Row>, String> {
+        Ok(offer(self.rows_where("ORDER BY used DESC", None)?, page, name))
     }
 
     pub fn password(&mut self, id: i64) -> Result<Secret, String> {
@@ -567,7 +611,10 @@ pub mod tests {
         assert_eq!(fit("https://a.com", "https://a.com"), Some(0));
         assert_eq!(fit("https://www.a.com", "https://a.com"), Some(1));
         assert_eq!(fit("https://a.com", "http://a.com"), Some(1));
-        assert_eq!(fit("https://www.a.com", "https://m.a.com"), Some(2));
+        assert_eq!(fit("https://www.a.com", "https://m.a.com"), Some(1));
+        assert_eq!(fit("https://login.shop.a.com", "https://shop.a.com"), Some(1));
+        assert_eq!(fit("https://mail.a.com", "https://shop.a.com"), Some(2));
+        assert_eq!(fit("https://login.com", "https://www.login.com"), Some(1));
         // Never: https password on http, other port, other site, other owner on a shared host.
         assert_eq!(fit("http://a.com", "https://a.com"), None);
         assert_eq!(fit("https://a.com", "https://a.com:8443"), None);
@@ -580,6 +627,28 @@ pub mod tests {
     }
 
     #[test]
+    fn offers_only_what_belongs_here() {
+        let row = |id, origin: &str, username: &str, changed| Row { id, origin: origin.into(), username: username.into(), created: 0, used: 0, changed };
+        let ids = |rows, page, name| offer(rows, page, name).iter().map(|r: &Row| r.id).collect::<Vec<_>>();
+        let rows = || {
+            vec![
+                row(1, "https://mail.firm.com", "ada", 9),
+                row(2, "http://shop.firm.com", "Ada", 1), // old password under the http address
+                row(3, "https://shop.firm.com", "ada", 5),
+                row(4, "https://www.shop.firm.com", "bob", 1),
+                row(5, "https://m.shop.firm.com", "bob", 7),
+                row(6, "https://other.com", "ada", 9),
+            ]
+        };
+        assert_eq!(ids(rows(), "https://shop.firm.com", ""), [3, 5]);
+        assert_eq!(ids(rows(), "https://shop.firm.com", "BOB"), [5]);
+        assert_eq!(ids(rows(), "https://shop.firm.com", "new@x"), [3, 5]);
+        assert_eq!(ids(rows(), "https://mail.firm.com", ""), [1]);
+        // No login of its own: the rest of the domain, still one per name.
+        assert_eq!(ids(rows(), "https://wiki.firm.com", ""), [1, 5]);
+    }
+
+    #[test]
     fn save_find_update_delete() {
         let d = tmp("crud");
         let keys = MemKeys::default();
@@ -588,7 +657,7 @@ pub mod tests {
         assert_eq!(v.save("https://example.com", "ada", "made-up-2").unwrap(), id);
         v.save("https://m.example.com", "bob", "x").unwrap();
         assert_eq!(v.password(id).unwrap().as_str(), "made-up-2");
-        let names: Vec<_> = v.for_origin("https://example.com").unwrap().into_iter().map(|r| r.username).collect();
+        let names: Vec<_> = v.for_origin("https://example.com", "").unwrap().into_iter().map(|r| r.username).collect();
         assert_eq!(names, ["ada", "bob"]);
         v.update(id, "ada@example.com", None).unwrap();
         assert_eq!(v.password(id).unwrap().as_str(), "made-up-2");
@@ -654,7 +723,7 @@ pub mod tests {
             ])
             .unwrap();
         assert_eq!(n, Imported { added: 2, updated: 1, present: 1, kept: 1, skipped: 2 });
-        let id = v.for_origin("https://a.example").unwrap()[0].id;
+        let id = v.for_origin("https://a.example", "").unwrap()[0].id;
         assert_eq!(v.password(id).unwrap().as_str(), "two");
     }
 

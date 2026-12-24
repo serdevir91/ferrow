@@ -2381,6 +2381,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
 
             override fun onReceivedError(view: WebView, req: WebResourceRequest, error: android.webkit.WebResourceError) {
                 if (!req.isForMainFrame) return
+                pwUi.loadFailed(view)
                 val url = req.url.toString()
                 tab.failed = null
                 if (trust.loadFailed(tab, view, url, error.errorCode)) return
@@ -2388,6 +2389,10 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 // WebView's own error page must not flash up before ours is written into it.
                 view.alpha = 0f
                 view.postDelayed({ if (view.alpha == 0f) view.alpha = 1f }, 1200)
+            }
+
+            override fun onReceivedHttpError(view: WebView, req: WebResourceRequest, response: WebResourceResponse) {
+                if (req.isForMainFrame) pwUi.loadFailed(view)
             }
 
             override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) =
@@ -2535,6 +2540,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             }
 
             override fun onCloseWindow(window: WebView) {
+                pwUi.closed(window)
                 val i = tabs.indexOfFirst { it.view === window }
                 if (i >= 0 && !tabs[i].locked) closeTab(i)
             }

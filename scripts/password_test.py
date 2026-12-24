@@ -37,6 +37,8 @@ class H(http.server.BaseHTTPRequestHandler):
             hits.append(dict(urllib.parse.parse_qsl(q)))
         pages = {
             "/typed": FORM % {"title": "Shop", "focus": "", "js": f"setTimeout(()=>{{u.value='ada@example.com';p.value='{SECRET}';p.form.querySelector('button').click()}},700)"},
+            # The site refuses the login: the next page asks again.
+            "/wrong": (FORM % {"title": "Wrong", "focus": "", "js": "setTimeout(()=>{u.value='ada@example.com';p.value='mistyped';p.form.querySelector('button').click()},700)"}).replace('action="/done"', 'action="/plain"'),
             "/login": FORM % {"title": "Shop", "focus": "autofocus", "js": ""},
             "/plain": FORM % {"title": "Shop", "focus": "", "js": ""},
             # A frame of another site that also talks to the bridge directly.
@@ -181,6 +183,10 @@ def js(text):
 
 
 try:
+    # 0. A refused login is never offered for saving.
+    f = Ferrow(f"{BASE}/wrong", FERROW_MENU="pw:save,pw:fill")
+    check(not f.said("password menu pw:save", 9), "a refused login does not ask to be saved")
+    f.stop()
     # 1. Save a typed login, fill it on the same site only.
     f = Ferrow(f"{BASE}/typed", FERROW_MENU="pw:save,pw:fill")
     check(f.said("password menu pw:save pw:never pw:later"), "a submitted login asks to be saved")
