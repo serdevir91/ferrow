@@ -182,7 +182,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         p = Prefs(this, incognito)
         pal = Ui.applyTheme(this, p, incognito)
         super.onCreate(savedInstanceState)
-        if (!incognito && handOver(savedInstanceState)) return
+        if (handOver(savedInstanceState)) return
         if (incognito && !p.incognitoScreenshots) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         Stats.init(applicationContext, persist = !incognito)
         Extensions.load(this)
@@ -200,6 +200,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         adblock = adblockOverride ?: p.adblock
         trust.httpsOnly = p.httpsOnly
         allowSites = p.allowSites
+        sitePlayers = p.sitePlayers
         container = FrameLayout(this).apply { setBackgroundColor(pal.bg) }
         buildChrome()
         Filters.start(applicationContext, download = !incognito && Profile.isDefault)
@@ -212,7 +213,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             if (!incognito && Profile.isDefault && !autoMode && !p.defaultAsked) DefaultBrowser.offer(this, ui, p) else gestureTip()
         }, 1500)
 
-        @Suppress("DEPRECATION") val retained = lastNonConfigurationInstance as? Retained
+        @Suppress("DEPRECATION") val retained = lastNonConfigurationInstance as? Retained ?: adopted
         val urls = if (BuildConfig.DEBUG) intent.getStringExtra("urls") else null
         val link = sharedAddress(intent)
         when {
@@ -220,8 +221,13 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 tabs.addAll(retained.tabs)
                 closed.addAll(retained.closed)
                 switchTo(retained.active.coerceIn(0, tabs.size - 1))
+                if (adopted != null) {
+                    (link ?: intent.getStringExtra("url") ?: homePage().takeIf { intent.getBooleanExtra("newTab", false) })?.let { newTab(it, next = false) }
+                    guard?.leftFromOwnScreen()
+                    adopted = null
+                }
             }
-            incognito -> newTab(intent.getStringExtra("url") ?: homePage(), next = false)
+            incognito -> { newTab(intent.getStringExtra("url") ?: homePage(), next = false); if (intent.getBooleanExtra("downloads", false)) openDownloads() }
             urls != null -> {
                 autoMode = true
                 runAuto(urls.split(',').map { it.trim() }.filter { it.isNotEmpty() }, intent.getLongExtra("dwellMs", 8000))
@@ -237,6 +243,22 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         if (savedInstanceState == null) signInRequest(intent)
     }
 
+    /** Tabs of a window whose picture in picture was closed; that window cannot come back to the screen by itself. */
+    private var adopted: Retained? = null
+    /** The tabs went to a new window: nothing to save or wipe here. */
+    private var gaveTabs = false
+
+    private fun giveTabs(): Retained {
+        dying.toList().forEach { dropPage(it) }
+        tabs.forEach { hibernate(it) }
+        val r = Retained(ArrayList(tabs), active, ArrayList(closed))
+        tabs.clear()
+        gaveTabs = true
+        guard?.release()
+        finish()
+        return r
+    }
+
     /** This window only passed its link on to the real one (see [handOver]) and was never set up. */
     private var handedOver = false
 
@@ -247,12 +269,25 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
      */
     private fun handOver(saved: Bundle?): Boolean {
         @Suppress("DEPRECATION") if (lastNonConfigurationInstance != null) { mainWindow = java.lang.ref.WeakReference(this); return false }
+        val other = mainWindow?.get()?.takeIf { it !== this && !it.isFinishing && !it.isDestroyed }
+        // Picture in picture moved the other window into a task of its own, out of recent apps.
+        if (other != null && other.pipOn) {
+            handedOver = true
+            finish()
+            other.startActivity(Intent(intent).setClass(other, javaClass).setFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            return true
+        }
+        if (other != null && other.pipClosed) {
+            adopted = other.giveTabs()
+            mainWindow = java.lang.ref.WeakReference(this)
+            return false
+        }
+        if (incognito) { mainWindow = java.lang.ref.WeakReference(this); return false }
         val ownTask = try {
             (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).appTasks.any {
                 @Suppress("DEPRECATION") (if (Build.VERSION.SDK_INT >= 29) it.taskInfo.taskId else it.taskInfo.id) == taskId
             }
         } catch (e: Exception) { true }
-        val other = mainWindow?.get()?.takeIf { it !== this && !it.isFinishing && !it.isDestroyed }
         if (ownTask && other == null) { mainWindow = java.lang.ref.WeakReference(this); return false }
         // Brought back by Android with the intent that once started it: that link is a saved tab already.
         val old = saved != null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
@@ -280,6 +315,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             // Brought back from the normal window's tab manager: just show the incognito tabs.
             if (intent.hasExtra("url") || intent.getBooleanExtra("newTab", false) || tabs.isEmpty())
                 newTab(intent.getStringExtra("url") ?: homePage(), next = false)
+            if (intent.getBooleanExtra("downloads", false)) guard?.let { g -> if (g.locked) g.afterUnlock = { openDownloads() } else openDownloads() }
             return
         }
         sharedAddress(intent)?.let { newTab(it, next = false) }
@@ -1148,6 +1184,8 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     }
 
     private fun closeAllAsk() {
+        // Getting rid of incognito tabs has to be quick.
+        if (incognito) { closeWhere { true }; if (!isFinishing) switcher.refresh(); return }
         val n = tabs.count { !it.locked }
         val locked = tabs.size - n
         if (n == 0) { snackText("All tabs are locked"); return }
@@ -1276,7 +1314,19 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         if (adblock) sh.toggle(R.drawable.ic_shield, "Block ads and trackers",
             if (host in allowSites) "Off on this site" else "${tab.blocked.get()} blocked on this page", host !in allowSites) { toggleSiteBlocking(tab) }
         sh.toggle(R.drawable.ic_desktop, "Desktop site", null, tab.desktop) { toggleDesktop() }
+        if (p.videoPlayer && PagePlayer.byHost(host) != null)
+            sh.toggle(R.drawable.ic_dl_play, "Ferrow video player", if (host in sitePlayers) "This site uses its own player" else null, host !in sitePlayers) { on ->
+                keepSitePlayer(host, !on)
+                tab.view?.reload()
+            }
         sitePerms.rows(sh, url)
+        val stopped = tab.popupUrls.toList()
+        if (stopped.isNotEmpty()) sh.item(R.drawable.ic_shield, "Blocked pop-ups", "Open one if you need it") { sh.dismiss(); blockedPopups(tab, stopped) }
+        if (Incognito.supported) sh.toggle(R.drawable.ic_incognito, "Always open in incognito",
+            if (incognito) null else "Moves it there and forgets it here", IncognitoSites.has(this, url)) { on ->
+            IncognitoSites.set(this, url, on)
+            if (on && !incognito) { sh.dismiss(); openIncognito(url); forgetSite(tab, url, quiet = true) }
+        }
         val ext = Extensions.active(url, incognito)
         if (ext.isNotEmpty()) sh.item(R.drawable.ic_extension, "Extensions on this page", ext.joinToString(", ") { it.name }) { sh.dismiss(); openExtensions() }
         sh.item(R.drawable.ic_bolt, "Blocking details", "What was blocked and statistics") { sh.dismiss(); shieldSheet() }
@@ -1285,6 +1335,13 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             sh.dismiss()
             ui.dialog().setTitle("Delete data of $host?").setMessage("Cookies and stored data of this site are deleted and you are signed out.")
                 .setPositiveButton("Delete") { _, _ -> clearSiteData(url); tab.view?.reload(); snackText("Site data deleted") }
+                .setNegativeButton("Cancel", null).show()
+        }
+        if (!incognito) sh.item(R.drawable.ic_history, "Forget this site", "History, cookies, site data and permissions") {
+            sh.dismiss()
+            ui.dialog().setTitle("Forget $host?")
+                .setMessage("Its history, cookies, stored data, permissions and open tabs are deleted from Ferrow. Bookmarks, passwords and downloads stay.")
+                .setPositiveButton("Forget") { _, _ -> forgetSite(tab, url) }
                 .setNegativeButton("Cancel", null).show()
         }
         if (!incognito && Passwords.site(Uri.parse(url).host ?: "") != null)
@@ -1325,12 +1382,82 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         snackText("Blocked ad site $host")
     }
 
+    /** The only way into the history. WebView also reports refused loads as finished, so the incognito list is asked here again. */
+    private fun remember(url: String, title: String) {
+        if (autoMode || incognito || IncognitoSites.has(this, url)) return
+        Store.io.execute { store.visit(url, title) }
+    }
+
+    /** [url] is on the "always open in incognito" list: it opens there and leaves no trace of itself here. */
+    private fun toIncognito(tab: Tab, view: WebView, url: String) {
+        if (tab.view !== view) return
+        val i = tabs.indexOf(tab)
+        if (i < 0) return
+        val before = view.copyBackForwardList().currentItem?.url?.takeIf { it != url && it != "about:blank" }
+        when {
+            before != null -> { tab.url = before; tab.mainUrl = before; tab.loading = false; refreshChrome(); if (i == active) showAddress(tab) }
+            tabs.size > 1 && !tab.locked -> closeTab(i)
+            else -> { tab.url = HOME; tab.mainUrl = ""; view.loadUrl(HOME) }
+        }
+        closed.removeAll { it.url == url }
+        openIncognito(url)
+    }
+
     private fun incognitoInfo() {
         val sh = Sheet(ui)
         sh.title("Incognito", "Private tabs", R.drawable.ic_incognito, pal.accent)
-        sh.note("Ferrow does not save history, open tabs, cookies or site data of incognito tabs. They are deleted when you close the incognito tabs.\n\nDownloads and bookmarks you make are kept. Websites and your network can still see what you visit.", pal.fg)
+        sh.note("Ferrow does not save history, open tabs, cookies or site data of incognito tabs. They are deleted when you close the incognito tabs.\n\n" +
+            (if (p.privateDownloads) "Downloads stay inside Ferrow until you delete them. " else "Downloads go to your Downloads folder. ") +
+            "Bookmarks you add are kept. The websites, your network and your internet provider can still see which sites you visit.", pal.fg)
+        sh.item(R.drawable.ic_lock, "Lock, closing and downloads", when {
+            p.incognitoLock -> "Locked with your screen lock when you leave"
+            else -> "The screen lock for these tabs is off"
+        }) {
+            sh.dismiss()
+            @Suppress("DEPRECATION") startActivityForResult(Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_GROUP, "PRIVACY"), REQ_SETTINGS)
+        }
+        sh.item(R.drawable.ic_download, "Private downloads") { sh.dismiss(); openDownloads() }
         sh.button("Close incognito tabs", primary = true) { sh.dismiss(); closeIncognito() }
         sh.show()
+    }
+
+    private fun blockedPopups(tab: Tab, urls: List<String>) {
+        val sh = Sheet(ui)
+        sh.title("Blocked pop-ups", Prefs.host(tab.url), R.drawable.ic_shield)
+        urls.forEach { u -> sh.item(R.drawable.ic_globe, Prefs.host(u), u.take(120)) { sh.dismiss(); newTab(u, next = true, opener = tab) } }
+        sh.show()
+    }
+
+    private fun keepSitePlayer(host: String, own: Boolean) {
+        sitePlayers = if (own) sitePlayers + host else sitePlayers - host
+        // In incognito the choice ends with the window: the list would tell which site was visited.
+        if (incognito) ownPlayerHere[host] = own else p.sitePlayers = sitePlayers
+    }
+
+    /**
+     * Removes what Ferrow keeps about [url]'s site in this profile: history, cookies, storage, permissions, per-site
+     * switches, closed tabs and open tabs (locked ones stay). Bookmarks, passwords and downloads were made on purpose.
+     */
+    private fun forgetSite(tab: Tab, url: String, quiet: Boolean = false) {
+        val site = IncognitoSites.site(url) ?: return
+        fun mine(u: String?) = IncognitoSites.site(u) == site
+        val view = tab.view
+        clearSiteData(url)
+        view?.clearCache(true) // WebView cannot delete the cache of one site
+        SitePerms.forget(this) { mine(it) }
+        fun other(h: String) = !mine("https://$h/")
+        sitePlayers = sitePlayers.filter { other(it) }.toSet(); p.sitePlayers = sitePlayers
+        allowSites = allowSites.filter { other(it) }.toSet(); p.allowSites = allowSites
+        closeWhere(quiet = true) { mine(it.url) }
+        closed.removeAll { mine(it.url) }
+        saveSession()
+        Store.io.execute {
+            val gone = try { store.deleteHistory { mine(it) } } catch (e: Exception) { emptyList() }
+            main.post {
+                gone.mapNotNull { WebRules.origin(it).ifEmpty { null } }.distinct().take(100).forEach { clearSiteData("$it/") }
+                if (!quiet && !isFinishing) snackText("Site forgotten")
+            }
+        }
     }
 
     /** Deletes the cookies and storage of [url]'s site. */
@@ -1354,7 +1481,8 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         val s = allowSites.toMutableSet()
         if (!s.add(host)) s.remove(host)
         allowSites = s
-        p.allowSites = s
+        // Incognito: only until it closes, the list in the settings would name the site.
+        if (incognito) blockOffHere[host] = host in s else p.allowSites = s
         tab.view?.reload()
         refreshChrome()
     }
@@ -1416,7 +1544,10 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     private fun toast(s: String) = snackText(s)
 
     private fun copy(text: String) {
-        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("link", text))
+        val clip = ClipData.newPlainText(if (incognito) PRIVATE_CLIP else "link", text)
+        // The clipboard preview and keyboards then hide the text and leave it out of their history.
+        if (incognito) clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
         if (Build.VERSION.SDK_INT < 33) toast("Copied")
     }
 
@@ -1460,7 +1591,11 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     }
 
     private fun openDownloads() {
-        startActivity(Intent(this, DownloadsActivity::class.java))
+        if (!Downloads.privateView(this)) { startActivity(Intent(this, DownloadsActivity::class.java)); return }
+        val open = {
+            @Suppress("DEPRECATION") startActivityForResult(Intent(this, DownloadsActivity::class.java).putExtra(DownloadsActivity.EXTRA_PRIVATE, true), REQ_PRIVATE)
+        }
+        guard?.trusted { open() } ?: open()
     }
 
     /** Automatic update check (at most every 12 h, see [Updates.autoCheck]); a few seconds after start or return. */
@@ -1475,7 +1610,8 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     private fun applyPrefs() {
         if (Palette.of(this, p, incognito) != pal) { Motion.recreate(this); return }
         adblock = adblockOverride ?: p.adblock
-        allowSites = p.allowSites
+        allowSites = overlay(p.allowSites, blockOffHere)
+        sitePlayers = overlay(p.sitePlayers, ownPlayerHere)
         trust.httpsOnly = p.httpsOnly
         tabs.forEach { t -> t.view?.let { applySettings(it, t) } }
         if (Prefs.layoutKey(p) != layoutKey) {
@@ -1754,10 +1890,10 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         trust.left(open, view ?: tabs.firstNotNullOfOrNull { it.view })
     }
 
-    private fun closeWhere(pred: (Tab) -> Boolean) {
+    private fun closeWhere(quiet: Boolean = false, pred: (Tab) -> Boolean) {
         val kept = tabs.count { pred(it) && it.locked }
         val doomed = tabs.filter { pred(it) && !it.locked }
-        if (doomed.isEmpty()) { if (kept > 0) snackText("Locked tabs stay open"); return }
+        if (doomed.isEmpty()) { if (kept > 0 && !quiet) snackText("Locked tabs stay open"); return }
         // All of them first, then at most one switch: switching in between woke and loaded tabs that close next.
         val cur = tabs.getOrNull(active)
         val left = tabs.take(active.coerceAtLeast(0)).count { it !in doomed }
@@ -1769,7 +1905,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             cur != null && cur in tabs -> { active = tabs.indexOf(cur); refreshChrome() }
             else -> { active = -1; switchTo(if (op >= 0) op else left.coerceAtMost(tabs.size - 1)) }
         }
-        snackText(if (kept > 0) "Closed ${doomed.size} tabs, $kept locked kept" else "Closed ${doomed.size} tabs")
+        if (!quiet) snackText(if (kept > 0) "Closed ${doomed.size} tabs, $kept locked kept" else "Closed ${doomed.size} tabs")
     }
 
     override fun toggleLock(index: Int) {
@@ -1803,7 +1939,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         pwUi.hide()
         if (index !in tabs.indices) return
         tabs.getOrNull(active)?.let { if (it !== tabs[index]) captureThumb(it) }
-        if (tabs.getOrNull(active) !== tabs[index]) { refresher.drop(); sitePerms.leave(); appLinks.leave(); jsDialogs.leave() }
+        if (tabs.getOrNull(active) !== tabs[index]) { if (video.page != null) video.hidePage(true); refresher.drop(); sitePerms.leave(); appLinks.leave(); jsDialogs.leave() }
         closeFind()
         if (address.hasFocus()) hideKeyboard()
         active = index
@@ -2034,16 +2170,36 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         sh.show()
     }
 
+    /** Lock and automatic closing; only in the incognito window. */
+    private val guard by lazy { if (incognito) IncognitoGuard(this, ui, { Prefs(this, true) }, { closeIncognito() }, { switchProfile() }) else null }
+
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        // Ferrow's own screens on top of the incognito window; the normal window is not one of them.
+        val to = intent.component
+        if (incognito && to?.packageName == packageName && !to.className.endsWith(".MainActivity")) guard?.ownScreen()
+        @Suppress("DEPRECATION") super.startActivityForResult(intent, requestCode, options)
+    }
+
     override fun onStart() {
         super.onStart()
+        pipClosed = false
+        if (guard?.back() == false) return
         inBackground = false
         main.removeCallbacks(backgroundRecycle)
         if (active in tabs.indices && tabs[active].view == null) switchTo(active)
         tabs.getOrNull(active)?.let { if (!switcher.isShown) trust.shown(it) }
     }
 
+    override fun onPause() {
+        super.onPause()
+        resumed = false
+        guard?.paused()
+    }
+
     override fun onResume() {
         super.onResume()
+        resumed = true
+        guard?.resumed()
         if (incognito) p = Prefs(this, true) // settings may have changed in the main process
         ExtRuntime.host = this
         Extensions.load(this)
@@ -2060,6 +2216,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
 
     override fun onStop() {
         super.onStop()
+        guard?.left()
         inBackground = true
         video.player?.pause()
         tabs.getOrNull(active)?.let { captureThumb(it) }
@@ -2205,7 +2362,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     private inner class CosmeticBridge(private val view: WebView, private val tab: Tab) {
         /** Every tap on the page: was it on a link, button or field? (TAP_JS) */
         @android.webkit.JavascriptInterface
-        fun tap(onLink: Boolean) { tab.tapOnLink = onLink; tab.tapAt = android.os.SystemClock.uptimeMillis() }
+        fun tap(onLink: Boolean) { if (!tab.early) { tab.tapOnLink = onLink; tab.tapHit = if (onLink) PopupRules.CONTROL else PopupRules.EMPTY; tab.tapHref = ""; tab.tapAt = android.os.SystemClock.uptimeMillis() } }
 
         @android.webkit.JavascriptInterface
         fun css(classes: String, ids: String): String {
@@ -2213,6 +2370,108 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             if (!blockingOn(u)) return ""
             return Native.genericCss(u, classes, ids)
         }
+    }
+
+    /** What the page script (page.js) may ask and tell. Runs on the JavaBridge thread unless noted. */
+    private inner class PageHost(private val view: WebView, private val tab: Tab) : PagePlayer.Host {
+        override fun playerOn(href: String): Boolean? {
+            if (!p.videoPlayer) return null
+            val top = Prefs.host(pageUrl[view] ?: href)
+            val here = Prefs.host(href)
+            if (top in sitePlayers || here in sitePlayers) return null
+            val a = PagePlayer.byHost(top) ?: return null
+            val b = PagePlayer.byHost(here) ?: return null
+            return a && b && p.videoInline
+        }
+        override fun accent() = SyncPrefs.hex(Palette.ACCENTS[p.accent] ?: Palette.ACCENTS.getValue("sky"))
+        override fun blocking() = blockingOn(pageUrl[view])
+        override fun filters(href: String): String {
+            val top = pageUrl[view] ?: return ""
+            if (!href.startsWith("http") || !blockingOn(top)) return ""
+            val js = Native.pageScript(href)
+            // The page itself gets its hiding rules a moment later anyway; only scriptlets must run this early.
+            return if (href.substringBefore('#') == top.substringBefore('#') && !js.contains("__ferrowJsDone")) "" else js
+        }
+        override fun tapped(hit: Int, href: String) {
+            tab.tapHit = hit
+            tab.tapOnLink = hit == PopupRules.CONTROL
+            tab.tapHref = PopupRules.target(href, pageUrl[view] ?: "")
+            tab.tapAt = android.os.SystemClock.uptimeMillis()
+        }
+        override fun popupsBlocked() = tab.popupsBlocked.get()
+        override fun goesFull(w: Int, h: Int) { fullAsked = android.os.SystemClock.uptimeMillis(); fullW = w; fullH = h }
+        // Main thread from here on.
+        override fun videoSize(w: Int, h: Int) { if (onScreen(tab)) { fullW = w; fullH = h; if (video.page != null && !pipWanted() && !pipOn) video.orient(w, h) } }
+        override fun pip(w: Int, h: Int, now: Boolean) {
+            if (!onScreen(tab)) return
+            if (w > 0 && h > 0) { fullW = w; fullH = h }
+            val v = video.page
+            if (now && v != null) startPip(v, 0) else pipAsked = android.os.SystemClock.uptimeMillis()
+        }
+        override fun sitePlayer(href: String) {
+            val top = Prefs.host(pageUrl[view] ?: href)
+            keepSitePlayer(top, true)
+            snackText("$top keeps its own player. Change it in site information")
+        }
+        override fun stopHidden() = pipOn || (incognito && !resumed)
+    }
+
+    /** Per-site choices made in the incognito window: in memory, on top of the saved ones. */
+    private val blockOffHere = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val ownPlayerHere = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private fun overlay(saved: Set<String>, here: Map<String, Boolean>) =
+        if (here.isEmpty()) saved else saved.filter { here[it] != false }.toSet() + here.filterValues { it }.keys
+
+    /** Hosts with their own player; in incognito a choice lasts until it closes. */
+    @Volatile private var sitePlayers: Set<String> = emptySet()
+    // Ferrow's player asked for full screen: when, and the size of the video.
+    @Volatile private var fullAsked = 0L
+    @Volatile private var fullW = 0
+    @Volatile private var fullH = 0
+    @Volatile private var resumed = false
+
+    // ---------------------------------------------------------------- picture in picture: this window with the page's full-screen video
+
+    private var pipAsked = 0L
+    @Volatile private var pipOn = false
+    /** The incognito window lies below this one; it must not come up by itself when this one gets small. */
+    private var overIncognito = false
+    /** The small window was closed: this window is stopped and, in a task of its own, out of reach. */
+    private var pipClosed = false
+
+    private fun pipWanted() = android.os.SystemClock.uptimeMillis() - pipAsked < 3000
+
+    /** Tries for a second: Android refuses the small window while the window is changing its size. */
+    private fun startPip(v: View, n: Int) {
+        if (video.page !== v || pipOn || isFinishing) return
+        enterPip()
+        if (pipOn) return
+        if (n < 8) main.postDelayed({ startPip(v, n + 1) }, 130)
+        else { pipAsked = 0L; if (fullW > 0) video.orient(fullW, fullH) }
+    }
+
+    private fun enterPip() {
+        if (Build.VERSION.SDK_INT < 26 || !packageManager.hasSystemFeature("android.software.picture_in_picture")) return
+        val b = android.app.PictureInPictureParams.Builder()
+        if (fullW > 0 && fullH > 0) b.setAspectRatio(PlayerActivity.clampAspect(fullW, fullH))
+        if (Build.VERSION.SDK_INT >= 31) b.setSeamlessResizeEnabled(true)
+        overIncognito = !incognito && !isTaskRoot
+        try { pipOn = enterPictureInPictureMode(b.build()) } catch (e: Exception) {}
+        if (!pipOn) return
+        pipAsked = 0L
+        // The system may still drop the change (it answers "yes" first).
+        main.postDelayed({ if (pipOn && !isInPictureInPictureMode) pipOn = false }, 1500)
+    }
+
+    override fun onPictureInPictureModeChanged(inPip: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(inPip, newConfig)
+        // Closed, not expanded: the window is stopped already and its videos were told to stop (PageHost.stopHidden).
+        pipOn = inPip
+        pipClosed = !inPip && inBackground
+        if (inPip && overIncognito) try {
+            startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) {}
+        if (!inPip && video.active) { video.onFocus(true); if (!inBackground && fullW > 0) video.orient(fullW, fullH) }
     }
 
     /**
@@ -2232,7 +2491,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 i < 0 -> {}
                 v.canGoBack() -> v.goBack()
                 tabs.size > 1 && !tab.locked -> closeTab(i)
-                else -> { tab.url = HOME; v.loadUrl(HOME) }
+                else -> { tab.url = if (incognito) "$HOME?incognito" else HOME; v.loadUrl(tab.url) }
             }
         }
     }
@@ -2242,9 +2501,10 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
      * then stays off, so Google (or another autofill service) no longer asks to save on top of Ferrow's sheet.
      * importantForAutofill / saveFormData alone did not stop it on Android 16. Applies to WebViews made after a change.
      */
-    private fun makeWebView(tab: Tab): WebView = PageView(if (p.savePasswords && Build.VERSION.SDK_INT >= 26) NoAutofill(this) else this, incognito).apply {
+    private fun makeWebView(tab: Tab): WebView = PageView(if ((incognito || p.savePasswords) && Build.VERSION.SDK_INT >= 26) NoAutofill(this) else this, incognito).apply {
         setBackgroundColor(pal.bg)
         addJavascriptInterface(CosmeticBridge(this, tab), "__ferrowCos")
+        tab.early = PagePlayer(this@MainActivity, this, PageHost(this, tab)).attach()
         ExtRuntime.attach(this)
         pwUi.attach(this)
         settings.javaScriptEnabled = true
@@ -2336,7 +2596,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 if (tabs.getOrNull(active) === tab) refresher.done() // it can be read; the progress line shows the rest
                 if (showError(view, url)) { if (tabs.getOrNull(active) === tab) hideHome(); return }
                 injectCosmetics(view, url); injectExtensions(view, url)
-                if (url.startsWith("http")) { view.evaluateJavascript(TAP_JS, null); paper(view, url) }
+                if (url.startsWith("http")) { if (!tab.early) view.evaluateJavascript(TAP_JS, null); paper(view, url) }
                 if (tabs.getOrNull(active) === tab && !url.startsWith(HOME)) hideHome()
             }
 
@@ -2351,9 +2611,9 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 tab.failed = null
                 tab.broken = failed
                 if (!failed) { injectCosmetics(view, url); injectExtensions(view, url) }
-                if (!failed && url.startsWith("http")) { pwUi.inject(view, url); view.evaluateJavascript(TAP_JS, null) }
+                if (!failed && url.startsWith("http")) { pwUi.inject(view, url); if (!tab.early) view.evaluateJavascript(TAP_JS, null) }
                 if (!failed && url.startsWith("http") && p.videoPlayer && !tab.pagePlaysVideo && tab.playerUrl != url)
-                    view.evaluateJavascript(MEDIA_DOC_JS) { r -> if (r == "1" && tab.view === view && !waitUntilShown(tab, view, media = true) && tabs.getOrNull(active) === tab) { tab.playerUrl = url; openPlayer(tab, JSONObject().put("src", url).put("title", Uri.parse(url).lastPathSegment ?: ""), fromDoc = true) } }
+                    view.evaluateJavascript(MEDIA_DOC_JS) { r -> if ((r == "2" || (r == "1" && !tab.early)) && tab.view === view && !waitUntilShown(tab, view, media = true) && tabs.getOrNull(active) === tab) { tab.playerUrl = url; openPlayer(tab, JSONObject().put("src", url).put("title", Uri.parse(url).lastPathSegment ?: ""), fromDoc = true) } }
                 tab.loading = false
                 tab.httpRetry = ""
                 if (WebRules.isHttps(url)) tab.httpFrom = ""
@@ -2361,7 +2621,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 if (tabs.getOrNull(active) === tab) { showAddress(tab); strip?.refresh() }
                 tabsChanged()
                 val title = view.title ?: ""
-                if (!failed && !autoMode && !incognito && url.startsWith("http") && !trust.holds(url)) Store.io.execute { store.visit(url, title) }
+                if (!failed && url.startsWith("http") && !trust.holds(url)) remember(url, title)
             }
 
             /** The page changed its address without loading (history.pushState, #fragment): no other callback tells. */
@@ -2374,9 +2634,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 tabsChanged()
                 // Later: the page sets its new title after the address, and maps change theirs many times in a row.
                 val loads = tab.loads
-                if (!autoMode && !incognito) main.postDelayed({
-                    if (tab.url == url && tab.loads == loads) { val title = tab.title; Store.io.execute { store.visit(url, title) } }
-                }, 1500)
+                if (!autoMode && !incognito) main.postDelayed({ if (tab.url == url && tab.loads == loads) remember(url, tab.title) }, 1500)
             }
 
             override fun onReceivedError(view: WebView, req: WebResourceRequest, error: android.webkit.WebResourceError) {
@@ -2408,6 +2666,10 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 // The start page's search box posts to Google; send it to the chosen engine instead.
                 if (pageUrl[view]?.startsWith(HOME) == true && u.host == "www.google.com" && u.path == "/search" && (p.customEngine || p.engine != Engine.GOOGLE)) {
                     view.loadUrl(p.searchUrl(u.getQueryParameter("q") ?: ""))
+                    return true
+                }
+                if (req.isForMainFrame && !incognito && tab.popupFrom == null && IncognitoSites.has(this@MainActivity, u.toString())) {
+                    openIncognito(u.toString())
                     return true
                 }
                 if (req.isForMainFrame && (scheme == "http" || scheme == "https") && adblock && Filters.ready &&
@@ -2458,13 +2720,19 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 if (!url.startsWith("http")) return null
                 ExtRuntime.intercept(view, req, null, pageUrl[view])?.let { return it }
                 val isMain = req.isForMainFrame
-                if (isMain) { tab.media.clear(); tab.pagePlaysVideo = false }
+                if (isMain) { tab.media.clear(); tab.pagePlaysVideo = false; tab.popupsBlocked.set(0); tab.popupUrls.clear() }
                 // A pop-up waits here for its first address: tap-to-ad pop-ups never load.
                 if (isMain && tab.popupFrom != null) {
                     val from = tab.popupFrom!!
                     val bad = popupIsAd(tab, from, url)
+                    if (bad) { from.popupUrls.remove(url); from.popupUrls.addFirst(url); while (from.popupUrls.size > 5) from.popupUrls.pollLast() }
                     main.post { settlePopup(tab, !bad) }
                     if (bad) return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                }
+                // A site the user wants only in incognito: this window never asks for it.
+                if (isMain && !incognito && IncognitoSites.has(this@MainActivity, url)) {
+                    main.post { toIncognito(tab, view, url) }
+                    return WebResourceResponse("text/plain", "utf-8", 204, "No Content", emptyMap(), ByteArrayInputStream(ByteArray(0)))
                 }
                 if (isMain) trust.intercept(tab, req)?.let { return it }
                 if (ExtDnr.blocks(this@MainActivity, url, if (isMain) null else pageUrl[view], req.requestHeaders["Accept"] ?: "", isMain))
@@ -2528,6 +2796,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                     // Not shown until its first address is known (shouldInterceptRequest): ad pop-ups are dropped unseen.
                     t.popupFrom = tab
                     t.popupSuspicious = recentNonLinkTap(tab)
+                    t.tapHit = tab.tapHit; t.tapHref = tab.tapHref // the page may be tapped again before the address is known
                     main.postDelayed({ settlePopup(t, true) }, 2500) // about:blank pop-ups a script writes into
                 } else {
                     val at = if (active in tabs.indices) active + 1 else tabs.size
@@ -2554,10 +2823,14 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 if (BuildConfig.DEBUG) Log.d("FerrowFs", "show ${v.javaClass.simpleName} ${tab.url}")
                 // At once: Chromium sets document.fullscreenElement only after this view is on screen.
                 videoTab = tab
-                video.showPage(v, callback, Prefs.host(tab.url))
-                fitScreen(v, 0)
+                val ours = android.os.SystemClock.uptimeMillis() - fullAsked < 3000
+                fullAsked = 0L
+                if (!ours) { fullW = 0; fullH = 0 }
+                video.showPage(v, callback, Prefs.host(tab.url), hint = !ours)
+                // The small window does not turn the screen: Android refuses it while the screen is turning.
+                if (pipWanted()) startPip(v, 0) else if (ours && fullW > 0) video.orient(fullW, fullH) else fitScreen(v, 0)
                 val wv = tab.view
-                if (p.videoPlayer && !tab.pagePlaysVideo && wv != null && video.player == null) pickVideo(wv, v, 0)
+                if (!tab.early && p.videoPlayer && !tab.pagePlaysVideo && wv != null && video.player == null) pickVideo(wv, v, 0)
             }
 
             /** Which video went full screen (asked until the page reports it): a top-document video goes to the player. */
@@ -2578,9 +2851,9 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
 
             /** Turns the screen to the full-screen video's shape; asked until the video knows its size. */
             private fun fitScreen(v: View, n: Int) {
-                if (video.page !== v || video.player != null) return
+                if (video.page !== v || video.player != null || fullW > 0) return // the page script told the size
                 tab.view?.evaluateJavascript(VIDEO_SIZE_JS) { r ->
-                    if (video.page !== v || video.player != null) return@evaluateJavascript
+                    if (video.page !== v || video.player != null || fullW > 0) return@evaluateJavascript
                     val wh = r?.trim('"')?.split('x')?.mapNotNull { it.toIntOrNull() }
                     when {
                         wh != null && wh.size == 2 && wh[0] > 0 && wh[1] > 0 -> video.orient(wh[0], wh[1])
@@ -2738,8 +3011,11 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     private fun seekPage(w: WebView, t: Double, play: Boolean) =
         w.evaluateJavascript(SEEK_PAGE_VIDEO_JS.format(Locale.ROOT, t, play.toString()), null)
 
-    /** A tap in the last 1.5 s that did not hit a link, button or field. */
-    private fun recentNonLinkTap(tab: Tab) = !tab.tapOnLink && android.os.SystemClock.uptimeMillis() - tab.tapAt < 1500
+    /** A tap a moment ago that did not hit a link, button or field. */
+    private fun recentNonLinkTap(tab: Tab) = !tab.tapOnLink && sinceTap(tab) < (if (tab.early) PopupRules.TAP_MS else 1500L)
+    private fun sinceTap(tab: Tab) = android.os.SystemClock.uptimeMillis() - tab.tapAt
+    /** Buttons may not open other sites either (always in incognito). */
+    private val strictPopups get() = incognito || p.strictPopups
 
     private fun sameSite(a: String?, b: String?): Boolean {
         return WebRules.sameSite(WebRules.parse(a)?.host ?: return false, WebRules.parse(b)?.host ?: return false, Native::registrableDomain)
@@ -2750,7 +3026,8 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         val src = from.url
         if (sameSite(src, url)) return false
         if (Filters.ready && Native.check(url, src, "text/html", false) != 0) return true
-        return t.popupSuspicious
+        if (t.popupSuspicious) return true
+        return from.early && !PopupRules.allowed(url, t.tapHit, t.tapHref, strictPopups, ::sameSite)
     }
 
     /** Main-frame navigation to an ad host that was not a tap on a link (scripted or "tap anywhere" redirect). */
@@ -2758,7 +3035,15 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         if (!p.blockTapAds || !adblock || !Filters.ready) return false
         val from = view.url ?: return false
         if (!from.startsWith("http") || sameSite(from, url)) return false
-        if (tab.tapOnLink && android.os.SystemClock.uptimeMillis() - tab.tapAt < 1500) return false // a tap on a real link
+        if (tab.early && sinceTap(tab) < PopupRules.TAP_MS) {
+            val real = tab.tapHref.isNotEmpty() && sameSite(tab.tapHref, url)
+            if (!real) {
+                // Ferrow's player was tapped, or a window was just opened from here and this page turns into the ad behind it.
+                if (tab.tapHit == PopupRules.PLAYER || android.os.SystemClock.uptimeMillis() - tab.popupAt < 4000) return true
+                if (strictPopups && (tab.tapHit == PopupRules.EMPTY || tab.tapHref.isNotEmpty())) return true
+            }
+        }
+        if (tab.tapOnLink && sinceTap(tab) < 1500) return false // a tap on a real link
         return Native.check(url, from, "text/html", false) != 0
     }
 
@@ -2779,7 +3064,9 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     private fun settlePopup(t: Tab, show: Boolean) {
         val from = t.popupFrom ?: return
         t.popupFrom = null
+        from.popupAt = android.os.SystemClock.uptimeMillis()
         if (!show) {
+            from.popupsBlocked.incrementAndGet()
             t.view?.let { pageUrl.remove(it); it.destroy() }
             t.view = null
             snackText("Pop-up ad blocked")
@@ -2797,6 +3084,8 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     @Deprecated("Simple activity results")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        if (ScreenLock.result(requestCode, resultCode)) return
+        if (resultCode == IncognitoGuard.RESULT_LEFT) { guard?.leftFromOwnScreen(); return }
         if (DefaultBrowser.onResult(this, requestCode)) return
         when (requestCode) {
             REQ_FILE -> filePicker.result(resultCode == RESULT_OK, data)
@@ -2843,6 +3132,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
 
     override fun onDestroy() {
         if (handedOver) { super.onDestroy(); return }
+        guard?.release()
         Sync.removeListener(syncItems)
         video.hidePlayer()
         dying.forEach { it.destroy() }
@@ -2851,7 +3141,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         if (::switcher.isInitialized) Glass.clear(switcher.backdrop)
         suggest?.dismiss()
         super.onDestroy()
-        if (incognito && isFinishing) Incognito.wipe(this)
+        if (incognito && isFinishing && !gaveTabs) Incognito.wipe(this)
     }
 
     // ---------------------------------------------------------------- incognito, extensions, panel
@@ -2883,6 +3173,12 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         tabs.forEach { t -> t.view?.let { pageUrl.remove(it); it.destroy() }; t.view = null; t.thumb = null }
         tabs.clear()
         closed.clear()
+        if (Build.VERSION.SDK_INT >= 28) try {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            if (cm.primaryClipDescription?.label == PRIVATE_CLIP) cm.clearPrimaryClip()
+        } catch (e: Exception) {}
+        // In a task of its own there is no normal window below.
+        if (isTaskRoot && !inBackground && !pipOn) startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         finish() // the normal window below comes back; onDestroy wipes the incognito data
     }
 
@@ -2928,6 +3224,8 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         private const val REQ_FILE = 7
         private const val REQ_LIBRARY = 8
         private const val REQ_SETTINGS = 9
+        private const val REQ_PRIVATE = 10
+        private const val PRIVATE_CLIP = "Ferrow incognito"
         private const val REQ_HOME_PICTURE = 10
         private const val BACKGROUND_RECYCLE_MS = 5 * 60 * 1000L
         val VIDEO_EXT = Regex("\\.(mp4|m4v|webm|mov|m3u8)$")
@@ -2964,8 +3262,8 @@ return (f.tagName==='IFRAME'||f.querySelector('iframe'))?'16x9':'0x0';})()"""
 
         private const val PAUSE_MEDIA_JS = "(function(){[].forEach.call(document.querySelectorAll('video,audio'),function(m){try{m.pause()}catch(e){}});})()"
 
-        /** 1 when the tab shows a bare video file (Chromium's media document). */
-        private const val MEDIA_DOC_JS = "(function(){var c=(document.contentType||'').toLowerCase();return (c.indexOf('video/')===0||c.indexOf('mpegurl')>=0)&&document.querySelector('video')?1:0})()"
+        /** 1 when the tab shows a bare video file (Chromium's media document), 2 when it is a playlist only Ferrow's player can play. */
+        private const val MEDIA_DOC_JS = "(function(){var c=(document.contentType||'').toLowerCase();return !document.querySelector('video')?0:c.indexOf('mpegurl')>=0?2:c.indexOf('video/')===0?1:0})()"
 
         /** Reports every tap on the page and whether it hit something meant to be tapped (tap-to-ad guard). */
         private const val TAP_JS = """(function(){if(window.__ferrowTap)return;window.__ferrowTap=1;

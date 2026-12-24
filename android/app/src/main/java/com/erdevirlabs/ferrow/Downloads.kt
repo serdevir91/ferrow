@@ -75,12 +75,15 @@ object Downloads {
     private const val SPLIT_MIN = 2L shl 20
     internal const val BLOB_MAX = 100L shl 20
     private const val REQ_PERMISSION = 9301
+    private const val REQ_PLAYER = 9302
 
     /** A download as the UI sees it (a snapshot). */
     data class Item(
         val id: Long, val name: String, val url: String, val status: Int, val done: Long, val total: Long,
         val time: Long, val finished: Long, val speed: Long, val error: String, val mime: String,
         val uri: String, val path: String, val insecure: Boolean, val incognito: Boolean,
+        /** Kept inside Ferrow ([privateDir]) and only listed in the incognito window. */
+        val hidden: Boolean = false,
     ) {
         val host: String get() = Prefs.host(url)
         /** Seconds left, or -1 when unknown. */
@@ -99,6 +102,8 @@ object Downloads {
         @Volatile var cookie = ""
         /** From an incognito tab: address, referer and cookie stay in memory only, never in the state file. */
         @Volatile var incognito = false
+        /** Incognito download that stays inside Ferrow: not in the Downloads folder, the gallery or the normal list. */
+        @Volatile var hidden = false
         /** Started in this (the main) process: its cookie store may be asked again after a redirect to another host. */
         @Volatile var jar = false
         @Volatile var referer = ""
@@ -122,10 +127,10 @@ object Downloads {
 
         fun done(): Long = if (status == DONE) total.coerceAtLeast(0) else synchronized(segs) { segs.sumOf { it.pos - it.start } }
 
-        fun item() = Item(id, name, if (incognito) "" else url, status, done(), total, created, finished, speed, error, mime, uri, path, insecure, incognito)
+        fun item() = Item(id, name, if (incognito) "" else url, status, done(), total, created, finished, speed, error, mime, uri, path, insecure, incognito, hidden)
 
         fun toJson(positions: LongArray? = null): JSONObject = JSONObject().apply {
-            put("id", id); put("url", if (incognito) "" else url); put("ua", ua); put("jar", jar); put("cookie", if (incognito) "" else cookie); put("incognito", incognito); put("referer", if (incognito) "" else referer)
+            put("id", id); put("url", if (incognito) "" else url); put("ua", ua); put("jar", jar); put("cookie", if (incognito) "" else cookie); put("incognito", incognito); put("hidden", hidden); put("referer", if (incognito) "" else referer)
             put("mime", mime); put("name", name); put("total", total); put("etag", etag); put("lastMod", lastMod)
             put("ranges", ranges); put("planned", planned); put("status", status); put("error", error)
             put("created", created); put("finished", finished); put("uri", uri); put("path", path)
@@ -141,7 +146,7 @@ object Downloads {
 
         companion object {
             fun fromJson(o: JSONObject) = Dl(o.getLong("id"), o.getString("url")).apply {
-                ua = o.optString("ua"); cookie = o.optString("cookie"); incognito = o.optBoolean("incognito"); jar = o.optBoolean("jar"); referer = o.optString("referer")
+                ua = o.optString("ua"); cookie = o.optString("cookie"); incognito = o.optBoolean("incognito"); hidden = o.optBoolean("hidden"); jar = o.optBoolean("jar"); referer = o.optString("referer")
                 mime = o.optString("mime"); name = o.optString("name", "download"); total = o.optLong("total", -1)
                 etag = o.optString("etag"); lastMod = o.optString("lastMod"); ranges = o.optBoolean("ranges")
                 planned = o.optBoolean("planned"); status = o.optInt("status"); error = o.optString("error")
@@ -287,11 +292,37 @@ object Downloads {
     /** Adds the `__ferrowDl` bridge used for `blob:` downloads. */
     fun attach(view: WebView) = view.addJavascriptInterface(BlobBridge(view.context.applicationContext), "__ferrowDl")
 
-    fun recent(ctx: Context, n: Int): List<Item> = list(ctx).take(n)
+    fun recent(ctx: Context, n: Int, hidden: Boolean = false): List<Item> = list(ctx, hidden).take(n)
 
-    fun list(ctx: Context): List<Item> {
+    /** The normal list, or with [hidden] the private downloads. The two never mix. */
+    fun list(ctx: Context, hidden: Boolean = false): List<Item> {
         ensure(ctx)
-        return items.values.map { it.item() }.sortedByDescending { it.time }
+        return items.values.filter { it.hidden == hidden }.map { it.item() }.sortedByDescending { it.time }
+    }
+
+    /** Files of private downloads; other apps, the gallery and file managers cannot see this folder. */
+    fun privateDir(ctx: Context) = File(ctx.filesDir, "private")
+
+    /** Does the download list opened from this window show the private downloads? */
+    fun privateView(ctx: Context): Boolean =
+        Profile.incognitoProcess && (Prefs(ctx, true).privateDownloads || !privateDir(ctx).list().isNullOrEmpty())
+
+    /** Copies a private download into the public Downloads folder and lists it there. */
+    fun makePublic(ctx: Context, id: Long, done: (Boolean) -> Unit) = io.execute {
+        val d = get(ctx, id)
+        val ok = d != null && d.status == DONE && d.hidden && try {
+            val f = File(d.path)
+            if (!f.renameTo(partFile(ctx, id))) throw IOException("Cannot move the file")
+            d.hidden = false; d.path = ""
+            try { publish(ctx, d) } catch (e: Exception) {
+                d.hidden = true; d.path = f.path
+                partFile(ctx, id).renameTo(f)
+                throw e
+            }
+            save(ctx, d)
+            true
+        } catch (e: Exception) { Log.w(TAG, "make public: $e"); false }
+        main.post { done(ok) }
     }
 
     fun open(ctx: Context, item: Item) {
@@ -299,7 +330,23 @@ object Downloads {
         else openNow(ctx, item)
     }
 
+    private val PLAYS = Regex("\\.(mp4|m4v|webm|mkv|mov|3gp|mp3|m4a|ogg|opus|wav|flac|aac)$", RegexOption.IGNORE_CASE)
+    fun playsHere(item: Item) = item.hidden && item.path.isNotEmpty() && PLAYS.containsMatchIn(item.name)
+
     private fun openNow(ctx: Context, item: Item) {
+        // Other players keep a history of what they played: private videos stay in Ferrow's own.
+        if (playsHere(item)) {
+            val own = if (Profile.incognitoProcess) IncognitoPlayerActivity::class.java else PlayerActivity::class.java
+            val cfg = JSONObject().put("src", "https://${PlayerView.HOST}/f/${item.id}").put("file", item.path).put("title", item.name).put("private", true)
+            val i = Intent(ctx, own).putExtra(PlayerActivity.EXTRA_CFG, cfg.toString())
+            @Suppress("DEPRECATION") try { if (ctx is Activity) ctx.startActivityForResult(i, REQ_PLAYER) else ctx.startActivity(i) } catch (e: Exception) { toast(ctx, "Cannot open this file") }
+            return
+        }
+        openWith(ctx, item)
+    }
+
+    /** Hands the file to another app. */
+    fun openWith(ctx: Context, item: Item) {
         val uri = uriFor(ctx, item) ?: run { toast(ctx, "File not found"); return }
         try {
             ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeOf(item.name, item.mime))
@@ -353,7 +400,7 @@ object Downloads {
     fun remove(ctx: Context, id: Long, deleteFile: Boolean) = io.execute {
         val d = get(ctx, id) ?: return@execute
         Engine.worker(id)?.let { it.halt(Worker.CANCEL); return@execute }
-        if (deleteFile && d.status == DONE) {
+        if ((deleteFile || d.hidden) && d.status == DONE) {
             try {
                 if (d.uri.isNotEmpty()) ctx.contentResolver.delete(Uri.parse(d.uri), null, null)
                 else if (d.path.isNotEmpty()) File(d.path).delete()
@@ -362,10 +409,16 @@ object Downloads {
         forget(ctx, d)
     }
 
-    fun clearFinished(ctx: Context) = io.execute {
+    /** Empties the list; private downloads ([hidden]) are deleted with their files, nothing else could reach them. */
+    fun clearFinished(ctx: Context, hidden: Boolean = false) = io.execute {
         ensure(ctx)
-        items.values.filter { it.status == DONE }.forEach { forget(ctx, it) }
+        items.values.filter { it.status == DONE && it.hidden == hidden }.forEach {
+            if (hidden && it.path.isNotEmpty()) File(it.path).delete()
+            forget(ctx, it)
+        }
     }
+
+    private fun keepPrivate(ctx: Context, incognito: Boolean) = incognito && Prefs(ctx).privateDownloads
 
     // ------------------------------------------------------------------ queue
 
@@ -379,7 +432,7 @@ object Downloads {
             return@execute
         }
         val d = Dl(newId(), url).apply {
-            this.ua = ua; this.cookie = cookie; this.incognito = incognito; this.jar = jar; this.referer = referer; this.name = sanitize(name); this.mime = mime
+            this.ua = ua; this.cookie = cookie; this.incognito = incognito; this.hidden = keepPrivate(ctx, incognito); this.jar = jar; this.referer = referer; this.name = sanitize(name); this.mime = mime
             created = System.currentTimeMillis(); insecure = url.startsWith("http://")
         }
         items[d.id] = d
@@ -540,7 +593,7 @@ object Downloads {
                 }
             } catch (e: Exception) {
                 if (stopReason == 0) {
-                    Log.w(TAG, "download ${d.id} failed: $e")
+                    Log.w(TAG, "download ${d.id} failed: ${if (d.incognito) e.javaClass.simpleName else e}")
                     checkpoint()
                     d.status = FAILED; d.speed = 0
                     d.error = when (e) {
@@ -800,7 +853,13 @@ object Downloads {
     internal fun publish(ctx: Context, d: Dl) {
         val part = partFile(ctx, d.id)
         val mime = mimeOf(d.name, d.mime)
-        if (Build.VERSION.SDK_INT >= 29) {
+        if (d.hidden) {
+            val dir = privateDir(ctx).apply { mkdirs() }
+            val f = unique(dir, d.name)
+            if (!part.renameTo(f)) part.inputStream().use { i -> f.outputStream().use { o -> i.copyTo(o, 256 * 1024) } }
+            d.name = f.name
+            d.path = f.path
+        } else if (Build.VERSION.SDK_INT >= 29) {
             val cr = ctx.contentResolver
             val cv = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, d.name)
@@ -857,7 +916,7 @@ object Downloads {
             val part = partFile(ctx, id)
             if (!part.isFile) return@execute
             val d = Dl(id, url).apply {
-                this.name = sanitize(name); this.mime = mime; this.incognito = incognito; total = part.length(); planned = true
+                this.name = sanitize(name); this.mime = mime; this.incognito = incognito; hidden = keepPrivate(ctx, incognito); total = part.length(); planned = true
                 created = System.currentTimeMillis(); status = RUNNING
             }
             items[id] = d

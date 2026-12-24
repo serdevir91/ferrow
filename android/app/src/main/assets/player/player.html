@@ -153,7 +153,7 @@ $('fitp').setAttribute('d', FIT.fit);
 // ---------------------------------------------------------------- network: everything goes through Ferrow's proxy
 function proxy(u){
   if (!u) return u;
-  if (u.indexOf('https://ferrow.player/p/') === 0) return u;
+  if (/^https:\/\/ferrow\.player\/[pf]\//.test(u)) return u;
   if (u.indexOf('https://ferrow.player/') === 0) u = origin + u.substring('https://ferrow.player'.length);
   try { var x = new URL(u); return 'https://ferrow.player/p/' + x.protocol.replace(':','') + '/' + x.host + x.pathname + x.search; } catch(e) { return u; }
 }

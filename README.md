@@ -2,7 +2,7 @@
 
 A fast, light browser with a Rust core and built-in ad and tracker blocking.
 
-> **Status: 0.0.32 beta.** Ferrow is early software. Expect bugs and missing features.
+> **Status: 0.0.33 beta.** Ferrow is early software. Expect bugs and missing features.
 > Download from [Releases](https://github.com/serdevir91/ferrow/releases).
 
 Ferrow uses the engine that is already on your device: Android System WebView on Android,
@@ -75,6 +75,16 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 - Extra filter lists by URL and your own filter rules (uBlock Origin syntax).
 - **Incognito** runs in its own process with its own WebView data folder (Android 9+), and
   screenshots are blocked unless you allow them.
+  Optional: lock incognito tabs with your screen lock when you leave, close them some minutes after
+  leaving, and choose sites that always open in incognito. Downloads made there stay in a private
+  list, out of the gallery and the Downloads folder, until you move them or uninstall Ferrow.
+  "Forget this site" removes one site's history, cookies and permissions.
+  Websites, your network and your internet provider can still see what you visit.
+- **Video player** on the page's own video, in the page and in full screen: full screen opens at once
+  and the position stays when you leave it. Swipe to seek, for volume and brightness, double-tap
+  to skip, speed, quality, lock, picture in picture. A site can keep its own player.
+- **Pop-up guard**: a tap on a video or an empty place never opens an advertisement, hidden tap
+  catchers are removed, blocked windows are listed so you can still open one. Incognito uses the strict mode.
 - New address bar: lock or warning for the site, search words instead of long search URLs,
   live search suggestions, paste and go, copy, share, edit.
 - **Panel**: one tap to bookmarks, history, notes and downloads, plus quick actions

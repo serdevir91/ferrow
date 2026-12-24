@@ -20,9 +20,9 @@ object SyncPrefs {
         "rowButtons" to Prefs.DEFAULT_ROW.joinToString(",") { it.name }, "barButtons" to Prefs.DEFAULT_BAR.joinToString(",") { it.name },
         "swipeTabs" to true, "engine" to Engine.GOOGLE.name, "homeUrl" to "", "textZoom" to 100, "darkenPages" to false,
         "desktopDefault" to false, "adblock" to true, "block3pCookies" to true, "restoreTabs" to true, "edgeForward" to true, "pullRefresh" to true,
-        "shieldInAddress" to false, "videoPlayer" to true, "pdfViewer" to true, "blockTapAds" to true, "newTabNext" to true,
+        "shieldInAddress" to false, "videoPlayer" to true, "videoInline" to true, "strictPopups" to false, "pdfViewer" to true, "blockTapAds" to true, "newTabNext" to true,
         "savePasswords" to true, "dlConnections" to 4, "suggestions" to true, "remoteSuggestions" to true,
-        "incognitoScreenshots" to false, "autoUpdate" to true,
+        "incognitoScreenshots" to false, "incognitoClose" to 0, "privateDownloads" to true, "autoUpdate" to true,
         "customSearch" to "", "httpsOnly" to false,
     )
     /** Shared with the desktop as `common.<key>`. */
@@ -31,7 +31,7 @@ object SyncPrefs {
     val AS_SITES = setOf("allowSites", "neverSaveSites")
     /** Never synced: this device's memory, tabs, update state, one-time questions. */
     val LOCAL = setOf("maxLive", "gestureTipShown", "defaultAsked", "lastUpdateCheck", "laterUpdate", "laterUpdateAt", "engineCheckAt", "engineLatest", "engineSeen",
-        "session", "active", "tabs", "askedStorage", "askedNotify")
+        "session", "active", "tabs", "askedStorage", "askedNotify", "sitePlayers", "incognitoLock")
 
     fun hex(color: Int) = "#%06X".format(color and 0xFFFFFF)
 

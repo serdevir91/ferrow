@@ -164,7 +164,7 @@ class Panel(private val ui: Ui, private val host: PanelHost) {
 
     private fun downloads() {
         Thread {
-            val list = try { Downloads.recent(ctx, 25) } catch (e: Exception) { emptyList() }
+            val list = try { Downloads.recent(ctx, 25, hidden = Downloads.privateView(ctx)) } catch (e: Exception) { emptyList() }
             main.post {
                 if (last != DOWNLOADS) return@post
                 swap {

@@ -85,10 +85,18 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
     var shieldInAddress by bool("shieldInAddress", false)
     /** Full-screen videos and video links open in Ferrow's own player. */
     var videoPlayer by bool("videoPlayer", true)
+    /** Ferrow's controls also on videos inside the page, not only in full screen. */
+    var videoInline by bool("videoInline", true)
+    /** Hosts that keep their own video player (without "www."). */
+    var sitePlayers: Set<String>
+        get() = sp.getStringSet("sitePlayers", emptySet())!!.toSet()
+        set(v) { sp.edit().putStringSet("sitePlayers", v).apply() }
     /** PDF links open in Ferrow's PDF viewer instead of downloading. */
     var pdfViewer by bool("pdfViewer", true)
     /** Blocks pop-ups and redirects that a tap anywhere on the page opens (ad click-jacking). */
     var blockTapAds by bool("blockTapAds", true)
+    /** Only links may open other sites in a new window, buttons may not. Always so in incognito. */
+    var strictPopups by bool("strictPopups", false)
     var gestureTipShown by bool("gestureTipShown", false)
     /** The one-time "make Ferrow your default browser?" question was shown. */
     var defaultAsked by bool("defaultAsked", false)
@@ -104,6 +112,12 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
     var suggestions by bool("suggestions", true)
     var remoteSuggestions by bool("remoteSuggestions", true)
     var incognitoScreenshots by bool("incognitoScreenshots", false)
+    /** Coming back to the incognito window asks for the screen lock. */
+    var incognitoLock by bool("incognitoLock", false)
+    /** Incognito tabs close this many minutes after the window was left; 0 = never. */
+    var incognitoClose by int("incognitoClose", 0)
+    /** Downloads from incognito stay inside Ferrow and out of the Downloads folder, the gallery and the normal list. */
+    var privateDownloads by bool("privateDownloads", true)
     var autoUpdate by bool("autoUpdate", true)
     /** The user's own search address with `%s` for the words; used while [engineRaw] is [CUSTOM_ENGINE]. */
     var customSearch by str("customSearch", "")

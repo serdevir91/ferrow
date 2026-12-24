@@ -79,6 +79,15 @@ object SitePerms {
         return out
     }
 
+    /** Removes the decisions about every site whose origin [match] accepts. */
+    fun forget(ctx: Context, match: (String) -> Boolean) {
+        session.keys.removeAll { match(it.substringAfter('|')) }
+        if (Profile.incognitoProcess) return
+        val ed = sp(ctx).edit()
+        sp(ctx).all.keys.filter { match(it.substringAfter('|')) }.forEach { ed.remove(it) }
+        ed.apply()
+    }
+
     fun clearAll(ctx: Context) { session.clear(); sp(ctx).edit().clear().apply() }
 }
 

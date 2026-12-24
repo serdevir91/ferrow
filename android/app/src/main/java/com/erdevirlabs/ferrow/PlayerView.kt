@@ -140,6 +140,7 @@ class PlayerView(private val act: Activity, val cfg: JSONObject, private val hos
             path == "/player.html" -> asset("player/player.html", "text/html")
             path == "/hls.min.js" -> asset("player/hls.min.js", "application/javascript")
             path.startsWith("/p/") -> proxy(u, req.requestHeaders)
+            path.startsWith("/f/") -> local(req.requestHeaders)
             else -> refuse()
         }
     }
@@ -147,6 +148,25 @@ class PlayerView(private val act: Activity, val cfg: JSONObject, private val hos
     private fun asset(name: String, mime: String) = WebResourceResponse(mime, "utf-8", act.assets.open(name))
 
     private fun refuse() = WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+
+    /** The private download this player was opened for; no other file can be asked for. */
+    private fun local(headers: Map<String, String>): WebResourceResponse {
+        val f = java.io.File(cfg.optString("file"))
+        if (!f.isFile || f.parentFile != Downloads.privateDir(act)) return refuse()
+        val size = f.length()
+        val from = headers.entries.firstOrNull { it.key.equals("Range", true) }?.value
+            ?.let { Regex("""bytes=(\d+)-""").find(it)?.groupValues?.get(1)?.toLongOrNull() }
+        val head = hashMapOf("Accept-Ranges" to "bytes")
+        val mime = Downloads.mimeOf(f.name, "")
+        if (from == null || from >= size) {
+            head["Content-Length"] = "$size"
+            return WebResourceResponse(mime, null, 200, "OK", head, f.inputStream())
+        }
+        head["Content-Range"] = "bytes $from-${size - 1}/$size"
+        head["Content-Length"] = "${size - from}"
+        val s = java.io.FileInputStream(f).apply { channel.position(from) }
+        return WebResourceResponse(mime, null, 206, "Partial Content", head, if (from > 0) SkipFirst(s, from) else s)
+    }
 
     /** https://ferrow.player/p/<scheme>/<host>/<path>?<query> -> that URL, fetched like the page would. */
     private fun proxy(u: Uri, headers: Map<String, String>): WebResourceResponse {

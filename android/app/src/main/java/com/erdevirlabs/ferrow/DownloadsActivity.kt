@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -55,6 +56,8 @@ class DownloadsActivity : Activity() {
     private lateinit var lv: ListView
     private lateinit var header: LinearLayout
     private lateinit var clear: TextView
+    /** Opened from the incognito window: only the private downloads, and nothing of them in recent apps. */
+    private val hidden by lazy { intent.getBooleanExtra(EXTRA_PRIVATE, false) }
     private lateinit var hero: Hero
     private lateinit var chips: LinearLayout
     private lateinit var chipScroll: View
@@ -97,17 +100,19 @@ class DownloadsActivity : Activity() {
         val pal = Ui.applyTheme(this, p)
         super.onCreate(savedInstanceState)
         ui = Ui(this, pal)
-        screen = Screen(this, ui, "Downloads")
+        if (hidden && !p.incognitoScreenshots) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        screen = Screen(this, ui, if (hidden) "Private downloads" else "Downloads")
         clear = screen.action("Clear") {
-            ui.dialog().setTitle("Clear finished downloads?")
-                .setMessage("They are removed from this list. The files stay in your Downloads folder.")
-                .setPositiveButton("Clear") { _, _ -> Downloads.clearFinished(this); soon() }
+            ui.dialog().setTitle(if (hidden) "Delete all private downloads?" else "Clear finished downloads?")
+                .setMessage(if (hidden) "The files are deleted from your device." else "They are removed from this list. The files stay in your Downloads folder.")
+                .setPositiveButton(if (hidden) "Delete" else "Clear") { _, _ -> Downloads.clearFinished(this, hidden); soon() }
                 .setNegativeButton("Cancel", null).show()
-        }.apply { contentDescription = "Clear finished"; visibility = View.GONE }
+        }.apply { if (hidden) text = "Delete all"; contentDescription = if (hidden) "Delete all" else "Clear finished"; visibility = View.GONE }
         hero = Hero()
         chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(ui.dp(16), ui.dp(14), ui.dp(8), ui.dp(8)) }
         chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }
-        empty = ui.emptyState(R.drawable.ic_download, "No downloads yet", "Files you download appear here and continue after a restart.")
+        empty = if (hidden) ui.emptyState(R.drawable.ic_incognito, "No private downloads", "Files you download in incognito stay inside Ferrow. Other apps, the gallery and the normal download list do not show them.")
+            else ui.emptyState(R.drawable.ic_download, "No downloads yet", "Files you download appear here and continue after a restart.")
         lv = screen.useList(ListView(this)).apply {
             header = LinearLayout(this@DownloadsActivity).apply {
                 orientation = LinearLayout.VERTICAL
@@ -139,12 +144,35 @@ class DownloadsActivity : Activity() {
 
     override fun onDestroy() { super.onDestroy(); loader.shutdownNow() }
 
+    // Private downloads with the incognito lock on: leaving the app closes this screen, and the window below locks.
+    private var ownPlayer = false
+
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        ownPlayer = intent.component?.packageName == packageName
+        @Suppress("DEPRECATION") super.startActivityForResult(intent, requestCode, options)
+    }
+
+    override fun onStart() { super.onStart(); ownPlayer = false }
+
+    override fun onStop() {
+        super.onStop()
+        if (hidden && !ownPlayer && !isFinishing && !isChangingConfigurations && Prefs(this).incognitoLock) leave()
+    }
+
+    @Deprecated("Simple activity results")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode == IncognitoGuard.RESULT_LEFT) leave()
+    }
+
+    private fun leave() { setResult(IncognitoGuard.RESULT_LEFT); finish() }
+
     // ------------------------------------------------------------ data
 
     private fun at(d: Downloads.Item) = if (d.finished > 0) d.finished else d.time
 
     private fun load() {
-        items = Downloads.list(this)
+        items = Downloads.list(this, hidden)
         if (filter != null && items.none { kind(it) == filter }) filter = null
         val sig = "$filter|" + items.joinToString("|") { "${it.id}:${it.status}:${it.name}:${it.uri.length}" }
         if (sig == signature) {
@@ -347,7 +375,7 @@ class DownloadsActivity : Activity() {
             val want = d.id
             try {
                 loader.execute {
-                    val b = try { Downloads.uriFor(this@DownloadsActivity, d)?.let { contentResolver.loadThumbnail(it, Size(ui.dp(92), ui.dp(92)), null) } } catch (x: Throwable) { null }
+                    val b = try { thumb(d, k, Size(ui.dp(92), ui.dp(92))) } catch (x: Throwable) { null }
                     main.post {
                         if (b == null) { noThumb.add(want); return@post }
                         thumbs.put(want, b)
@@ -355,6 +383,13 @@ class DownloadsActivity : Activity() {
                     }
                 }
             } catch (x: java.util.concurrent.RejectedExecutionException) { /* closing */ }
+        }
+
+        private fun thumb(d: Downloads.Item, k: Kind, size: Size): Bitmap? = when {
+            Build.VERSION.SDK_INT < 29 -> null
+            d.path.isEmpty() -> Downloads.uriFor(this@DownloadsActivity, d)?.let { contentResolver.loadThumbnail(it, size, null) }
+            k == Kind.VIDEO -> android.media.ThumbnailUtils.createVideoThumbnail(java.io.File(d.path), size, null)
+            else -> android.media.ThumbnailUtils.createImageThumbnail(java.io.File(d.path), size, null)
         }
 
         private fun show(b: Bitmap, k: Kind) { pic.alpha = 1f; pic.setImageBitmap(b); play.visibility = if (k == Kind.VIDEO) View.VISIBLE else View.GONE }
@@ -484,24 +519,28 @@ class DownloadsActivity : Activity() {
 
     private fun actions(d: Downloads.Item) {
         val sh = Sheet(ui)
-        sh.title(d.name, d.url.takeIf { !it.startsWith("data:") } ?: "From this page", if (d.status == Downloads.DONE) R.drawable.ic_dl_file else R.drawable.ic_download)
+        sh.title(d.name, if (d.incognito) "From an incognito tab" else d.url.takeIf { !it.startsWith("data:") } ?: "From this page", if (d.status == Downloads.DONE) R.drawable.ic_dl_file else R.drawable.ic_download)
         if (d.insecure) sh.note("Downloaded over http. The file could have been changed on the way. Verify its SHA-256 if the site publishes one.", 0xFFFFA726.toInt())
         fun act(icon: Int, title: String, sub: String? = null, f: () -> Unit) = sh.item(icon, title, sub) { sh.dismiss(); f(); soon() }
         when (d.status) {
             Downloads.DONE -> {
                 act(R.drawable.ic_dl_file, "Open") { Downloads.open(this, d) }
+                if (Downloads.playsHere(d)) act(R.drawable.ic_forward, "Open with another app", "That app may remember the file") { Downloads.openWith(this, d) }
                 act(R.drawable.ic_share, "Share") { Downloads.share(this, d) }
+                if (d.hidden) act(R.drawable.ic_download, "Move to Downloads", "Other apps and the gallery can see it then") {
+                    Downloads.makePublic(this, d.id) { ok -> if (!isDestroyed) { Notice.show(this, ui, if (ok) "Moved to your Downloads folder" else "Cannot move the file"); soon() } }
+                }
                 act(R.drawable.ic_dl_verified, "Verify SHA-256", "Checksum of the saved file") { verify(d) }
             }
             Downloads.RUNNING, Downloads.QUEUED -> act(R.drawable.ic_dl_pause, "Pause") { Downloads.pause(this, d.id) }
             Downloads.PAUSED -> act(R.drawable.ic_dl_play, "Resume") { Downloads.resume(this, d.id) }
             Downloads.FAILED -> act(R.drawable.ic_reload, "Retry", "Continues where it stopped") { Downloads.resume(this, d.id) }
         }
-        if (!d.url.startsWith("data:") && !d.url.startsWith("blob:")) act(R.drawable.ic_copy, "Copy link") {
+        if (d.url.isNotEmpty() && !d.url.startsWith("data:") && !d.url.startsWith("blob:")) act(R.drawable.ic_copy, "Copy link") {
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("link", d.url))
         }
         if (d.status == Downloads.DONE) {
-            act(R.drawable.ic_close, "Remove from list", "The file stays in Downloads") { Downloads.remove(this, d.id, false) }
+            if (!d.hidden) act(R.drawable.ic_close, "Remove from list", "The file stays in Downloads") { Downloads.remove(this, d.id, false) }
             act(R.drawable.ic_delete, "Delete file") {
                 ui.dialog().setTitle("Delete ${d.name}?").setMessage("The file is deleted from your device.")
                     .setPositiveButton("Delete") { _, _ -> Downloads.remove(this, d.id, true); soon() }
@@ -666,4 +705,6 @@ class DownloadsActivity : Activity() {
             }
         }
     }
+
+    companion object { const val EXTRA_PRIVATE = "private" }
 }

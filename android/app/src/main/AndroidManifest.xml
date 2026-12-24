@@ -40,6 +40,7 @@
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity
             android:name=".MainActivity"
+            android:supportsPictureInPicture="true"
             android:exported="true"
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
@@ -164,9 +165,9 @@
         <!-- Incognito: own process so WebView gets its own data directory (cookies, storage, cache). -->
         <activity
             android:name=".IncognitoActivity"
+            android:supportsPictureInPicture="true"
             android:exported="false"
             android:process=":incognito"
-            android:label="Ferrow Incognito"
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize" />
@@ -174,6 +175,7 @@
              Activities that read profile data have a copy per slot in that process. Generated list: keep the four slots identical. -->
         <activity
             android:name=".MainActivityP1"
+            android:supportsPictureInPicture="true"
             android:exported="false"
             android:process=":p1"
             android:taskAffinity="${applicationId}.p1"
@@ -207,6 +209,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
         <activity
             android:name=".MainActivityP2"
+            android:supportsPictureInPicture="true"
             android:exported="false"
             android:process=":p2"
             android:taskAffinity="${applicationId}.p2"
@@ -240,6 +243,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
         <activity
             android:name=".MainActivityP3"
+            android:supportsPictureInPicture="true"
             android:exported="false"
             android:process=":p3"
             android:taskAffinity="${applicationId}.p3"
@@ -273,6 +277,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode" />
         <activity
             android:name=".MainActivityP4"
+            android:supportsPictureInPicture="true"
             android:exported="false"
             android:process=":p4"
             android:taskAffinity="${applicationId}.p4"

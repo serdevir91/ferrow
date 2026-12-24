@@ -27,11 +27,15 @@ open class PlayerActivity : Activity(), PlayerView.Host {
     private var aspect = Rational(16, 9)
     private var stopped = false
     private var pipAsked = false
+    /** Private download or incognito page: leaving with Home must not put the video in a small window on top. */
+    private var hidden = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val cfg = try { JSONObject(intent.getStringExtra(EXTRA_CFG) ?: "{}") } catch (e: Exception) { JSONObject() }
         pipAsked = cfg.optBoolean("pip")
+        hidden = cfg.optBoolean("private") || Profile.incognitoProcess
+        if (hidden && !Prefs(this, Profile.incognitoProcess).incognitoScreenshots) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         cfg.optInt("w").let { w -> val h = cfg.optInt("h"); if (w > 0 && h > 0) aspect = clampAspect(w, h) }
         window.setBackgroundDrawableResource(android.R.color.black)
         if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
@@ -85,7 +89,13 @@ open class PlayerActivity : Activity(), PlayerView.Host {
     // ------------------------------------------------------------------ PlayerView.Host
 
     override fun playerClosed(t: Double, playing: Boolean) = finishWith(t)
-    override fun playerFallback(t: Double) { fallbackUrl = player.cfg.optString("page"); finishWith(t) }
+    override fun playerFallback(t: Double) {
+        val file = player.cfg.optString("file")
+        if (file.isEmpty()) fallbackUrl = player.cfg.optString("page")
+        // A private download Ferrow cannot play: there is no page to go back to, another app may know the format.
+        else player.cfg.optString("src").substringAfterLast('/').toLongOrNull()?.let { Downloads.get(this, it) }?.let { Downloads.openWith(this, it.item()) }
+        finishWith(t)
+    }
     override fun playerPip(t: Double, playing: Boolean) = enterPip()
     override fun playerPlaying(on: Boolean) {
         if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -101,14 +111,12 @@ open class PlayerActivity : Activity(), PlayerView.Host {
         if (Build.VERSION.SDK_INT >= 26) pipParams()?.let { try { setPictureInPictureParams(it) } catch (e: Exception) {} }
     }
 
-    private fun clampAspect(w: Int, h: Int) = Rational(w, h).let { r -> if (r.toFloat() > 2.39f) Rational(239, 100) else if (r.toFloat() < 0.42f) Rational(42, 100) else r }
-
     // ------------------------------------------------------------------ picture in picture
 
     private fun pipParams(): PictureInPictureParams? {
         if (Build.VERSION.SDK_INT < 26) return null
         val b = PictureInPictureParams.Builder().setAspectRatio(aspect)
-        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(player.playing).setSeamlessResizeEnabled(true)
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(player.playing && !hidden).setSeamlessResizeEnabled(true)
         return b.build()
     }
 
@@ -120,7 +128,7 @@ open class PlayerActivity : Activity(), PlayerView.Host {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         // Home while playing: keep watching in a small window. Paused: the player is done.
-        if (player.playing && Build.VERSION.SDK_INT in 26..30) enterPip()
+        if (player.playing && !hidden && Build.VERSION.SDK_INT in 26..30) enterPip()
         else if (!player.playing) player.closeNow()
     }
 
@@ -137,6 +145,11 @@ open class PlayerActivity : Activity(), PlayerView.Host {
         super.onStop()
         stopped = true
         if (Build.VERSION.SDK_INT >= 24 && !isInPictureInPictureMode) player.pause()
+        // Behind the incognito lock nothing may stay on top of the locked window.
+        if (hidden && !isFinishing && !isChangingConfigurations && !isInPictureInPictureMode && Prefs(this, Profile.incognitoProcess).incognitoLock) {
+            setResult(IncognitoGuard.RESULT_LEFT)
+            finish()
+        }
     }
 
     override fun onDestroy() {
@@ -149,6 +162,9 @@ open class PlayerActivity : Activity(), PlayerView.Host {
 
     companion object {
         const val EXTRA_CFG = "cfg"
+
+        /** Android refuses windows wider or taller than this. */
+        fun clampAspect(w: Int, h: Int) = Rational(w, h).let { r -> if (r.toFloat() > 2.39f) Rational(239, 100) else if (r.toFloat() < 0.42f) Rational(42, 100) else r }
 
         /** Called once when the player closes: the position (s) to put the page's video at, -1 if unknown. */
         @Volatile var onClosed: ((Double) -> Unit)? = null

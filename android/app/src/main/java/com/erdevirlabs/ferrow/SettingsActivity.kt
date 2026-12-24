@@ -64,7 +64,7 @@ open class SettingsActivity : Activity() {
         screen = Screen(this, ui, "Settings")
         screen.onBack = { back() }
         screen.show()
-        group = savedInstanceState?.getString("group")?.let { g -> Group.entries.firstOrNull { it.name == g } }
+        group = (savedInstanceState?.getString("group") ?: intent.getStringExtra(EXTRA_GROUP))?.let { g -> Group.entries.firstOrNull { it.name == g } }
         hubY = savedInstanceState?.getInt("hubY") ?: 0
         build()
         if (savedInstanceState == null) screen.enter(hub ?: screen.list)
@@ -333,6 +333,7 @@ open class SettingsActivity : Activity() {
             Group.PRIVACY -> {
                 rows.toggle("Block ads and trackers", "uBlock Origin and EasyList filter lists", p.adblock) { p.adblock = it }
                 rows.toggle("Block tap-to-ad pop-ups", "Pop-ups and redirects to ad sites from a tap anywhere on the page", p.blockTapAds) { p.blockTapAds = it }
+                rows.toggle("Strict pop-up blocking", "Only a tap on a real link opens another site. Always on in incognito", p.strictPopups) { p.strictPopups = it }
                 rows.link("Sites with ad blocking off", null, value = p.allowSites.size.let { if (it == 0) "None" else "$it" }) { editAllowSites() }
                 rows.link("Update filter lists", if (Filters.rules > 0) "%,d rules".format(java.util.Locale.US, Filters.rules) else "Loading…") {
                     toast("Updating filter lists…")
@@ -343,8 +344,17 @@ open class SettingsActivity : Activity() {
                 rows.link("Site permissions", "Camera, microphone, location, protected video", value = SitePerms.all(this).size.let { if (it == 0) "None" else "$it" }) { sitePermissions() }
                 next("Data")
                 rows.toggle("Block third-party cookies", null, p.blockThirdPartyCookies) { p.blockThirdPartyCookies = it }
-                rows.toggle("Allow screenshots in incognito", "Off: the incognito window is hidden in screenshots and recent apps", p.incognitoScreenshots) { p.incognitoScreenshots = it }
                 rows.item("Clear browsing data", "History, cookies, cache", danger = true) { clearData() }
+                next("Incognito")
+                // One incognito window for all profiles; it reads the default profile's settings.
+                if (!Profile.isDefault) rows.note("Incognito settings are in the default profile.") else {
+                rows.toggle("Lock incognito tabs", "Coming back to them asks for your screen lock", p.incognitoLock) { lockIncognito(it) }
+                rows.segments("Close incognito tabs after leaving", listOf("0" to "Never", "5" to "5 min", "15" to "15 min", "60" to "1 h"), p.incognitoClose.toString(),
+                    "Counted from the moment you leave the incognito window") { p.incognitoClose = it.toInt() }
+                rows.toggle("Keep incognito downloads private", "They stay inside Ferrow: not in the gallery, the Downloads folder or the normal list", p.privateDownloads) { p.privateDownloads = it }
+                rows.link("Sites always opened in incognito", "Added in site information. Ferrow does not store their names", value = IncognitoSites.count(this).let { if (it == 0) "None" else "$it" }) { clearIncognitoSites() }
+                rows.toggle("Allow screenshots in incognito", "Off: the incognito window is hidden in screenshots and recent apps", p.incognitoScreenshots) { p.incognitoScreenshots = it }
+                }
             }
             Group.PASSWORDS -> {
                 rows.link("Saved passwords", "Locked with your screen lock") { startActivity(Intent(this, Profile.cls(PasswordsActivity::class.java))) }
@@ -357,7 +367,11 @@ open class SettingsActivity : Activity() {
                     "1 is gentle on servers, 8 is the fastest") { p.dlConnections = it.toInt() }
             }
             Group.MEDIA -> {
-                rows.toggle("Use Ferrow video player", "Full-screen videos open in Ferrow's player (gestures, speed, quality and subtitles). Off: videos stay in the site's own full screen", p.videoPlayer) { p.videoPlayer = it }
+                rows.toggle("Use Ferrow video player", "Gestures, speed, quality and subtitles, the same on every site. Off: videos keep the site's own player", p.videoPlayer) { p.videoPlayer = it; if (!search) rebuild() }
+                if (p.videoPlayer) {
+                    rows.toggle("Also inside the page", "Off: Ferrow's player only in full screen", p.videoInline) { p.videoInline = it }
+                    rows.link("Sites with their own player", null, value = p.sitePlayers.size.let { if (it == 0) "None" else "$it" }) { editSitePlayers() }
+                }
                 rows.toggle("Open PDFs in Ferrow", "PDF links open in Ferrow's viewer (zoom, search, download). Off: they download", p.pdfViewer) { p.pdfViewer = it }
             }
             Group.EXTENSIONS -> rows.link("Extensions", "Chrome extensions, user scripts, my filters") { open(g) }
@@ -394,6 +408,7 @@ open class SettingsActivity : Activity() {
     @Deprecated("Simple activity results")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        if (ScreenLock.result(requestCode, resultCode)) return
         if (DefaultBrowser.onResult(this, requestCode)) { rebuild(); return }
         val url = data?.getStringExtra("url")
         if (resultCode == RESULT_OK && url != null) open(url) else rebuild()
@@ -525,6 +540,41 @@ open class SettingsActivity : Activity() {
             }.setNegativeButton("Cancel", null).show()
     }
 
+    private fun editSitePlayers() {
+        val sites = p.sitePlayers.sorted()
+        if (sites.isEmpty()) {
+            ui.dialog().setTitle("Sites with their own player")
+                .setMessage("None. Choose \"Use the site's player\" in the player's menu, or switch it in site information.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val checked = BooleanArray(sites.size)
+        ui.dialog().setTitle("Use Ferrow's player again on").setMultiChoiceItems(sites.toTypedArray(), checked) { _, i, on -> checked[i] = on }
+            .setPositiveButton("Use Ferrow's") { _, _ ->
+                p.sitePlayers = sites.filterIndexed { i, _ -> !checked[i] }.toSet()
+                rebuild()
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    /** Turning the lock off needs the screen lock too; otherwise it would protect nothing. */
+    private fun lockIncognito(on: Boolean) {
+        if (on && !ScreenLock.available(this)) {
+            ui.dialog().setTitle("No screen lock").setMessage("Set a PIN, pattern or fingerprint in Android settings first.").setPositiveButton("OK", null).show()
+            rebuild()
+            return
+        }
+        ScreenLock.ask(this, if (on) "Lock incognito tabs" else "Turn off the incognito lock") { ok -> if (ok) p.incognitoLock = on; if (!isDestroyed) rebuild() }
+    }
+
+    private fun clearIncognitoSites() {
+        val n = IncognitoSites.count(this)
+        val d = ui.dialog().setTitle("Sites always opened in incognito")
+        if (n == 0) d.setMessage("None. Open a site, tap the icon in the address bar and turn on \"Always open in incognito\".").setPositiveButton("OK", null)
+        else d.setMessage((if (n == 1) "1 site is" else "$n sites are") + " on the list. Their names are not stored. To remove one, open it and turn the switch off in site information.")
+            .setPositiveButton("Clear the list") { _, _ -> IncognitoSites.clear(this); rebuild() }.setNegativeButton("Cancel", null)
+        d.show()
+    }
+
     /** First how far back, then what. WebView can only delete cookies and cache as a whole, so a time range is history only. */
     private fun clearData() {
         val h = 3_600_000L
@@ -554,6 +604,8 @@ open class SettingsActivity : Activity() {
     }
 
     companion object {
+        /** Opens this group ([Group] name) at once. */
+        const val EXTRA_GROUP = "group"
         private val THEMES = listOf("system" to "System", "light" to "Light", "dark" to "Dark", "black" to "Black")
         private const val LICENSES = "Ferrow is MIT licensed.\n\n" +
             "adblock-rust (Brave Software) - MPL-2.0\n" +

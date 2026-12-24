@@ -135,6 +135,17 @@ class Store private constructor(ctx: Context, name: String) : SQLiteOpenHelper(c
     }
 
     fun deleteHistory(url: String) { writableDatabase.delete("history", "url=?", arrayOf(url)); Sync.touch() }
+    /** Deletes the history of every page [match] accepts and returns the addresses. */
+    fun deleteHistory(match: (String) -> Boolean): List<String> {
+        val gone = ArrayList<String>()
+        forEachHistory { if (match(it.url)) gone.add(it.url) }
+        val db = writableDatabase
+        db.beginTransaction()
+        try { gone.forEach { db.delete("history", "url=?", arrayOf(it)) }; db.setTransactionSuccessful() } finally { db.endTransaction() }
+        if (gone.isNotEmpty()) Sync.touch()
+        return gone
+    }
+
     /** Deletes the history of pages last visited since [since] (0 = all). */
     fun clearHistory(since: Long = 0) { writableDatabase.delete("history", "last>=?", arrayOf(since.toString())); Sync.touch() }
 

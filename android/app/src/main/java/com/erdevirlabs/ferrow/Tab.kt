@@ -61,6 +61,16 @@ class Tab(var url: String, val id: Long = nextId.incrementAndGet()) {
     /** Last tap on the page: when, and whether it hit a link/button (popups from other taps are suspicious). */
     @Volatile var tapAt = 0L
     @Volatile var tapOnLink = true
+    /** What that tap hit ([PopupRules]) and the address of the tapped link, "" when there was none. */
+    @Volatile var tapHit = PopupRules.CONTROL
+    @Volatile var tapHref = ""
+    /** Pop-ups blocked on this page; the last few can be opened from the site sheet. */
+    val popupsBlocked = AtomicInteger()
+    val popupUrls = java.util.concurrent.ConcurrentLinkedDeque<String>()
+    /** A window was opened from this tab at this uptime: a jump to another site right after it is an ad. */
+    @Volatile var popupAt = 0L
+    /** Ferrow's page script runs in this tab's WebView from document start (PagePlayer). */
+    var early = false
     /** Set while this tab is a pop-up that is not shown yet (tap-to-ad check); the tab that opened it. */
     @Volatile var popupFrom: Tab? = null
     @Volatile var popupSuspicious = false

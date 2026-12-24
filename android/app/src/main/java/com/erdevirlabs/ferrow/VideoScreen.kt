@@ -36,8 +36,8 @@ class VideoScreen(private val act: Activity, private val restore: () -> Unit) {
     private var savedCutout = 0
     private val decor get() = act.window.decorView as FrameLayout
 
-    /** [site] = host of the page, named in a short hint: a full-screen page can draw a fake address bar. */
-    fun showPage(v: View, cb: WebChromeClient.CustomViewCallback, site: String = "") {
+    /** [site] = host of the page, named in a short [hint]: a full-screen page can draw a fake address bar. */
+    fun showPage(v: View, cb: WebChromeClient.CustomViewCallback, site: String = "", hint: Boolean = true) {
         if (page != null) hidePage(true)
         page = v
         pageCb = cb
@@ -45,7 +45,7 @@ class VideoScreen(private val act: Activity, private val restore: () -> Unit) {
         val i = player?.let { decor.indexOfChild(it) } ?: -1
         if (i >= 0) decor.addView(v, i, FrameLayout.LayoutParams(-1, -1)) else decor.addView(v, FrameLayout.LayoutParams(-1, -1))
         enter()
-        showHint(site)
+        if (hint) showHint(site)
     }
 
     private var hint: TextView? = null
@@ -158,6 +158,7 @@ class VideoScreen(private val act: Activity, private val restore: () -> Unit) {
     private fun leave() {
         act.requestedOrientation = savedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         savedOrientation = null
+        act.window.attributes = act.window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
         if (Build.VERSION.SDK_INT >= 28) act.window.attributes = act.window.attributes.apply { layoutInDisplayCutoutMode = savedCutout }
         if (Build.VERSION.SDK_INT >= 30) act.window.insetsController?.show(WindowInsets.Type.systemBars())
         else @Suppress("DEPRECATION") { act.window.decorView.systemUiVisibility = 0 }

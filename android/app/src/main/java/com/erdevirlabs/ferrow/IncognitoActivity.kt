@@ -40,6 +40,8 @@ object Incognito {
     }
 
     private fun wipeDirs(ctx: Context) {
+        // WebView counts visited sites (as hashes) for its own statistics in one file for all windows.
+        try { ctx.deleteSharedPreferences("AwOriginVisitLoggerPrefs") } catch (e: Exception) {}
         for (d in listOf(ctx.dataDir, ctx.cacheDir)) {
             d.walkTopDown().maxDepth(2).filter { it.isDirectory && it.name.contains(SUFFIX) }.toList().forEach { it.deleteRecursively() }
         }

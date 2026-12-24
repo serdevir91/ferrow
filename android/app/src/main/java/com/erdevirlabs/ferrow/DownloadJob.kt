@@ -113,12 +113,19 @@ internal object DlNotify {
         Intent(ctx, DownloadsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
+    /** Private downloads are listed only from the incognito window (which may be locked). */
+    private fun privateIntent(ctx: Context) = PendingIntent.getActivity(ctx, 1,
+        Intent(ctx, IncognitoActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT).putExtra("downloads", true),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    private fun title(d: Downloads.Dl) = if (d.hidden) "Private download" else d.name
+
     fun progress(job: DownloadJob, list: List<Downloads.Dl>, params: JobParameters?) {
         channels(job)
         val done = list.sumOf { it.done() }
         val total = if (list.isNotEmpty() && list.all { it.total > 0 }) list.sumOf { it.total } else -1L
         val speed = list.sumOf { it.speed }
-        val title = when (list.size) { 0 -> "Downloads"; 1 -> list[0].name; else -> "Downloading ${list.size} files" }
+        val title = when (list.size) { 0 -> "Downloads"; 1 -> title(list[0]); else -> "Downloading ${list.size} files" }
         val text = when {
             list.isEmpty() -> "Starting…"
             total > 0 -> "${Stats.bytes(done)} of ${Stats.bytes(total)} · ${Stats.bytes(speed)}/s"
@@ -130,7 +137,7 @@ internal object DlNotify {
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setContentIntent(listIntent(job))
+            .setContentIntent(if (list.isNotEmpty() && list.all { it.hidden }) privateIntent(job) else listIntent(job))
             .setProgress(100, if (total > 0) (done * 100 / total).toInt() else 0, total <= 0)
             .build()
         if (Build.VERSION.SDK_INT >= 34 && params != null && params.isUserInitiatedJob) {
@@ -144,16 +151,16 @@ internal object DlNotify {
     fun done(ctx: Context, d: Downloads.Dl) {
         channels(ctx)
         val item = d.item()
-        val uri = Downloads.uriFor(ctx, item)
+        val uri = if (d.hidden) null else Downloads.uriFor(ctx, item)
         // An app package never goes straight to the installer: the downloads screen asks first.
         val tap = if (uri != null && !WebRules.isAppPackage(item.name, item.mime)) Intent(Intent.ACTION_VIEW).setDataAndType(uri, Downloads.mimeOf(item.name, item.mime))
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK) else null
         val pi = if (tap != null && tap.resolveActivity(ctx.packageManager) != null)
             PendingIntent.getActivity(ctx, (d.id and 0x7FFFFFFF).toInt(), tap, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        else listIntent(ctx)
+        else if (d.hidden) privateIntent(ctx) else listIntent(ctx)
         val n = Notification.Builder(ctx, CH_DONE)
             .setSmallIcon(R.drawable.ic_download)
-            .setContentTitle(item.name)
+            .setContentTitle(title(d))
             .setContentText("Download complete · ${Stats.bytes(item.total)}")
             .setAutoCancel(true)
             .setContentIntent(pi)
@@ -165,10 +172,10 @@ internal object DlNotify {
         channels(ctx)
         val n = Notification.Builder(ctx, CH_DONE)
             .setSmallIcon(R.drawable.ic_warning)
-            .setContentTitle(d.name)
+            .setContentTitle(title(d))
             .setContentText("Download failed: ${d.error}. Open Downloads to retry.")
             .setAutoCancel(true)
-            .setContentIntent(listIntent(ctx))
+            .setContentIntent(if (d.hidden) privateIntent(ctx) else listIntent(ctx))
             .build()
         try { nm(ctx)?.notify(notifyId(d.id), n) } catch (e: Exception) {}
     }

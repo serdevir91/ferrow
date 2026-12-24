@@ -6,12 +6,9 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
-import android.hardware.biometrics.BiometricManager
-import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.CancellationSignal
 import android.os.PersistableBundle
 import android.os.SystemClock
 import android.text.InputType
@@ -113,30 +110,13 @@ open class PasswordsActivity : Activity() {
             return
         }
         authOpen = true
-        if (Build.VERSION.SDK_INT >= 30) {
-            val prompt = BiometricPrompt.Builder(this)
-                .setTitle("Unlock passwords")
-                .setSubtitle("Use your screen lock")
-                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-                .build()
-            prompt.authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) { authOpen = false; opened() }
-                override fun onAuthenticationError(code: Int, msg: CharSequence?) { authOpen = false; finish() }
-            })
-        } else {
-            @Suppress("DEPRECATION")
-            val i = km.createConfirmDeviceCredentialIntent("Unlock passwords", "Use your screen lock")
-            if (i == null) { authOpen = false; opened(); return }
-            @Suppress("DEPRECATION") startActivityForResult(i, REQ_UNLOCK)
-        }
+        ScreenLock.ask(this, "Unlock passwords") { ok -> authOpen = false; if (ok) opened() else finish() }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_UNLOCK) return
-        authOpen = false
-        if (resultCode == RESULT_OK) opened() else finish()
+        ScreenLock.result(requestCode, resultCode)
     }
 
     private fun opened() {
@@ -332,7 +312,6 @@ open class PasswordsActivity : Activity() {
     }
 
     companion object {
-        private const val REQ_UNLOCK = 41
         private const val DOTS = "••••••••••"
     }
 }
