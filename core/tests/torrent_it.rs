@@ -317,7 +317,7 @@ fn what_cannot_be_deleted_goes_later() {
     #[cfg(unix)]
     mode(0o500);
     #[cfg(windows)]
-    let held: Vec<_> = ["b.bin", "c.txt"].map(|n| std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(sub.join(n)).unwrap()).into();
+    let held: Vec<_> = ["b.bin", "c.txt"].map(|n| std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 3).open(sub.join(n)).unwrap()).into();
     t.remove(&hash, true);
     let end = std::time::Instant::now() + Duration::from_secs(15);
     let notes = loop {
