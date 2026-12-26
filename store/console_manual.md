@@ -1,7 +1,7 @@
 # Ferrow Browser: No Ads - Play Console checklist
 
 Package: `com.erdevirlabs.ferrow` | Console app id `4975609714829572895` | Developer: Erdevir Labs | Contact: serdevir91@gmail.com
-Privacy: https://serdevir91.github.io/ferrow/privacy.html (repo `~/Code/serdevir91.github.io/ferrow/`)
+Privacy: https://erdevirlabs.com/ferrow/privacy.html (repo `~/Code/erdevirlabs.com/ferrow/`)
 
 Bot: `~/Code/browser_bots/play_console.py` (config `store/play_content.json`), run with `~/.local/share/scrapling-venv/bin/python`.
 

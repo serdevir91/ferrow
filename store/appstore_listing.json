@@ -13,9 +13,9 @@
  "keywords": "web browser,privacy,tracker,blocker,vertical tabs,downloads,incognito,profiles,sidebar,safe,fast",
  "description": "Ferrow is a small, native web browser for the Mac with an ad and tracker blocker built in. It is free and open source, with no ads, no purchases and no tracking.\n\nBLOCKS ADS AND TRACKERS\n• Blocking starts with the first page. There is nothing to set up.\n• Public filter lists are compiled into WebKit's own content blocker, so blocking costs very little battery and memory.\n• See what was blocked on each page, with statistics for today, the last 7 days and all time.\n• Turn the blocker off and on whenever you like.\n\nA NEW TAB PAGE THAT IS YOURS\n• Pick a background or your own picture and add widgets: clock, search, shortcuts, blocker statistics, weather, to-do, notes, bookmarks and downloads.\n\nTABS YOUR WAY\n• Tabs on top next to the window buttons, at the bottom, or as a vertical list on either side.\n• Tabs you are not using go to sleep and give their memory back.\n• Lock a tab so it is never closed by accident, and reopen closed tabs.\n\nSIDE PANELS\n• Bookmarks, history, notes, downloads and profiles open beside the page, not on top of it.\n• Pin any website as a web panel.\n\nDOWNLOADS\n• Pause and resume, also after a restart, with live speed and time left.\n\nPASSWORDS\n• Save and fill logins. They are encrypted on your Mac with a key in the macOS Keychain, and shown only after Touch ID or your Mac password.\n• Import passwords, bookmarks and history from exported files.\n\nPROFILES AND SYNC\n• Separate profiles, each with its own tabs, history, bookmarks and sign-ins.\n• Optional sync: bookmarks, history, notes, open tabs and settings go to a folder in your own Google Drive. Ferrow has no server and never sees them.\n\nPRIVATE BY DESIGN\n• Incognito tabs keep no history, cookies or site data.\n• No Ferrow account, no analytics, nothing sent to us.\n\nFerrow shows pages with WebKit, so web security fixes arrive with macOS. The source code is public under the MIT license.",
  "whats_new": "First release on the Mac App Store.",
- "support_url": "https://github.com/serdevir91/ferrow/issues",
- "marketing_url": "https://serdevir91.github.io/ferrow/",
- "privacy_policy_url": "https://serdevir91.github.io/ferrow/privacy.html",
+ "support_url": "https://erdevirlabs.com/ferrow/support.html",
+ "marketing_url": "https://erdevirlabs.com/ferrow/",
+ "privacy_policy_url": "https://erdevirlabs.com/ferrow/privacy.html",
  "copyright": "2026 Erdevir Labs",
  "age_rating": {
   "unrestrictedWebAccess": true
