@@ -84,6 +84,10 @@ object Downloads {
         val uri: String, val path: String, val insecure: Boolean, val incognito: Boolean,
         /** Kept inside Ferrow ([privateDir]) and only listed in the incognito window. */
         val hidden: Boolean = false,
+        /** A torrent ([Torrents]): its info hash, how many files it has, what it does now, and whether it is shared. */
+        val hash: String = "", val files: Int = 1, val note: String = "", val sharing: Boolean = false,
+        /** One file of a torrent, by its number; -1 = the torrent. */
+        val file: Int = -1,
     ) {
         val host: String get() = Prefs.host(url)
         /** Seconds left, or -1 when unknown. */
@@ -277,7 +281,7 @@ object Downloads {
         main.postDelayed({
             io.execute {
                 ensure(c)
-                if (items.values.none { it.status == QUEUED }) return@execute
+                if (items.values.none { it.status == QUEUED } && !Torrents.busy(c)) return@execute
                 if (Build.VERSION.SDK_INT >= 34 && Engine.job == null) {
                     val js = c.getSystemService(JobScheduler::class.java)
                     val pending = js.getPendingJob(JOB_ID)
@@ -297,7 +301,7 @@ object Downloads {
     /** The normal list, or with [hidden] the private downloads. The two never mix. */
     fun list(ctx: Context, hidden: Boolean = false): List<Item> {
         ensure(ctx)
-        return items.values.filter { it.hidden == hidden }.map { it.item() }.sortedByDescending { it.time }
+        return (items.values.filter { it.hidden == hidden }.map { it.item() } + Torrents.items(ctx, hidden)).sortedByDescending { it.time }
     }
 
     /** Files of private downloads; other apps, the gallery and file managers cannot see this folder. */
@@ -334,6 +338,7 @@ object Downloads {
     fun playsHere(item: Item) = item.hidden && item.path.isNotEmpty() && PLAYS.containsMatchIn(item.name)
 
     private fun openNow(ctx: Context, item: Item) {
+        if (item.hash.isEmpty() && item.name.endsWith(".torrent", true)) { uriFor(ctx, item)?.let { Torrents.openFile(ctx, it, item.incognito) }; return }
         // Other players keep a history of what they played: private videos stay in Ferrow's own.
         if (playsHere(item)) {
             val own = if (Profile.incognitoProcess) IncognitoPlayerActivity::class.java else PlayerActivity::class.java
@@ -364,16 +369,18 @@ object Downloads {
     /** content:// address of a finished file (MediaStore on Android 10+, [DownloadFiles] below). */
     fun uriFor(ctx: Context, item: Item): Uri? = when {
         item.status != DONE -> null
+        item.hash.isNotEmpty() -> Torrents.fileOf(ctx, item)?.let { DownloadFiles.uri(ctx, item.hash, it) }
         item.uri.isNotEmpty() -> Uri.parse(item.uri)
         item.path.isNotEmpty() && File(item.path).isFile -> DownloadFiles.uri(ctx, item.id)
         else -> null
     }
 
     fun openStream(ctx: Context, item: Item): InputStream? = try {
-        if (item.uri.isNotEmpty()) ctx.contentResolver.openInputStream(Uri.parse(item.uri)) else File(item.path).inputStream()
+        if (item.uri.isNotEmpty() || item.hash.isNotEmpty()) uriFor(ctx, item)?.let { ctx.contentResolver.openInputStream(it) } else File(item.path).inputStream()
     } catch (e: Exception) { null }
 
     fun pause(ctx: Context, id: Long) = io.execute {
+        if (Torrents.act(ctx, id, "pause")) return@execute
         val d = get(ctx, id) ?: return@execute
         val w = Engine.worker(id)
         if (w != null) w.halt(Worker.PAUSE)
@@ -381,6 +388,7 @@ object Downloads {
     }
 
     fun resume(ctx: Context, id: Long) = io.execute {
+        if (Torrents.act(ctx, id, "resume")) { Engine.suppressSchedule = false; schedule(ctx.applicationContext); return@execute }
         val d = get(ctx, id) ?: return@execute
         if (d.status != PAUSED && d.status != FAILED) return@execute
         d.status = QUEUED; d.error = ""; d.restarts = 0
@@ -391,6 +399,7 @@ object Downloads {
 
     /** Stops the download and deletes the partial file. */
     fun cancel(ctx: Context, id: Long) = io.execute {
+        if (Torrents.act(ctx, id, "remove", delete = true)) return@execute
         val d = get(ctx, id) ?: return@execute
         val w = Engine.worker(id)
         if (w != null) w.halt(Worker.CANCEL) else forget(ctx, d)
@@ -398,6 +407,7 @@ object Downloads {
 
     /** Removes a download from the list; [deleteFile] also deletes the saved file. */
     fun remove(ctx: Context, id: Long, deleteFile: Boolean) = io.execute {
+        if (Torrents.act(ctx, id, "remove", delete = deleteFile)) return@execute
         val d = get(ctx, id) ?: return@execute
         Engine.worker(id)?.let { it.halt(Worker.CANCEL); return@execute }
         if ((deleteFile || d.hidden) && d.status == DONE) {
@@ -412,6 +422,7 @@ object Downloads {
     /** Empties the list; private downloads ([hidden]) are deleted with their files, nothing else could reach them. */
     fun clearFinished(ctx: Context, hidden: Boolean = false) = io.execute {
         ensure(ctx)
+        if (!hidden) Torrents.clearFinished(ctx)
         items.values.filter { it.status == DONE && it.hidden == hidden }.forEach {
             if (hidden && it.path.isNotEmpty()) File(it.path).delete()
             forget(ctx, it)
@@ -441,13 +452,29 @@ object Downloads {
         schedule(ctx)
     }
 
+    /** Files of a finished incognito torrent become private downloads. */
+    internal fun adoptPrivate(ctx: Context, files: List<File>) = io.execute {
+        ensure(ctx)
+        val dir = privateDir(ctx).apply { mkdirs() }
+        for (f in files.filter { it.isFile }) {
+            val to = unique(dir, f.name)
+            if (!f.renameTo(to)) continue
+            val d = Dl(newId(), "").apply {
+                name = to.name; path = to.path; total = to.length(); incognito = true; hidden = true; planned = true
+                created = System.currentTimeMillis(); finished = created; status = DONE
+            }
+            items[d.id] = d
+            save(ctx, d)
+        }
+    }
+
     /** Starts the job, or feeds the running one. */
     internal fun schedule(ctx: Context) {
         val c = ctx.applicationContext
         if (Engine.job != null) { Engine.pump(c); return }
         val js = c.getSystemService(JobScheduler::class.java) ?: return
         if (js.getPendingJob(JOB_ID) != null) return
-        val remaining = items.values.filter { it.status == QUEUED }.sumOf { if (it.total > 0) it.total - it.done() else 0L }
+        val remaining = items.values.filter { it.status == QUEUED }.sumOf { if (it.total > 0) it.total - it.done() else 0L } + Torrents.left(c)
         fun builder() = JobInfo.Builder(JOB_ID, ComponentName(c, DownloadJob::class.java))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).apply {
                 if (Build.VERSION.SDK_INT >= 28) setEstimatedNetworkBytes(if (remaining > 0) remaining else JobInfo.NETWORK_BYTES_UNKNOWN.toLong(), 0L)
@@ -479,7 +506,7 @@ object Downloads {
             job = svc; params = p; suppressSchedule = false
             app = svc.applicationContext
             DlNotify.progress(svc, emptyList(), p)
-            io.execute { ensure(app); pump(app) }
+            io.execute { ensure(app); Torrents.hold(app, false); pump(app) }
             val h = ticker ?: Handler(android.os.HandlerThread("dl-tick").apply { start() }.looper).also { ticker = it }
             h.removeCallbacksAndMessages(null)
             h.postDelayed(object : Runnable {
@@ -496,13 +523,14 @@ object Downloads {
             job = null; params = null; suppressSchedule = true
             ticker?.removeCallbacksAndMessages(null)
             synchronized(workers) { workers.values.toList() }.forEach { it.halt(Worker.SYSTEM) }
+            io.execute { if (job == null) Torrents.hold(app, true) }
             DlNotify.cancelProgress(app)
         }
 
         fun pump(ctx: Context) = synchronized(workers) {
             val j = job
             if (j == null) {
-                if (!suppressSchedule && queued().isNotEmpty()) schedule(ctx)
+                if (!suppressSchedule && (queued().isNotEmpty() || Torrents.busy(ctx))) schedule(ctx)
                 return@synchronized
             }
             for (d in queued()) {
@@ -513,7 +541,8 @@ object Downloads {
                 d.status = RUNNING
                 w.start()
             }
-            if (workers.isEmpty()) {
+            if (workers.isEmpty() && !Torrents.busy(ctx)) {
+                Torrents.hold(ctx, true)
                 job = null
                 val p = params; params = null
                 ticker?.removeCallbacksAndMessages(null)
@@ -530,8 +559,10 @@ object Downloads {
         private fun tick() {
             val list = synchronized(workers) { workers.values.toList() }
             list.forEach { it.checkpoint(); it.measure() }
+            val torrents = Torrents.tick(app)
             val j = job ?: return
-            DlNotify.progress(j, list.map { it.d }, params)
+            if (list.isEmpty() && !Torrents.busy(app)) { io.execute { pump(app) }; return }
+            DlNotify.progress(j, list.map { it.d } + torrents, params)
         }
     }
 
@@ -1008,6 +1039,9 @@ next();}).catch(function(e){B.fail(t,String(e))});})(${q(url)},${q(token)},${q(n
     }
 
     // ------------------------------------------------------------------ helpers
+
+    /** Can this app write into the public Downloads folder with plain files (torrents need that)? */
+    fun mayWrite(ctx: Context) = Build.VERSION.SDK_INT >= 30 || ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
     private fun askPermissions(act: Activity) {
         val sp = act.getSharedPreferences("downloads", Context.MODE_PRIVATE)

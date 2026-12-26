@@ -624,7 +624,13 @@ window.F = {
     const sameUrl = full === s.url;
     full = s.url;
     if (!sameUrl) noticing = clearTimeout(noticing) || 0;
-    if (document.activeElement !== addr && !noticing) addr.value = pretty(s.url);
+    // The field stays `activeElement` after a click into the page: only real focus counts. Another page shows
+    // its address also while the field has the focus, unless something is typed there.
+    const held = document.activeElement === addr && document.hasFocus();
+    if (!noticing && (!held || (!sameUrl && asked === null))) {
+      addr.value = held ? full : pretty(full);
+      if (held) addr.select();
+    }
     showSite();
     chip($('star'), s.url && !s.private, null, 'grid');
     if ($('star').classList.contains('on') !== !!s.bookmarked && sameUrl) bump($('star'));
@@ -677,6 +683,18 @@ window.F = {
     if (r.done) { addr.value = r.done.text; addr.setSelectionRange(r.q.length, r.done.text.length); }
   },
   focusAddress() { addr.focus(); addr.select(); },
+  /** A tab with Ferrow's own start page: typing goes here at once. `text` = keys the page got first. */
+  typeHere(text) {
+    if (ROLE !== 'bar') return;
+    const on = document.activeElement === addr;
+    if (on && !text) endSuggest();
+    if (!on) addr.focus();
+    if (!text) { addr.value = full; addr.select(); return; }
+    addr.value = on ? addr.value + text : text;
+    addr.dispatchEvent(new InputEvent('input', {inputType: 'insertText'}));
+  },
+  /** The page has the keyboard now. */
+  leaveAddress() { if (ROLE === 'bar' && document.activeElement === addr) addr.blur(); },
   /** A short message in place of the address. */
   notice(text) {
     if (ROLE !== 'bar' || document.activeElement === addr) return;

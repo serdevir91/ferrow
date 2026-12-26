@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * State: prefs `sync` (account, device id, kinds, sealed passphrase, status), `sync.db` (shadow), files
  * `sync/` (downloaded files of other devices). The incognito process never syncs.
  *
- * When: on start when the last sync is older than 15 min, every 30 min in the foreground, 60 s after a
+ * When: at every start of the app (and on coming back after a minute), every 30 min in the foreground, 60 s after a
  * local change (at most 5 min after the first), "Sync now", and a periodic job (~6 h, any network).
  */
 object Sync {
@@ -50,13 +50,15 @@ object Sync {
     private const val DEBOUNCE_MS = 60_000L
     private const val DEBOUNCE_MAX_MS = 5 * 60_000L
     private const val FOREGROUND_MS = 30 * 60_000L
-    private const val STALE_MS = 15 * 60_000L
+    /** Coming back to the app syncs again after this; a fresh start always does. */
+    private const val STALE_MS = 60_000L
     private const val PERIOD_MS = 6 * 60 * 60_000L
     private const val TEST_FILE = "sync_test.json"
 
     /** Kind toggles shown in the UI, in order. */
     val KINDS = listOf(SyncKinds.BOOKMARK to "Bookmarks", SyncKinds.HISTORY to "History", SyncKinds.TAB to "Open tabs",
-        SyncKinds.NOTE to "Notes", SyncKinds.HOME_PAGE to "New tab page", SyncKinds.SETTINGS to "Settings", SyncKinds.PASSWORD to "Passwords")
+        SyncKinds.NOTE to "Notes", SyncKinds.HOME_PAGE to "New tab page", SyncKinds.SETTINGS to "Settings", SyncKinds.PASSWORD to "Passwords",
+        SyncKinds.FORMS to "Cards and addresses")
 
     private lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
@@ -132,7 +134,12 @@ object Sync {
 
     fun kinds(): Set<String> {
         val sp = prefs()
-        val set = sp.getStringSet("kinds", null)?.toSet() ?: return KINDS.map { it.first }.toSet()
+        var set = sp.getStringSet("kinds", null)?.toSet() ?: return KINDS.map { it.first }.toSet()
+        // On once for installs from before cards and addresses existed.
+        if (!sp.getBoolean("kindsV3", false)) {
+            set = set + SyncKinds.FORMS
+            sp.edit().putStringSet("kinds", set).putBoolean("kindsV3", true).apply()
+        }
         // "Everything syncs": the new tab page and settings are on once for installs from before they synced.
         if (!sp.getBoolean("kindsV2", false)) {
             val v = set + SyncKinds.HOME_PAGE + SyncKinds.SETTINGS
@@ -142,7 +149,7 @@ object Sync {
         return set
     }
     fun setKind(kind: String, on: Boolean) {
-        prefs().edit().putStringSet("kinds", if (on) kinds() + kind else kinds() - kind).putBoolean("kindsV2", true).apply()
+        prefs().edit().putStringSet("kinds", if (on) kinds() + kind else kinds() - kind).putBoolean("kindsV2", true).putBoolean("kindsV3", true).apply()
         if (on) syncSoon(2000)
     }
 
@@ -156,9 +163,13 @@ object Sync {
     fun setPassphrase(p: String?) {
         val ed = prefs().edit()
         if (p.isNullOrEmpty()) ed.remove("pass") else ed.putString("pass", Base64.encodeToString(Passwords.seal(p), Base64.NO_WRAP))
-        ed.remove("uploadHash").commit()
+        // Cards and addresses that the new passphrase cannot open are written again with it.
+        ed.putBoolean("formsReseal", !p.isNullOrEmpty()).remove("uploadHash").commit()
         syncSoon(500)
     }
+
+    /** Cards and addresses of other devices that this device's passphrase (or none) cannot open. */
+    fun lockedForms(): Int = prefs().getInt("formsLocked", 0)
 
     fun lastSync(): Long = prefs().getLong("lastSync", 0)
     /** Short status line for the UI ("" = fine). */
@@ -217,7 +228,7 @@ object Sync {
             } catch (e: Exception) { err = message(e) }
             if (err == null) {
                 val email = account()
-                prefs().edit().remove("account").remove("lastSync").remove("error").remove("devices").remove("uploadHash").remove("items").commit()
+                prefs().edit().remove("account").remove("lastSync").remove("error").remove("devices").remove("uploadHash").remove("items").remove("formsHave").remove("formsLocked").commit()
                 enabled = false
                 main.post { main.removeCallbacks(soon); main.removeCallbacks(periodic); firstChange = 0 }
                 ShadowDb.get(app).replace(emptyList())
@@ -274,14 +285,19 @@ object Sync {
         override fun run() { syncNow(); main.postDelayed(this, FOREGROUND_MS) }
     }
 
+    /** No screen was shown yet since the app started. */
+    private var fresh = true
+
     private fun foreground() {
         if (!enabled) return
         schedule()
         AccountPhoto.refresh(app)
         val age = System.currentTimeMillis() - lastSync()
-        if (age > STALE_MS) syncSoon(3000)
+        val now = fresh || age !in 0..STALE_MS
+        fresh = false
+        if (now) syncSoon(1500)
         main.removeCallbacks(periodic)
-        main.postDelayed(periodic, if (age > STALE_MS) FOREGROUND_MS else FOREGROUND_MS - age)
+        main.postDelayed(periodic, if (now) FOREGROUND_MS else FOREGROUND_MS - age)
     }
 
     private fun background() { main.removeCallbacks(periodic) }
@@ -501,6 +517,27 @@ class AndroidLocal(private val ctx: Context, private val shadow: ShadowDb) : Syn
     override fun pictureIn(bytes: ByteArray) = itemStores.pictureIn(bytes)
     override fun itemState() = itemStores.state()
     override fun saveItemState(s: String) = itemStores.saveState(s)
+
+    override fun sealed(): JSONObject {
+        val sp = Sync.prefs(ctx)
+        val (rows, unreadable) = Forms.get(ctx).forSync()
+        // A row the Keystore key cannot open is not a deleted one.
+        val have = (sp.getStringSet("formsHave", null) ?: emptySet()) - unreadable
+        return JSONObject().put("local", JSONArray(rows.map { it.json() })).put("have", JSONArray(have)).put("reseal", sp.getBoolean("formsReseal", false))
+    }
+
+    override fun applySealed(settled: JSONObject, before: JSONArray) {
+        val old = (0 until before.length()).associate { i -> Forms.Form.of(before.getJSONObject(i)).let { it.key to it } }
+        val store = Forms.get(ctx)
+        val now = store.forSync().first.associateBy { it.key }
+        fun free(key: String) = now[key].let { it == null || it == old[key] }
+        val put = settled.getJSONArray("put"); val del = settled.getJSONArray("delete")
+        for (i in 0 until put.length()) Forms.Form.of(put.getJSONObject(i)).let { if (free(it.key) && !(it.key in old && it.key !in now)) store.putSync(it) }
+        for (i in 0 until del.length()) del.getJSONObject(i).let { if (free("${it.getString("kind")}\n${it.getString("id")}")) store.deleteSync(it.getString("kind"), it.getString("id")) }
+        val have = settled.getJSONArray("have")
+        Sync.prefs(ctx).edit().putStringSet("formsHave", (0 until have.length()).map { have.getString(it) }.toSet())
+            .putInt("formsLocked", settled.optInt("locked")).putBoolean("formsReseal", false).commit()
+    }
 
     override fun items(kinds: Set<String>, me: String, pwKey: ByteArray?, historySince: Long): List<SyncItem> {
         val out = ArrayList<SyncItem>()

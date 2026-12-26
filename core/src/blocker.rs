@@ -170,6 +170,10 @@ pub fn guess_type(url: &str, accept: &str, is_main_frame: bool) -> &'static str 
     if is_main_frame {
         return "document";
     }
+    // Asked by the pop-up guard: only `$popup` rules match this type.
+    if accept == "popup" {
+        return "popup";
+    }
     let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
     let ext = path.rsplit('/').next().and_then(|f| f.rsplit_once('.')).map(|(_, e)| e).unwrap_or("");
     match ext {
@@ -188,6 +192,15 @@ pub fn guess_type(url: &str, accept: &str, is_main_frame: bool) -> &'static str 
 #[cfg(test)]
 mod redirect_tests {
     use super::*;
+
+    #[test]
+    fn popup_rules_match_new_windows_only() {
+        let b = Blocker::new(["||pop.example.com^$popup\n||ads.example.com^"], None);
+        assert!(b.should_block("https://pop.example.com/x", "https://site.com/", guess_type("https://pop.example.com/x", "popup", false)));
+        assert!(!b.should_block("https://pop.example.com/x", "https://site.com/", "sub_frame"));
+        assert!(!b.should_block("https://pop.example.com/x", "https://site.com/", "document"));
+        assert!(!b.should_block("https://other.com/x", "https://site.com/", "popup"));
+    }
 
     #[test]
     fn redirect_rule_serves_resource() {

@@ -21,7 +21,7 @@ pub fn testing() -> bool {
 
 /// Key store for the profile in `data`.
 pub fn keys(data: &Path) -> Box<dyn KeyStore> {
-    if testing() {
+    if testing() || cfg!(test) {
         return Box::new(FileKeys(data.to_path_buf()));
     }
     #[cfg(target_os = "macos")]
@@ -85,6 +85,32 @@ pub fn pick_files(window: &tao::window::Window) -> Vec<PathBuf> {
     let r = mac::pick_files(window);
     #[cfg(windows)]
     let r = win::file_dialog(window, None);
+    r
+}
+
+/// A `.torrent` file picked in the system dialog (UI thread only).
+#[cfg(feature = "torrent")]
+pub fn pick_torrent(window: &tao::window::Window) -> Option<PathBuf> {
+    if testing() {
+        return std::env::var_os("FERROW_PICK").map(PathBuf::from);
+    }
+    #[cfg(target_os = "macos")]
+    let r = mac::pick_one(window, false);
+    #[cfg(windows)]
+    let r = win::pick_one(window, false);
+    r
+}
+
+/// A folder picked in the system dialog (UI thread only).
+#[cfg(feature = "torrent")]
+pub fn pick_folder(window: &tao::window::Window) -> Option<PathBuf> {
+    if testing() {
+        return std::env::var_os("FERROW_PICK_DIR").map(PathBuf::from);
+    }
+    #[cfg(target_os = "macos")]
+    let r = mac::pick_one(window, true);
+    #[cfg(windows)]
+    let r = win::pick_one(window, true);
     r
 }
 
@@ -282,6 +308,21 @@ mod mac {
             return Vec::new();
         }
         p.URLs().iter().filter_map(|u| u.path()).map(|s| PathBuf::from(s.to_string())).collect()
+    }
+
+    /// One folder, or one `.torrent` file.
+    #[cfg(feature = "torrent")]
+    pub fn pick_one(_window: &tao::window::Window, folder: bool) -> Option<PathBuf> {
+        let p = NSOpenPanel::openPanel(MainThreadMarker::new()?);
+        p.setCanChooseDirectories(folder);
+        p.setCanChooseFiles(!folder);
+        p.setCanCreateDirectories(folder);
+        p.setMessage(Some(&NSString::from_str(if folder { "Choose where to save the files." } else { "Choose a .torrent file." })));
+        p.setPrompt(Some(&NSString::from_str(if folder { "Choose" } else { "Open" })));
+        if p.runModal() != NSModalResponseOK {
+            return None;
+        }
+        p.URL()?.path().map(|s| PathBuf::from(s.to_string()))
     }
 
     pub fn pick_save(_window: &tao::window::Window, name: &str) -> Option<PathBuf> {
@@ -566,6 +607,28 @@ mod win {
         }
         let dir = PathBuf::from(parts.remove(0));
         parts.into_iter().map(|n| dir.join(n)).collect()
+    }
+
+    /// One folder, or one `.torrent` file.
+    #[cfg(feature = "torrent")]
+    pub fn pick_one(window: &tao::window::Window, folder: bool) -> Option<PathBuf> {
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+        use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+        use windows::Win32::UI::Shell::{FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
+        // SAFETY: UI thread (COM is running there for WebView2); the path is freed once.
+        unsafe {
+            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let flags = d.GetOptions().ok()? | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | if folder { FOS_PICKFOLDERS } else { FOS_FILEMUSTEXIST };
+            d.SetOptions(flags).ok()?;
+            if !folder {
+                d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Torrent files"), pszSpec: w!("*.torrent") }]).ok()?;
+            }
+            d.Show(Some(HWND(window.hwnd() as _))).ok()?;
+            let p = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let r = p.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(p.0 as *const _));
+            r
+        }
     }
 
     const CF_UNICODETEXT: u32 = 13;

@@ -36,7 +36,7 @@ object ErrorPage {
     /** `net::ERR_X` without the prefix; anything else = empty. */
     fun name(description: String) = Regex("^net::ERR_([A-Z0-9_]{1,60})$").find(description.trim())?.groupValues?.get(1) ?: ""
 
-    /** Script that writes the page; every text goes in as text, never as HTML. A second run changes nothing. */
+    /** Script that writes the page; every text goes in as text, never as HTML. Answers 1; a second run changes nothing and answers 0. */
     fun script(url: String, description: String, pal: Palette): String {
         val host = WebRules.parse(url)?.host ?: ""
         val t = texts(description, WebRules.stripFormat(host))
@@ -58,7 +58,7 @@ object ErrorPage {
         "ul{margin:0 0 22px;padding-left:18px}li{margin:4px 0}small{display:block;margin-top:18px;font-size:12px}" +
         "button{font:600 15px sans-serif;border:0;border-radius:10px;padding:13px 24px;background:${hex(p.accent)};color:${hex(p.onAccent)};transition:transform .16s}button:active{transform:scale(.96)}"
 
-    private const val JS = "function(d){if(window.__ferrowError)return;window.__ferrowError=1;" +
+    private const val JS = "function(d){if(window.__ferrowError)return 0;window.__ferrowError=1;" +
         "var D=document,m=function(n,t,c){var e=D.createElement(n);if(t)e.textContent=t;if(c)e.className=c;return e};" +
         "var go=function(){if(d.u)location.replace(d.u)};" +
         "D.documentElement.removeAttribute('style');D.head.textContent='';D.body.textContent='';D.body.removeAttribute('style');" +
@@ -67,5 +67,5 @@ object ErrorPage {
         "if(d.l.length){var u=m('ul');d.l.forEach(function(t){u.append(m('li',t))});a.append(u)}" +
         "if(d.u){var b=m('button','Try again');b.onclick=go;a.append(b)}" +
         "if(d.c)a.append(m('small',d.c));D.body.append(a);" +
-        "if(d.off)addEventListener('online',go)}"
+        "if(d.off)addEventListener('online',go);return 1}"
 }

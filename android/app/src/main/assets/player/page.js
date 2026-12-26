@@ -37,11 +37,22 @@ function seeThrough(e) {
   if ((e.textContent || '').trim() || e.querySelector('img,video,canvas,svg,iframe,input,button')) return false;
   return c.backgroundImage === 'none' && /^rgba\(.*, ?0(\.0\d*)?\)$/.test(c.backgroundColor) && e.tagName !== 'IFRAME';
 }
+/** The spot lies on a video or an embedded frame, or element [t] covers half of the window. */
+function overMedia(t, x, y) {
+  var r = t.getBoundingClientRect();
+  if (r.width * r.height > innerWidth * innerHeight * 0.5) return true;
+  return D.elementsFromPoint(x, y).some(function (u) { return u.tagName === 'VIDEO' || u.tagName === 'IFRAME'; });
+}
+var tapSeen = 0;
 function tapped(e) {
   var t = e.composedPath ? e.composedPath()[0] : e.target;
   if (!t || t.nodeType !== 1) t = e.target;
+  tapSeen = Date.now();
   var hit = !!(t && t.closest && t.closest(HIT)), a = t && t.closest && t.closest('a[href]');
   var st = seeThrough(t);
+  // A clear link to another site laid over the page or its video is a tap catcher too. A video is no link either.
+  if (st && a && a.hostname !== location.hostname && overMedia(t, e.clientX, e.clientY)) a = null;
+  if (!a && t && t.tagName === 'VIDEO') hit = false;
   trap = st ? { el: t, n: B.blocked(T) } : null;
   B.tap(T, hit && !(st && !a) ? 1 : 0, a ? a.href : '');
 }
@@ -54,7 +65,10 @@ function untrap(e) {
     if (B.blocked(T) === tr.n) return;
     if (tr.el.isConnected && seeThrough(tr.el)) tr.el.style.setProperty('pointer-events', 'none', 'important');
     var u = D.elementFromPoint(x, y);
-    if (u && u !== tr.el && u !== host && !seeThrough(u) && u.click) u.click();
+    if (!u || u === tr.el || u === host || seeThrough(u) || !u.click) return;
+    var a = u.closest('a[href]');
+    if (a) B.tap(T, 1, a.href);
+    u.click();
   }, 500);
 }
 
@@ -701,7 +715,8 @@ function menuOff() { if (!menuKind) return; menuKind = ''; ui.menu.classList.rem
   on(W, ev, function (e) {
     if (host && e.target === host) { e.stopImmediatePropagation(); if (ev === 'contextmenu') e.preventDefault(); if (ev.indexOf('pointer') === 0) route(e); else if (ev === 'click') tapDone(); return; }
     if (!e.isTrusted) return;
-    if (ev === 'pointerdown') tapped(e); else if (ev === 'click') untrap(e);
+    if (ev === 'pointerdown') tapped(e);
+    else if (ev === 'click') { if (Date.now() - tapSeen > 1500) tapped(e); untrap(e); } // a click without a tap: keyboard, screen reader
   }, { capture: true, passive: ev.indexOf('touch') === 0 });
 });
 if (!cfg.player) { on(D, 'visibilitychange', away, true); return; }

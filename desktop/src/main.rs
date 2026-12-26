@@ -44,6 +44,11 @@ mod suggest;
 mod sync;
 mod sync_ui;
 mod system;
+#[cfg(feature = "torrent")]
+mod torrents;
+#[cfg(not(feature = "torrent"))]
+#[path = "torrents_off.rs"]
+mod torrents;
 mod ui_script;
 mod ui_test;
 mod update;
@@ -53,8 +58,10 @@ mod import;
 #[cfg(not(feature = "mas"))]
 mod browsers;
 mod page_popup;
+mod passkey;
 #[cfg(target_os = "macos")]
 mod panel_close_mac;
+mod forms_ui;
 mod pw_js;
 mod pw_ui;
 mod web_engine;
@@ -77,7 +84,7 @@ use wry::http::{Request, Response};
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 #[cfg(not(feature = "mas"))]
-const VERSION: &str = "0.0.33-beta";
+const VERSION: &str = "0.0.34-beta";
 /// The App Store has its own version numbers (no "beta"): scripts/build_mas.sh sets it.
 #[cfg(feature = "mas")]
 const VERSION: &str = env!("FERROW_MAS_VERSION");
@@ -115,12 +122,17 @@ enum Ev {
     /// A popup window of a page was closed (`page_popup.rs`).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     PopupClosed,
+    /// Message of a popup window's page (page_popup.rs).
+    #[cfg(target_os = "macos")]
+    PopupIpc(u32, String, String),
     /// A tab started a download: (tab id, url, file name the webview suggested).
     Download(u32, String, String),
     /// Passwords and import (`pw_ui.rs`).
     Pw(pw_ui::PwEv),
     /// Downloads changed (`downloads::poll`): new page state JSON, toolbar badge changed.
     Downloads(Option<String>, bool),
+    /// A downloaded `.torrent` file was opened (`torrents::watch`).
+    Torrent,
     /// An extension package was downloaded and unpacked (or failed).
     ExtUnpacked(Result<ferrow_core::crx::Unpacked, String>),
     /// WebView2 finished installing an extension.
@@ -462,6 +474,8 @@ fn serve_page(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static,
         // The page reads its state once, then gets pushes (`dl_panel.rs`); actions go over IPC.
         let (ctype, body) = if uri.contains("state.json") {
             ("application/json", Cow::Owned(downloads::view_state().to_string().into_bytes()))
+        } else if let Some((_, id)) = uri.split_once("files.json?id=") {
+            ("application/json", Cow::Owned(torrents::files(id).to_string().into_bytes()))
         } else {
             ("text/html; charset=utf-8", Cow::Owned(if uri.contains("?panel") { look::panel_page(DOWNLOADS_HTML) } else { look::inject(DOWNLOADS_HTML) }.into_bytes()))
         };
@@ -528,6 +542,14 @@ impl App {
             Some(js) => builder.with_initialization_script_for_main_only(js, true),
             None => builder,
         };
+        let builder = match forms_ui::page_script(private) {
+            Some(js) => builder.with_initialization_script_for_main_only(js, true),
+            None => builder,
+        };
+        let builder = match passkey::page_script(private) {
+            Some(js) => builder.with_initialization_script_for_main_only(js, true),
+            None => builder,
+        };
         // The new tab page is shown once it is painted (`home_hold`).
         let builder = builder.with_visible(idx == self.active && !self.tabs[idx].url.starts_with(HOME));
         let view = shell::first_paint(builder, dark)
@@ -590,11 +612,28 @@ impl App {
         if let Some(section) = settings_win::section_of(url) {
             return self.open_settings_at(section);
         }
+        if self.take_magnet(url, private) {
+            return;
+        }
         let id = self.next_id;
         self.next_id += 1;
         let url = if private && url == HOME { HOME_PRIVATE } else { url };
         self.tabs.push(Tab::new(id, url, private));
         self.switch_to(self.tabs.len() - 1);
+    }
+
+    /// Opens a launch argument or what the system hands over: an address, a file, a magnet link or a
+    /// `.torrent` file. False = nothing Ferrow opens.
+    fn open_target(&mut self, arg: &str) -> bool {
+        if let Some(p) = system::target_path(arg).filter(|p| torrents::is_file(p)) {
+            return self.take_torrent_file(&p);
+        }
+        if self.take_magnet(arg, false) {
+            return true;
+        }
+        let Some(u) = system::target_url(arg) else { return false };
+        self.new_tab(&u);
+        true
     }
 
     fn active_private(&self) -> bool {
@@ -651,10 +690,24 @@ impl App {
             }
             if !is_internal(&self.tabs[idx].url) {
                 agent::by_owner(|| drop(v.focus()));
+                // A new tab before this one may have put the cursor into the address bar.
+                let _ = self.ui.evaluate_script("window.F&&F.leaveAddress&&F.leaveAddress()");
             }
         }
         self.enforce_live_limit();
         self.render();
+        if home {
+            self.focus_address("");
+        }
+    }
+
+    /// The keyboard goes to the address bar, as on a new tab. `typed` = a key that was already pressed.
+    fn focus_address(&self, typed: &str) {
+        if self.smoke.is_some() || agent::AUTOMATION.load(Ordering::Relaxed) {
+            return;
+        }
+        agent::by_owner(|| drop(self.ui.focus()));
+        let _ = self.ui.evaluate_script(&format!("window.F&&F.typeHere&&F.typeHere({})", serde_json::Value::from(typed)));
     }
 
     /// Background tabs that may sleep, the longest unused first.
@@ -868,6 +921,9 @@ impl App {
             self.new_tab(url);
             return;
         }
+        if self.take_magnet(url, self.active_private()) {
+            return;
+        }
         let a = self.active;
         if nav::other_app(url) {
             // Another app's link: the page stays (macOS: `NavEv::App`, Windows: WebView2 asks).
@@ -887,6 +943,9 @@ impl App {
             None => self.switch_to(a),
         }
         self.render();
+        if url.starts_with(HOME) {
+            self.focus_address("");
+        }
     }
 
     /// Shows the main window, with its first picture ready (no white or empty window at start).
@@ -914,6 +973,9 @@ impl App {
             }
             "painted" => {
                 self.show_window();
+                if self.tabs.get(self.active).is_some_and(|t| t.url.starts_with(HOME)) {
+                    self.focus_address("");
+                }
                 self.popup_prewarm();
             }
             "new" => self.new_tab(HOME),
@@ -989,6 +1051,12 @@ impl App {
         let Ok(m) = serde_json::from_str::<Msg>(body) else { return };
         if m.t == "pw" {
             return self.on_pw_msg(tab, m, uri);
+        }
+        if m.t == "form" {
+            return self.on_form_web(tab, &m, uri);
+        }
+        if m.t == "pk" {
+            return self.on_pk_msg(tab, &m.k, m.id, &m.data, uri);
         }
         #[cfg(target_os = "macos")]
         if m.t == "req" {
@@ -1435,9 +1503,7 @@ fn main() {
             app.switch_to(active);
         }
         for t in &targets {
-            if let Some(u) = system::target_url(t) {
-                app.new_tab(&u);
-            }
+            app.open_target(t);
         }
         pw_ui::init(&app);
         app.sync_init();
@@ -1495,6 +1561,9 @@ fn main() {
             if (c.state.is_some() || c.badge) && p.send_event(Ev::Downloads(c.state, c.badge)).is_err() {
                 break;
             }
+            if c.torrent && p.send_event(Ev::Torrent).is_err() {
+                break;
+            }
         }
     });
 
@@ -1510,19 +1579,20 @@ fn main() {
                 stats::save();
                 app.stores.flush(true);
                 app.pw_quit();
+                torrents::shutdown();
                 agent::shutdown(&app.data);
             }
             #[cfg(target_os = "macos")]
             Event::Opened { urls } => {
-                let targets: Vec<String> = urls.iter().filter_map(|u| system::target_url(u.as_str())).collect();
+                let targets: Vec<String> = urls.iter().map(|u| u.to_string()).collect();
                 // macOS hands links to any running Ferrow; they belong in the default profile.
                 #[cfg(target_os = "macos")]
                 if !profiles::is_default() {
                     profiles::open_in_default(targets);
                     return;
                 }
-                for t in targets {
-                    app.new_tab(&t);
+                for t in &targets {
+                    app.open_target(t);
                 }
             }
             // Extension windows (popup, options, background host) are not the browser window.
@@ -1642,6 +1712,8 @@ fn main() {
                     app.on_nav_ev(ev);
                 }
                 Ev::PopupClosed => page_popup::sweep(),
+                #[cfg(target_os = "macos")]
+                Ev::PopupIpc(id, body, uri) => app.on_popup_ipc(id, &body, &uri),
                 Ev::Open(url, opener) => {
                     // Links from an incognito tab stay incognito.
                     let private = app.index_of(opener).is_some_and(|i| app.tabs[i].private);
@@ -1663,6 +1735,7 @@ fn main() {
                     }
                 }
                 Ev::Pw(ev) => app.on_pw_ev(ev),
+                Ev::Torrent => app.show_torrents(),
                 Ev::Downloads(state, badge) => {
                     if let Some(s) = state {
                         app.push_downloads(&s);
@@ -1811,10 +1884,7 @@ fn main() {
                     agent::AUTOMATION.store(false, Ordering::Relaxed);
                     let mut opened = false;
                     for t in &targets {
-                        if let Some(u) = system::target_url(t) {
-                            app.new_tab(&u);
-                            opened = true;
-                        }
+                        opened |= app.open_target(t);
                     }
                     if !opened && targets.is_empty() && !focus_only {
                         app.new_tab(HOME);

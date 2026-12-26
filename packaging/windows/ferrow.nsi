@@ -87,6 +87,12 @@ Section "Ferrow" SecMain
   WriteRegStr HKCU "${CLIENT}\Capabilities\StartMenu" "StartMenuInternet" "Ferrow"
   WriteRegStr HKCU "${CLIENT}\Capabilities\URLAssociations" "http" "FerrowURL"
   WriteRegStr HKCU "${CLIENT}\Capabilities\URLAssociations" "https" "FerrowURL"
+  WriteRegStr HKCU "${CLIENT}\Capabilities\URLAssociations" "magnet" "FerrowURL"
+  WriteRegStr HKCU "${CLIENT}\Capabilities\FileAssociations" ".torrent" "FerrowTorrent"
+  WriteRegStr HKCU "Software\Classes\.torrent\OpenWithProgids" "FerrowTorrent" ""
+  WriteRegStr HKCU "Software\Classes\FerrowTorrent" "" "Torrent file"
+  WriteRegStr HKCU "Software\Classes\FerrowTorrent\DefaultIcon" "" '"$INSTDIR\ferrow.exe",0'
+  WriteRegStr HKCU "Software\Classes\FerrowTorrent\shell\open\command" "" '"$INSTDIR\ferrow.exe" "%1"'
   !macro FERROW_EXT EXT
     WriteRegStr HKCU "${CLIENT}\Capabilities\FileAssociations" "${EXT}" "FerrowHTML"
     WriteRegStr HKCU "Software\Classes\${EXT}\OpenWithProgids" "FerrowHTML" ""
@@ -136,6 +142,8 @@ Section "Uninstall"
   DeleteRegValue HKCU "Software\RegisteredApplications" "Ferrow"
   DeleteRegKey HKCU "Software\Classes\FerrowURL"
   DeleteRegKey HKCU "Software\Classes\FerrowHTML"
+  DeleteRegKey HKCU "Software\Classes\FerrowTorrent"
+  DeleteRegValue HKCU "Software\Classes\.torrent\OpenWithProgids" "FerrowTorrent"
   DeleteRegValue HKCU "Software\Classes\.htm\OpenWithProgids" "FerrowHTML"
   DeleteRegValue HKCU "Software\Classes\.html\OpenWithProgids" "FerrowHTML"
   DeleteRegValue HKCU "Software\Classes\.xhtml\OpenWithProgids" "FerrowHTML"

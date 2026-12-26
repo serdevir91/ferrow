@@ -46,7 +46,7 @@ open class SettingsActivity : Activity() {
         TABS("Tabs", R.drawable.ic_tabs, Screen.TEAL),
         BROWSING("Browsing", R.drawable.ic_globe, Screen.SKY),
         PRIVACY("Privacy", R.drawable.ic_shield, Screen.GREEN),
-        PASSWORDS("Passwords", R.drawable.ic_pw_key, Screen.AMBER),
+        PASSWORDS("Passwords and cards", R.drawable.ic_pw_key, Screen.AMBER),
         DOWNLOADS("Downloads", R.drawable.ic_download, Screen.INDIGO),
         MEDIA("Video and PDF", R.drawable.ic_dl_play, Screen.ROSE),
         EXTENSIONS("Extensions", R.drawable.ic_extension, Screen.ORANGE),
@@ -357,8 +357,10 @@ open class SettingsActivity : Activity() {
                 }
             }
             Group.PASSWORDS -> {
-                rows.link("Saved passwords", "Locked with your screen lock") { startActivity(Intent(this, Profile.cls(PasswordsActivity::class.java))) }
+                rows.link("Passwords, cards and addresses", "Locked with your screen lock") { startActivity(Intent(this, Profile.cls(PasswordsActivity::class.java))) }
                 rows.toggle("Offer to save passwords", "Off: Android autofill (Google, Bitwarden …) fills instead", p.savePasswords) { p.savePasswords = it }
+                rows.toggle("Save and fill payment cards", "Filling asks for your screen lock. The security code (CVC) is never saved", p.saveCards) { p.saveCards = it }
+                rows.toggle("Save and fill addresses", null, p.saveAddresses) { p.saveAddresses = it }
                 rows.link("Import passwords", "From other browsers and password managers") { open(Group.BACKUP) }
             }
             Group.DOWNLOADS -> {

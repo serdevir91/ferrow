@@ -124,7 +124,7 @@ object Profile {
         if (s == 0) return
         val app = ctx.applicationContext
         Sync.cancelJob(app, s)
-        for (db in listOf("ferrow.db", "passwords.db", "sync.db")) app.deleteDatabase(name(db, s))
+        for (db in listOf("ferrow.db", "passwords.db", "forms.db", "sync.db")) app.deleteDatabase(name(db, s))
         for (sp in listOf("ferrow", "stats", "sync", "siteperms")) {
             if (Build.VERSION.SDK_INT >= 24) app.deleteSharedPreferences(name(sp, s))
             File(app.dataDir, "shared_prefs/${name(sp, s)}.xml").delete()

@@ -37,6 +37,36 @@ class PopupRulesTest {
         assertFalse(allowed("https://accounts.google.com.ad.net/o", PopupRules.CONTROL, strict = true))
     }
 
+    @Test fun strictModeKeepsOtherSignInServices() {
+        assertTrue(allowed("https://login.shop.com/auth?client_id=1&redirect_uri=x", PopupRules.CONTROL, strict = true))
+        assertFalse(allowed("http://ad.net/auth?client_id=1&redirect_uri=x", PopupRules.CONTROL, strict = true))
+        assertFalse(allowed("https://ad.net/auth?client_id=1&redirect_uri=x", PopupRules.EMPTY, strict = true))
+    }
+
+    private val page = "https://tube.com/"
+    private fun goes(url: String, hit: Int, href: String = "", chained: Boolean = false, opened: Boolean = false, strict: Boolean = true) =
+        PopupRules.move(url, page, hit, href, chained, opened, strict, same) == PopupRules.Move.GO
+
+    @Test fun aLinkToAnotherSiteMayMove() {
+        assertTrue(goes("https://new.org/", PopupRules.CONTROL, "https://old.com/", chained = true))
+        assertTrue(goes("https://old.com/", PopupRules.CONTROL, "https://old.com/", opened = true))
+        assertFalse(goes("https://ad.net/", PopupRules.CONTROL, "https://old.com/"))
+    }
+
+    @Test fun anOwnLinkIsNotSoldToAnAd() {
+        assertFalse(goes("https://ad.net/", PopupRules.CONTROL, "https://tube.com/video/1", chained = true))
+        assertFalse(goes("https://ad.net/", PopupRules.CONTROL, "https://tube.com/video/1"))
+        assertTrue(goes("https://other.org/a", PopupRules.CONTROL, "https://tube.com/leave?u=https%3A%2F%2Fother.org%2Fa", chained = true))
+    }
+
+    @Test fun emptyTapsPlayerAndTabUnders() {
+        assertFalse(goes("https://ad.net/", PopupRules.EMPTY))
+        assertTrue(goes("https://ad.net/", PopupRules.EMPTY, strict = false))
+        assertFalse(goes("https://ad.net/", PopupRules.PLAYER, strict = false))
+        assertFalse(goes("https://ad.net/", PopupRules.CONTROL, opened = true, strict = false))
+        assertTrue(goes("https://pay.com/", PopupRules.CONTROL))
+    }
+
     @Test fun incognitoSitesAreHashed() {
         val h = IncognitoSites.hash("salt", "Site.com")
         assertEquals(h, IncognitoSites.hash("salt", "site.com"))

@@ -21,6 +21,8 @@
 //! - `home`, `todo`, `setting`, `site`, `extension`: items of `ferrow_core::items` (same code on
 //!   Android). `items.json` keeps their echo state; the new tab picture is a file of its own in the
 //!   sync folder (`ferrow-bg-<hash>.jpg`), downloaded to `sync/picture-in.jpg` until it is applied.
+//! - `password`: only with a sync passphrase, encrypted with it, applied here on the worker thread
+//!   and never in any of the files above ([`pw`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -29,12 +31,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferrow_core::drive::{self, DriveClient, DriveError, Loopback, OAuthConfig, Pkce, Tokens};
 use ferrow_core::items::{self, Item, KIND_EXTENSION, KIND_HOME, KIND_SETTING, KIND_SITE, KIND_TODO};
-use ferrow_core::sync::{self as core, KIND_HISTORY, KIND_PASSWORD, KIND_TAB, Record, Snapshot};
+use ferrow_core::sync::{self as core, sealed, KIND_HISTORY, KIND_PASSWORD, KIND_TAB, Record, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::sidebar::{Entry, Note};
+
+pub mod pw;
 
 pub const KIND_BOOKMARK: &str = "bookmark";
 pub const KIND_NOTE: &str = "note";
@@ -168,11 +172,15 @@ pub struct Kinds {
     pub settings: bool,
     /// New tab page (layout, shortcuts, picture) and its to-dos.
     pub home: bool,
+    /// Only together with a sync passphrase ([`pw`]).
+    pub passwords: bool,
+    /// Payment cards and addresses; also only with the passphrase.
+    pub forms: bool,
 }
 
 impl Default for Kinds {
     fn default() -> Self {
-        Kinds { bookmarks: true, history: true, notes: true, tabs: true, settings: true, home: true }
+        Kinds { bookmarks: true, history: true, notes: true, tabs: true, settings: true, home: true, passwords: true, forms: true }
     }
 }
 
@@ -206,7 +214,8 @@ impl Kinds {
             KIND_TAB => self.tabs,
             KIND_SETTING | KIND_SITE | KIND_EXTENSION | items::KIND_SCRIPT => self.settings,
             KIND_HOME | KIND_TODO => self.home,
-            KIND_PASSWORD => false, // engine passwords cannot be read on desktop; never relayed
+            KIND_PASSWORD => false, // on their own way ([`pw`]), never relayed
+            _ if sealed::is_sealed(kind) => self.forms, // relayed as they are without a passphrase
             _ => true,
         }
     }
@@ -219,6 +228,8 @@ impl Kinds {
             "tabs" => self.tabs = on,
             "settings" => self.settings = on,
             "home" => self.home = on,
+            "passwords" => self.passwords = on,
+            "forms" => self.forms = on,
             _ => return false,
         }
         true
@@ -249,6 +260,10 @@ pub struct State {
     pub email: String,
     /// The link was revoked or expired: sign in again.
     pub relink: bool,
+    /// A sync passphrase is set (it is in the password store, not here).
+    pub pass_set: bool,
+    /// What the last sync has to say about passwords ([`pw::PwOut::note`]).
+    pub pw_note: String,
     /// File version; 2 = settings and the new tab page sync (on for everyone once).
     pub v: u32,
 }
@@ -550,7 +565,7 @@ pub fn local_records(local: &Local, shadow: &[Record], me: &str, kinds: Kinds, n
     // The rest of the shadow: deletions of bookmarks/notes that are gone locally, carried
     // tombstones, kinds this build does not know.
     for r in shadow {
-        if done.contains(&(r.kind.clone(), r.id.clone())) || !kinds.on(&r.kind) || r.kind == KIND_TAB || r.kind == KIND_HISTORY || item_kinds(kinds).contains(&r.kind.as_str()) {
+        if done.contains(&(r.kind.clone(), r.id.clone())) || !kinds.on(&r.kind) || r.kind == KIND_TAB || r.kind == KIND_HISTORY || sealed::is_sealed(&r.kind) || item_kinds(kinds).contains(&r.kind.as_str()) {
             continue;
         }
         match r.kind.as_str() {
@@ -570,6 +585,8 @@ pub struct Job {
     pub tokens: Tokens,
     pub local: Local,
     pub kinds: Kinds,
+    /// A sync passphrase is set: passwords sync too.
+    pub pass_set: bool,
     pub device: String,
     /// Device name shown on other devices; `None` = the computer name.
     pub profile_suffix: Option<String>,
@@ -596,6 +613,8 @@ pub struct Outcome {
     pub items_state: items::State,
     /// Never-save sites after the sync (applied on the worker thread).
     pub site_items: Vec<Item>,
+    /// Passwords: already applied to the store when the sync ends.
+    pub pw: pw::PwOut,
 }
 
 /// This computer's name ("Mac mini", "DESKTOP-1234").
@@ -690,6 +709,22 @@ pub fn run(job: Job) -> Outcome {
     out.item_kinds = kinds_i.clone();
     out.before = before.clone();
     out.items_state = ist;
+    let mut store = None;
+    if (job.kinds.passwords || job.kinds.forms) && job.pass_set {
+        match pw::Store::open(&job.data).and_then(|s| s.map(|mut s| s.records(job.kinds, &shadow, now).map(|r| (s, r))).transpose()) {
+            Ok(Some((s, recs))) => {
+                local.extend(recs);
+                out.pw.on = true;
+                store = Some(s);
+            }
+            Ok(None) => out.pw.lost = true,
+            Err(e) => out.pw.error = e,
+        }
+    }
+    if store.is_none() && job.kinds.forms {
+        // Other devices' cards and addresses are passed on unopened.
+        local.extend(shadow.iter().filter(|r| sealed::is_sealed(&r.kind)).cloned());
+    }
     let mut c = client(&job.api, job.tokens);
     let res = (|| -> Result<(Vec<Snapshot>, usize), DriveError> {
         let folder = c.find_or_create_folder(drive::FOLDER_NAME)?;
@@ -702,9 +737,19 @@ pub fn run(job: Job) -> Outcome {
                 continue;
             }
             let bytes = c.download(&f.id)?;
-            match core::decode(&bytes, None) {
+            let pass = store.as_ref().map(|s| s.pass());
+            let mut snap = core::decode(&bytes, pass);
+            if snap == Err(core::SyncError::WrongPassphrase) {
+                // The rest of that device still syncs.
+                snap = core::decode(&bytes, None);
+                out.pw.wrong.extend(snap.as_ref().ok().map(|s| s.name.clone()));
+            } else if !job.pass_set {
+                let waits = |s: &&Snapshot| (job.kinds.passwords && s.locked_passwords > 0) || (job.kinds.forms && s.records.iter().any(|r| sealed::is_sealed(&r.kind) && !r.deleted));
+                out.pw.locked.extend(snap.as_ref().ok().filter(waits).map(|s| s.name.clone()));
+            }
+            match snap {
                 Ok(mut s) => {
-                    s.records.retain(|r| job.kinds.on(&r.kind));
+                    s.records.retain(|r| job.kinds.on(&r.kind) || (pass.is_some() && job.kinds.passwords && r.kind == KIND_PASSWORD));
                     snaps.push(s);
                 }
                 Err(e) => {
@@ -714,8 +759,9 @@ pub fn run(job: Job) -> Outcome {
             }
         }
         items::drop_weak(&mut local, &weak, &snaps);
-        let m = core::merge(&local, &snaps, &job.device, now);
-        let mut apply = m.apply_local;
+        let mut m = core::merge(&local, &snaps, &job.device, now);
+        // Passwords leave the common way here: they must not reach a file or the window.
+        let (pw_apply, mut apply): (Vec<Record>, Vec<Record>) = std::mem::take(&mut m.apply_local).into_iter().partition(|r| r.kind == KIND_PASSWORD || sealed::is_sealed(&r.kind));
         // The new tab picture: upload ours once, fetch another device's, remove the one we replaced.
         let is_pic = |r: &&Record| r.kind == KIND_HOME && r.id == items::HOME_PICTURE;
         let live_file = |r: Option<&Record>| r.filter(|r| !r.deleted).and_then(|r| r.data["file"].as_str()).filter(|f| items::is_picture_name(f)).map(str::to_owned);
@@ -761,9 +807,22 @@ pub fn run(job: Job) -> Outcome {
             None => computer_name(),
         };
         let snap = Snapshot { device: job.device.clone(), name, platform: platform().into(), written: now, records: m.upload.clone(), locked_passwords: 0 };
-        let bytes = core::encode(&snap, None).map_err(|e| DriveError::BadResponse(e.to_string()))?;
+        let bytes = core::encode(&snap, store.as_ref().map(|s| s.pass())).map_err(|e| DriveError::BadResponse(e.to_string()))?;
+        drop(snap);
         c.put_device_file(&folder, &files, &job.device, &bytes)?;
         out.uploaded = m.upload.len();
+        let (pw_upload, upload): (Vec<Record>, Vec<Record>) = std::mem::take(&mut m.upload).into_iter().partition(|r| r.kind == KIND_PASSWORD);
+        if let Some(s) = &mut store {
+            let done = (if job.kinds.passwords { s.apply(&pw_apply, &pw_upload) } else { Ok(0) }).and_then(|n| {
+                let (f, locked) = if job.kinds.forms { s.apply_forms(&pw_apply, &upload)? } else { (0, 0) };
+                out.pw.forms_locked = locked;
+                Ok(n + f)
+            });
+            match done {
+                Ok(n) => out.pw.applied = n,
+                Err(e) => out.pw.error = e,
+            }
+        }
         out.apply = apply;
         // Shadow = what was uploaded + other devices' tabs after this merge + kinds switched off.
         // Tabs of a device whose file is gone (signed out with "delete") are dropped.
@@ -781,7 +840,7 @@ pub fn run(job: Job) -> Outcome {
                 foreign.insert(r.id.clone(), r.clone());
             }
         }
-        let mut new_shadow = m.upload;
+        let mut new_shadow = upload;
         new_shadow.extend(shadow.iter().filter(|r| !job.kinds.on(&r.kind) && r.kind != KIND_PASSWORD).cloned());
         let mut ftabs: Vec<Record> = foreign.into_values().collect();
         ftabs.sort_by(|a, b| a.id.cmp(&b.id));
@@ -803,6 +862,9 @@ pub fn run(job: Job) -> Outcome {
             out.error = Some(msg);
             out.relink = relink;
         }
+    }
+    if let Some(s) = store {
+        s.keep();
     }
     let t = c.tokens().clone();
     let _ = save_tokens(&job.data, &t);
@@ -968,7 +1030,7 @@ pub fn finish(api: &Api, s: SignIn) -> Result<Tokens, String> {
 /// Forgets the local sync data of an account (not the device id or the chosen kinds).
 pub fn forget_local(data: &Path, keep_tokens: bool) {
     let d = dir(data);
-    for f in ["shadow.json", "pending.json", "tabs.json", "history_removed.json", "items.json", "picture.json", "picture-in.jpg", "tokens.json"] {
+    for f in ["shadow.json", "pending.json", "tabs.json", "history_removed.json", "items.json", "picture.json", "picture-in.jpg", "pw_shadow.json", "tokens.json"] {
         if !(keep_tokens && f == "tokens.json") {
             let _ = std::fs::remove_file(d.join(f));
         }

@@ -23,8 +23,8 @@ import org.json.JSONObject
 import java.util.WeakHashMap
 
 /**
- * Browser side of the password manager: the page script that notices logins, the save prompt and
- * the fill bar. The page only ever SENDS data through `__ferrowPw`; any frame can call it, so a call only counts
+ * Browser side of the password manager and of saved cards and addresses ([Forms]): the page scripts that notice logins
+ * and forms, the save prompts and the fill bar. The page only ever SENDS data through `__ferrowPw`; any frame can call it, so a call only counts
  * with the random code of the current page, which only the script in the top frame gets ([pageStarted]). Saved
  * passwords go into the page only through evaluateJavascript in the top frame, by a script that first checks
  * the origin it runs in: the WebView's URL can already be the next page while the old one is still there.
@@ -35,6 +35,7 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
     private val pal = ui.pal
     private val main = Handler(Looper.getMainLooper())
     private val store by lazy { Passwords.get(act) }
+    private val formStore by lazy { Forms.get(act) }
     /** Origin of the page the script was injected into, as that page's own `location` says. */
     private val pageOrigin = WeakHashMap<WebView, String>()
     /** The code the top frame's script of the current page sends along (never given to frames). */
@@ -46,6 +47,14 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
     private var sheet: Sheet? = null
     private var quietUntil = 0L
     private var focusSeq = 0
+    /** What the bar offers for the field in use: a field can be part of a login and of an address. */
+    private var logins: List<Passwords.Login> = emptyList()
+    private var offerNew = false
+    private var forms: List<Forms.Shown> = emptyList()
+    /** The field lost the focus: the next one starts with an empty bar. */
+    private var left = true
+    /** Forms the user did not want to save, until the app ends. */
+    private val declined = HashSet<String>()
     /** A login that was sent but not yet accepted by the site; in memory only. */
     private class Typed(val origin: String, val user: String, val pass: String, val at: Long)
     private val typed = WeakHashMap<WebView, Typed>()
@@ -56,9 +65,12 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
     }
 
     fun inject(view: WebView, url: String) {
-        if (Passwords.origin(url) == null || !prefs.savePasswords) return
+        val forms = prefs.saveCards || prefs.saveAddresses
+        if (Passwords.origin(url) == null || !prefs.savePasswords && !forms) return
         val n = nonces.getOrPut(view) { ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) } }
-        view.evaluateJavascript(CAPTURE_JS.replace("__NONCE__", n) + ";location.origin") { r ->
+        val js = (if (prefs.savePasswords) CAPTURE_JS.replace("__NONCE__", n) else "") +
+            (if (forms) Forms.captureJs("try{window.__ferrowPw.form('$n',JSON.stringify(o))}catch(e){}") else "")
+        view.evaluateJavascript("$js;location.origin") { r ->
             if (nonces[view] == n) Passwords.origin(PageView.text(r))?.let { pageOrigin[view] = it }
         }
     }
@@ -91,9 +103,31 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
         }
 
         @JavascriptInterface
-        fun blur(nonce: String?) {
-            main.post { if (!mine(view, nonce)) return@post; main.removeCallbacks(hideTask); main.postDelayed(hideTask, 350) }
+        fun blur(nonce: String?) { main.post { if (mine(view, nonce)) onLeft() } }
+
+        /** Messages of the forms script (`ferrow_core::forms`): used, left or sent. */
+        @JavascriptInterface
+        fun form(nonce: String?, json: String?) {
+            if (json == null || json.length > 20_000) return
+            main.post {
+                if (!mine(view, nonce)) return@post
+                val o = try { JSONObject(json) } catch (e: Exception) { return@post }
+                val kind = o.optString("ext")
+                when (o.optString("k")) {
+                    "left" -> onLeft()
+                    "used" -> if (wants(kind)) onFormFocus(view, kind)
+                    "sent" -> if (wants(kind)) onFormSent(view, kind, o.optString("data"))
+                }
+            }
         }
+    }
+
+    private fun wants(kind: String) = kind == Forms.CARD && prefs.saveCards || kind == Forms.ADDRESS && prefs.saveAddresses
+
+    private fun onLeft() {
+        left = true
+        main.removeCallbacks(hideTask)
+        main.postDelayed(hideTask, 350)
     }
 
     // ------------------------------------------------------------------ save
@@ -155,7 +189,7 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
             addView(pwText, LinearLayout.LayoutParams(0, -2, 1f))
             addView(eye)
         }, LinearLayout.LayoutParams(-1, ui.dp(46)))
-        sh.note("Saved passwords are encrypted and stay on this device.")
+        sh.note("Saved passwords are encrypted on this device.")
         sh.guardTouches()
         sh.button(if (update) "Update password" else "Save", primary = true) {
             val u = userBox.text.toString().trim()
@@ -168,6 +202,52 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
             sh.dismiss()
         }
         sh.button("Not now") { sh.dismiss() }
+        sh.show()
+    }
+
+    /** A complete card or address form was sent. Asked a moment later, while the shop shows its next step. */
+    private fun onFormSent(view: WebView, kind: String, data: String) {
+        if (incognito || act.isFinishing) return
+        val origin = Passwords.origin(view.url) ?: return
+        if (pageOrigin[view] != origin || Prefs.host(origin) in prefs.neverSaveSites) return
+        val fields = try { JSONObject(data) } catch (e: Exception) { return }
+        if ("$kind$data" in declined) return
+        Passwords.io.execute {
+            val (q, t) = try { formStore.question(kind, fields) to Forms.title(kind, fields) } catch (e: Exception) { return@execute }
+            if (q.ask != "known") main.postDelayed({
+                if (!act.isFinishing && sheet?.dialog?.isShowing != true) askSaveForm(kind, data, fields, q, t)
+            }, 1200)
+        }
+    }
+
+    private fun askSaveForm(kind: String, data: String, fields: JSONObject, q: Forms.Question, text: Pair<String, String>) {
+        val card = kind == Forms.CARD
+        val noun = if (card) "card" else "address"
+        val update = q.ask == "update"
+        val sh = Sheet(ui)
+        sheet = sh
+        sh.title(if (update) "Update $noun?" else "Save $noun?", if (card) "To pay faster next time" else "To fill in forms faster next time", if (card) R.drawable.ic_card else R.drawable.ic_perm_location)
+        sh.body.addView(LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ui.round(pal.pill, 10)
+            setPadding(ui.dp(14), ui.dp(11), ui.dp(14), ui.dp(11))
+            addView(ui.text(text.first, 15.5f, bold = true).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+            if (text.second.isNotEmpty()) addView(ui.text(text.second, 13f, pal.dim).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+        }, LinearLayout.LayoutParams(-1, -2))
+        sh.note(if (card) "Encrypted on this device. The security code (CVC) is never saved." else "Encrypted on this device.")
+        sh.guardTouches()
+        sh.button(if (update) "Update $noun" else "Save $noun", primary = true) {
+            sh.dismiss()
+            Passwords.io.execute {
+                val err = try { formStore.save(kind, q.id.ifEmpty { null }, Forms.Form.fields(fields), merge = true) } catch (e: Exception) { "Not saved" }
+                main.post { if (!act.isFinishing) Notice.show(act, ui, err ?: if (card) "Card saved" else "Address saved") }
+            }
+        }
+        sh.button("Not now") { declined.add("$kind$data"); sh.dismiss() }
+        sh.button(if (card) "Never save cards" else "Never save addresses") {
+            if (card) prefs.saveCards = false else prefs.saveAddresses = false
+            sh.dismiss()
+        }
         sh.show()
     }
 
@@ -187,23 +267,37 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
     // ------------------------------------------------------------------ fill
 
     private fun onFocus(view: WebView, newPassword: Boolean, name: String) {
+        if (prefs.savePasswords) onField(view) { origin ->
+            val list = try { store.forOrigin(origin, name) } catch (e: Exception) { emptyList() };
+            { logins = list; offerNew = newPassword && !incognito }
+        }
+    }
+
+    private fun onFormFocus(view: WebView, kind: String) = onField(view) {
+        val list = try { formStore.list(kind) } catch (e: Exception) { emptyList() };
+        { forms = list }
+    }
+
+    /** [load] runs off the main thread and returns what to change in the bar for the field that got the focus. */
+    private fun onField(view: WebView, load: (String) -> () -> Unit) {
         main.removeCallbacks(hideTask)
-        if (!prefs.savePasswords || act.isFinishing || !view.isShown) return
-        if (SystemClock.uptimeMillis() < quietUntil) return
-        val seq = ++focusSeq
+        if (act.isFinishing || !view.isShown || SystemClock.uptimeMillis() < quietUntil) return
+        if (left) { left = false; focusSeq++; logins = emptyList(); offerNew = false; forms = emptyList() }
+        val seq = focusSeq
         PageView.realOrigin(view) { real ->
             val origin = Passwords.origin(real)
             if (origin == null || origin != Passwords.origin(view.url) || seq != focusSeq) return@realOrigin
             Passwords.io.execute {
-                val list = try { store.forOrigin(origin, name) } catch (e: Exception) { emptyList() }
-                main.post { if (seq == focusSeq && !act.isFinishing) showBar(view, origin, list, newPassword && !incognito) }
+                val set = load(origin)
+                main.post { if (seq == focusSeq && !act.isFinishing) { set(); showBar(view, origin) } }
             }
         }
     }
 
-    private fun showBar(view: WebView, origin: String, list: List<Passwords.Login>, offerNew: Boolean) {
-        if (list.isEmpty() && !offerNew) { dismissBar(); return }
-        val key = origin + "|" + offerNew + "|" + list.joinToString(",") { it.id.toString() }
+    private fun showBar(view: WebView, origin: String) {
+        val list = logins
+        if (list.isEmpty() && !offerNew && forms.isEmpty()) { dismissBar(); return }
+        val key = origin + "|" + offerNew + "|" + list.joinToString(",") { it.id.toString() } + "|" + forms.joinToString(",") { it.form.key + it.form.changed }
         if (bar?.isShowing == true && barView === view && barKey == key) return
         dismissBar()
         val chips = LinearLayout(act).apply {
@@ -216,9 +310,14 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
             val label = l.username.ifEmpty { "(no username)" } + if (l.origin != origin) "  ·  " + (Uri.parse(l.origin).host ?: "") else ""
             chips.addView(chip(label) { fill(view, origin, l) })
         }
+        forms.forEach { f ->
+            val label = if (f.form.kind == Forms.CARD) "${f.title}  ·  ${f.detail.substringBefore("  ·  ")}" else f.title + "  ·  " + f.detail.take(28)
+            chips.addView(chip(label.trimEnd(' ', '·')) { fillForm(view, origin, f) })
+        }
+        val icon = if (list.isNotEmpty() || offerNew) R.drawable.ic_pw_key else if (forms[0].form.kind == Forms.CARD) R.drawable.ic_card else R.drawable.ic_perm_location
         val content = ui.row().apply {
             background = ui.round(pal.card, 12, 1, ui.tint(pal.accent, 0x55))
-            addView(ui.icon(R.drawable.ic_pw_key, 40, 10, pal.accentText, "Passwords") {
+            addView(ui.icon(icon, 40, 10, pal.accentText, "Passwords, cards and addresses") {
                 dismissBar()
                 act.startActivity(Intent(act, Profile.cls(PasswordsActivity::class.java)))
             })
@@ -284,6 +383,32 @@ class PasswordUi(private val act: Activity, private val ui: Ui, private val inco
         quietUntil = SystemClock.uptimeMillis() + 1500
         view.evaluateJavascript(fillJs(origin, login.username, login.password, false), null)
         Passwords.io.execute { try { store.markUsed(login.id) } catch (e: Exception) {} }
+    }
+
+    /** A card asks for the screen lock first; an address does not. */
+    private fun fillForm(view: WebView, origin: String, f: Forms.Shown) {
+        dismissBar()
+        if (Passwords.origin(view.url) != origin) return
+        fun go() {
+            if (act.isFinishing || Passwords.origin(view.url) != origin) return
+            quietUntil = SystemClock.uptimeMillis() + 1500
+            Passwords.io.execute {
+                val js = try { formStore.markUsed(f.form); Forms.fillJs(origin, f.form) } catch (e: Exception) { return@execute }
+                main.post {
+                    view.evaluateJavascript(js) { r ->
+                        if (act.isFinishing) return@evaluateJavascript
+                        when (PageView.text(r)) {
+                            "ok", "moved" -> {}
+                            "insecure" -> Notice.show(act, ui, "Cards are only filled on pages with an encrypted connection")
+                            else -> Notice.show(act, ui, "No fields to fill found on this page")
+                        }
+                    }
+                }
+            }
+        }
+        if (f.form.kind != Forms.CARD) { go(); return }
+        quietUntil = SystemClock.uptimeMillis() + 60_000
+        ScreenLock.ask(act, "Fill in ${f.title}") { ok -> quietUntil = 0; if (ok) go() }
     }
 
     private fun generated(view: WebView, origin: String) {

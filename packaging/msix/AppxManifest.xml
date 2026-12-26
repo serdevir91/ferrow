@@ -38,6 +38,19 @@
             <uap:DisplayName>Ferrow HTML Document</uap:DisplayName>
           </uap3:Protocol>
         </uap3:Extension>
+        <uap3:Extension Category="windows.protocol">
+          <uap3:Protocol Name="magnet" Parameters="&quot;%1&quot;">
+            <uap:DisplayName>Magnet link</uap:DisplayName>
+          </uap3:Protocol>
+        </uap3:Extension>
+        <uap3:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="ferrowtorrent" Parameters="&quot;%1&quot;">
+            <uap:DisplayName>Torrent file</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.torrent</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
         <uap3:Extension Category="windows.fileTypeAssociation">
           <uap3:FileTypeAssociation Name="ferrowdoc" Parameters="&quot;%1&quot;">
             <uap:DisplayName>Ferrow document</uap:DisplayName>

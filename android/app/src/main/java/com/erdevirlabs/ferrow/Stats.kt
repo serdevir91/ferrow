@@ -99,6 +99,7 @@ object Stats {
     fun bytes(b: Long): String = when {
         b >= 1L shl 30 -> String.format("%.1f GB", b / 1073741824.0)
         b >= 1L shl 20 -> String.format("%.1f MB", b / 1048576.0)
+        b in 1..1023 -> "$b B"
         else -> "${b / 1024} KB"
     }
 

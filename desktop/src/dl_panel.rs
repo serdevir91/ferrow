@@ -24,6 +24,7 @@ impl App {
                 downloads::kick();
                 self.push_downloads(&downloads::view_state().to_string());
             }
+            _ if self.on_torrent_msg(m) => {}
             _ => {
                 if let Some(p) = downloads::program(&m.k, &m.data) {
                     return self.ask_run(p);
@@ -43,18 +44,22 @@ impl App {
 
     /// Sends the downloads state to the panel and to every open full view.
     pub fn push_downloads(&self, state: &str) {
-        let js = format!("window.F&&F.state({state})");
+        self.downloads_js(&format!("window.F&&F.state({state})"));
+        // Toolbar ring: eases between these updates.
+        let _ = self.ui.evaluate_script(&format!("window.F&&F.dl&&F.dl({})", downloads::badge()));
+    }
+
+    /// Runs `js` in the panel and in every open full view.
+    pub fn downloads_js(&self, js: &str) {
         if self.panel_holds(Kind::Downloads) {
             if let Some(v) = &self.views.panel {
-                let _ = v.evaluate_script(&js);
+                let _ = v.evaluate_script(js);
             }
         }
         for t in self.tabs.iter().filter(|t| t.url.starts_with(DOWNLOADS)) {
             if let Some(v) = &t.view {
-                let _ = v.evaluate_script(&js);
+                let _ = v.evaluate_script(js);
             }
         }
-        // Toolbar ring: eases between these updates.
-        let _ = self.ui.evaluate_script(&format!("window.F&&F.dl&&F.dl({})", downloads::badge()));
     }
 }

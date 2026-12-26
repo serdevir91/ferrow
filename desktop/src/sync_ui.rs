@@ -13,8 +13,8 @@ use crate::look::{self, WebPanel};
 use crate::sync::{self, Outcome};
 use crate::{App, Msg};
 
-/// Sync when the last one is older than this at start.
-const START_AFTER: i64 = 15 * 60 * 1000;
+/// Every start syncs, this long after the window is up.
+const START_AFTER: Duration = Duration::from_secs(2);
 /// Regular sync.
 const PERIOD: Duration = Duration::from_secs(30 * 60);
 /// After a failed sync.
@@ -29,6 +29,8 @@ pub enum SyncEv {
     /// A sync finished; the local fingerprint when it started.
     Done(Box<Outcome>, u64),
     SignedOut(Result<(), String>),
+    /// The sync passphrase was set (`true`) or removed.
+    Pass(Result<bool, String>),
     /// Start the Google sign-in (another profile's menu, or the `--sync-signin` start argument).
     SignInRequest,
 }
@@ -48,6 +50,10 @@ pub struct SyncUi {
     signin_error: String,
     /// The tab that shows Google's sign-in page.
     pub signin_tab: Option<u32>,
+    /// Setting the sync passphrase: running, why it failed, how often it worked (closes the form).
+    pass_busy: bool,
+    pass_error: String,
+    pass_done: u64,
     /// Sync at this time (local change or start).
     due: Option<Instant>,
     next: Instant,
@@ -71,6 +77,9 @@ impl SyncUi {
             signin_url: String::new(),
             signin_error: String::new(),
             signin_tab: None,
+            pass_busy: false,
+            pass_error: String::new(),
+            pass_done: 0,
             due: None,
             next: Instant::now() + PERIOD,
             fp: 0,
@@ -179,9 +188,7 @@ impl App {
             sync::applied(&self.data);
         }
         self.sync.fp = self.sync_fingerprint();
-        if sync::now_ms() - self.sync.state.last_sync > START_AFTER {
-            self.sync.due = Some(Instant::now() + Duration::from_secs(5));
-        }
+        self.sync.due = Some(Instant::now() + START_AFTER);
     }
 
     /// Hash of everything that syncs (changes start a sync after [`DEBOUNCE`]).
@@ -197,6 +204,8 @@ impl App {
             for i in look_items(&self.look) {
                 (i.id, i.data.to_string()).hash(&mut h);
             }
+        }
+        if k.settings || k.passwords {
             sync::touched().hash(&mut h);
         }
         if k.home {
@@ -278,6 +287,7 @@ impl App {
             tokens,
             local,
             kinds,
+            pass_set: self.sync.state.pass_set,
             device: self.sync.state.device.clone(),
             profile_suffix: (self.profile.id != crate::profiles::DEFAULT_ID).then(|| self.profile.name.clone()),
         };
@@ -473,7 +483,12 @@ impl App {
                         self.sync.remote = out.remote;
                         self.sync.state.last_sync = sync::now_ms();
                         self.sync.state.error.clear();
-                        let n = out.apply.len();
+                        let n = out.apply.len() + out.pw.applied;
+                        self.sync.state.pass_set &= !out.pw.lost;
+                        self.sync.state.pw_note = out.pw.note();
+                        if out.pw.applied > 0 {
+                            self.pw_job(|w| w.push());
+                        }
                         self.sync.status = match (n, out.skipped_files) {
                             (0, 0) => "Up to date.".into(),
                             (n, 0) => format!("{n} changes from other devices."),
@@ -518,6 +533,26 @@ impl App {
                 }
                 self.sync_refresh();
             }
+            SyncEv::Pass(res) => {
+                self.sync.pass_busy = false;
+                match res {
+                    Ok(set) => {
+                        self.sync.pass_error.clear();
+                        self.sync.pass_done += 1;
+                        self.sync.state.pass_set = set;
+                        self.sync.state.pw_note.clear();
+                        if set {
+                            self.sync.state.kinds.passwords = true;
+                        }
+                        self.sync.state.save(&self.data);
+                        if self.sync.signed_in() {
+                            self.sync.due = Some(Instant::now());
+                        }
+                    }
+                    Err(e) => self.sync.pass_error = e,
+                }
+                self.sync_refresh();
+            }
             SyncEv::SignInRequest => {
                 // Explicit "Link Google account" / "Switch account" from another profile: always
                 // a new sign-in (Google shows the account picker); another account replaces the
@@ -546,7 +581,7 @@ impl App {
     }
 
     /// One sync action from Settings or a menu: `signin`, `external`, `cancel`, `now`, `kind`
-    /// (`ext` = kind, `on`), `signout` (`on` = also delete the Drive data).
+    /// (`ext` = kind, `on`), `pass` (`ext` = new sync passphrase), `passoff`, `signout` (`on` = also delete the Drive data).
     pub fn sync_action(&mut self, k: &str, ext: &str, on: bool) {
         match k {
             "signin" => {
@@ -605,6 +640,7 @@ impl App {
             "now" if self.sync.signed_in() => {
                 if !self.sync.busy {
                     self.sync.state.relink = false;
+                    sync::pw::ask_again();
                     self.sync_start();
                 }
             }
@@ -615,6 +651,37 @@ impl App {
                         self.sync.due = Some(Instant::now() + Duration::from_secs(2));
                     }
                 }
+            }
+            // `ext` = the new passphrase (typed twice, compared in the page).
+            "pass" => {
+                if self.sync.pass_busy {
+                    return;
+                }
+                if let Err(e) = sync::pw::check(ext) {
+                    self.sync.pass_error = e;
+                    return self.sync_refresh();
+                }
+                self.sync.pass_busy = true;
+                self.sync.pass_error.clear();
+                sync::pw::ask_again();
+                let (pass, p) = (crate::vault::Secret::new(ext.to_string()), self.proxy.clone());
+                self.pw_job(move |w| {
+                    // Whoever sets it can read every password from the Drive file.
+                    let r = if w.allowed("sync your saved passwords", false) {
+                        w.vault().and_then(|v| v.set_sync_pass(Some(&pass)).map_err(|e| e.text())).map(|_| true)
+                    } else {
+                        Err("Not confirmed. The sync passphrase was not changed.".into())
+                    };
+                    let _ = p.send_event(crate::Ev::Sync(SyncEv::Pass(r)));
+                });
+            }
+            "passoff" if !self.sync.pass_busy => {
+                self.sync.pass_busy = true;
+                let p = self.proxy.clone();
+                self.pw_job(move |w| {
+                    let r = w.vault().and_then(|v| v.set_sync_pass(None).map_err(|e| e.text())).map(|_| false);
+                    let _ = p.send_event(crate::Ev::Sync(SyncEv::Pass(r)));
+                });
             }
             "signout" if self.sync.signed_in() && !self.sync.busy => {
                 self.sync.busy = true;
@@ -637,6 +704,7 @@ impl App {
             "available": s.api.is_some(), "signedIn": s.signed_in(), "email": s.state.email, "busy": s.busy,
             "signing": s.signing != 0, "lastSync": s.state.last_sync, "status": s.status, "error": s.state.error,
             "relink": s.state.relink, "kinds": s.state.kinds, "signinError": s.signin_error,
+            "pass": s.state.pass_set, "pwNote": s.state.pw_note, "passBusy": s.pass_busy, "passError": s.pass_error, "passDone": s.pass_done,
         })
     }
 

@@ -666,6 +666,7 @@ impl App {
                 .as_array()
                 .map(|a| {
                     a.iter()
+                        .chain(&crate::torrents::list())
                         .filter(|i| i["incognito"] != true && matches!(i["status"].as_str(), Some("queued" | "running" | "paused")))
                         .map(|i| json!({"id": i["id"], "name": i["name"], "status": i["status"], "done": i["done"], "total": i["total"], "speed": i["speed"], "eta": i["eta"]}))
                         .collect()
@@ -781,6 +782,7 @@ impl App {
             return;
         }
         match m.k.as_str() {
+            "type" if self.tabs.get(self.active).is_some_and(|t| t.id == tab) && m.data.chars().count() <= 2 => self.focus_address(&m.data),
             "ready" => {
                 self.home.sent.clear();
                 self.home_weather();

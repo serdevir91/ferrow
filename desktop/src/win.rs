@@ -135,7 +135,7 @@ pub fn follow(wv: &wry::WebView, id: u32, proxy: &tao::event_loop::EventLoopProx
     use crate::{nav::NavEv, Ev};
     use webview2_com::{ContainsFullScreenElementChangedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler};
     let core = wv.webview();
-    let (p1, p2, p3) = (proxy.clone(), proxy.clone(), proxy.clone());
+    let (p1, p2, p3, p4) = (proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone());
     let mut token = 0i64;
     // SAFETY: UI thread, live view; WebView2 keeps the handlers for the life of the view.
     unsafe {
@@ -147,6 +147,23 @@ pub fn follow(wv: &wry::WebView, id: u32, proxy: &tao::event_loop::EventLoopProx
                 if !new.as_bool() {
                     core.Source(&mut uri)?;
                     let _ = p1.send_event(Ev::Nav(NavEv::Address(id, take_pwstr(uri))));
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+        // Without this WebView2 asks Windows for a torrent app.
+        let _ = core.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                let uri = take_pwstr(uri);
+                if crate::torrents::is_link(&uri) {
+                    let mut user = BOOL(0);
+                    args.IsUserInitiated(&mut user)?;
+                    args.SetCancel(true)?;
+                    let _ = p4.send_event(Ev::Nav(NavEv::App(uri, id, user.as_bool())));
                 }
                 Ok(())
             })),

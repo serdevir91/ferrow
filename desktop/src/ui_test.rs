@@ -3,6 +3,7 @@
 //! `<data>/ui-test` is read and deleted, one command per line:
 //! `ui <JSON>` (toolbar message), `bar-js <JS>` / `menu <JS>` / `settings-js <JS>` (run in that page),
 //! `settings [section]`, `pointer x,y` (right-click menus open there, CSS px in the toolbar view),
+//! `dl-js <JS>` (downloads panel and page), `get bar|panel|tab|settings <JS>` (its value as JSON in `<data>/ui-out`),
 //! `key <command>` (`nav.rs`), `hold` (menus stay open while the window is not active), `size w,h` (main window).
 
 use std::sync::OnceLock;
@@ -29,6 +30,23 @@ impl App {
             match cmd {
                 "ui" => self.on_ui(arg),
                 "bar-js" => drop(self.ui.evaluate_script(arg)),
+                "dl-js" => self.downloads_js(arg),
+                "get" => {
+                    let (from, js) = arg.split_once(' ').unwrap_or((arg, ""));
+                    let view = match from {
+                        "bar" => Some(&self.ui),
+                        "panel" => self.views.panel.as_ref(),
+                        _ => self.active_view(),
+                    };
+                    let out = self.data.join("ui-out");
+                    if let ("settings", Some(w)) = (from, &self.settings) {
+                        w.get(js, out);
+                        continue;
+                    }
+                    if let Some(v) = view {
+                        let _ = v.evaluate_script_with_callback(js, move |r| drop(std::fs::write(&out, r)));
+                    }
+                }
                 "menu" => {
                     if let Some(p) = &self.popup {
                         p.eval(arg);

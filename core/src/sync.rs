@@ -564,5 +564,7 @@ fn error_json(e: &SyncError) -> String {
     json!({"error": e.code(), "message": e.to_string()}).to_string()
 }
 
+pub mod sealed;
+
 #[cfg(test)]
 mod tests;

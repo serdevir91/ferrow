@@ -8,3 +8,13 @@ codegen-units = 1
 opt-level = 3
 panic = "abort"
 strip = true
+
+# Key derivation is made to be slow; without this it takes seconds in debug builds and tests.
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3

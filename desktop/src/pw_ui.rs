@@ -103,6 +103,10 @@ pub enum PwEv {
     /// A Ferrow backup with passwords: (file, the last passphrase was wrong).
     NeedPass(PathBuf, bool),
     ImportDone,
+    /// Payment cards and addresses (`forms_ui.rs`).
+    Form(crate::forms_ui::FormEv),
+    /// Answer to a passkey request: (tab, origin, request, answer, the user refused).
+    Passkey(u32, String, u32, Value, bool),
 }
 
 impl std::fmt::Debug for PwEv {
@@ -135,6 +139,10 @@ struct TabPw {
     typed: Option<Pending>,
     ask: Option<Pending>,
     note: Option<(String, Instant)>,
+    /// Refused passkey prompts on this page.
+    pk_no: u32,
+    /// A passkey request of this tab is being answered.
+    pk_busy: bool,
 }
 
 #[derive(Default)]
@@ -164,30 +172,31 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 static JOBS: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
 
-struct Worker {
+pub struct Worker {
     data: PathBuf,
     vault: Option<Vault>,
     proxy: EventLoopProxy<Ev>,
-    window: isize,
+    pub window: isize,
     checked: Option<Instant>,
 }
 
 impl Worker {
-    fn send(&self, e: PwEv) {
+    pub fn send(&self, e: PwEv) {
         let _ = self.proxy.send_event(Ev::Pw(e));
     }
 
-    fn vault(&mut self) -> Result<&mut Vault, String> {
+    pub fn vault(&mut self) -> Result<&mut Vault, String> {
         if self.vault.is_none() {
             let v = Vault::open(&self.data, secure::keys(&self.data))?;
             ENABLED.store(v.enabled(), Ordering::Relaxed);
+            crate::forms_ui::opened(&v);
             self.vault = Some(v);
         }
         Ok(self.vault.as_mut().expect("opened above"))
     }
 
     /// Asks who is at the computer, unless that was answered a moment ago (`fresh` always asks).
-    fn allowed(&mut self, why: &str, fresh: bool) -> bool {
+    pub fn allowed(&mut self, why: &str, fresh: bool) -> bool {
         if !fresh && self.checked.is_some_and(|t| t.elapsed() < CHECK_FOR) {
             return true;
         }
@@ -197,17 +206,20 @@ impl Worker {
     }
 
     /// Sends the Passwords page its list (no passwords, no key needed).
-    fn push(&mut self) {
-        let v = match self.vault() {
+    pub fn push(&mut self) {
+        let forms = crate::forms_ui::page_state(self);
+        let mut v = match self.vault() {
             Ok(v) => match v.rows() {
                 Ok(rows) => json!({
                     "rows": rows.iter().map(|r| json!({"id": r.id, "host": vault::host(&r.origin), "origin": r.origin, "username": r.username, "changed": r.changed, "used": r.used})).collect::<Vec<_>>(),
+                    "passkeys": v.passkeys(None).unwrap_or_default().iter().map(|p| json!({"id": p.id, "host": p.rp, "username": p.name, "created": p.created})).collect::<Vec<_>>(),
                     "enabled": v.enabled(), "never": v.never(),
                 }),
                 Err(e) => json!({"error": e}),
             },
             Err(e) => json!({"error": e}),
         };
+        v["forms"] = forms;
         self.send(PwEv::State(v));
     }
 
@@ -237,7 +249,9 @@ impl Worker {
         let logins = std::mem::take(&mut d.logins);
         let pw = (!logins.is_empty()).then(|| {
             self.send(PwEv::Progress(format!("Saving {} passwords…", logins.len())));
-            self.vault()?.import(&logins)
+            let r = self.vault()?.import(&logins);
+            crate::sync::touch();
+            r
         });
         self.send(PwEv::Read(name, Box::new(d), pw));
     }
@@ -281,7 +295,7 @@ fn live_origin(v: &WebView) -> Option<String> {
 }
 
 /// Test runs only: menu ids to pick instead of showing the native menu (`FERROW_MENU=pw:fill,pw:save`).
-fn test_menu() -> Option<String> {
+pub fn test_menu() -> Option<String> {
     secure::testing().then(|| std::env::var("FERROW_MENU").ok()).flatten()
 }
 
@@ -296,7 +310,7 @@ pub fn init(app: &App) {
 }
 
 impl App {
-    fn pw_job(&self, f: impl FnOnce(&mut Worker) + Send + 'static) {
+    pub fn pw_job(&self, f: impl FnOnce(&mut Worker) + Send + 'static) {
         let mut tx = JOBS.lock().unwrap_or_else(|e| e.into_inner());
         let tx = tx.get_or_insert_with(|| {
             let (tx, rx) = mpsc::channel::<Job>();
@@ -319,8 +333,22 @@ impl App {
         let _ = tx.send(Box::new(f));
     }
 
+    /// Passkey prompts the user refused since this tab's page loaded; `add` counts one more.
+    pub fn pk_refused(&self, tab: u32, add: bool) -> u32 {
+        with(|s| {
+            let t = s.tabs.entry(tab).or_default();
+            t.pk_no += add as u32;
+            t.pk_no
+        })
+    }
+
+    /// Sets whether a passkey request of this tab is open; answers what it was before.
+    pub fn pk_busy(&self, tab: u32, on: bool) -> bool {
+        with(|s| std::mem::replace(&mut s.tabs.entry(tab).or_default().pk_busy, on))
+    }
+
     /// The tab's webview and the origin it shows now; None for incognito, sleeping or Ferrow pages.
-    fn pw_tab(&self, tab: u32) -> Option<(&WebView, String)> {
+    pub fn pw_tab(&self, tab: u32) -> Option<(&WebView, String)> {
         let t = self.tabs.get(self.index_of(tab)?).filter(|t| !t.private)?;
         let v = t.view.as_ref()?;
         Some((v, live_origin(v)?))
@@ -392,8 +420,19 @@ impl App {
         }
     }
 
+    /// Something of the user's was put into the page (or, `false`, it was not after all).
+    pub fn pw_mark_filled(&self, tab: u32, on: bool) {
+        with(|s| {
+            let t = s.tabs.entry(tab).or_default();
+            t.filled = on.then_some(t.load);
+        });
+    }
+
     /// A page load started or finished in a tab.
     pub fn pw_load(&self, tab: u32, finished: bool) {
+        if !finished {
+            self.form_load(tab);
+        }
         with(|s| {
             s.tabs.retain(|id, _| self.index_of(*id).is_some());
             let t = s.tabs.entry(tab).or_default();
@@ -407,6 +446,7 @@ impl App {
                 t.origin.clear();
                 t.new_field = false;
                 t.opened = false;
+                t.pk_no = 0;
             }
         });
     }
@@ -419,8 +459,9 @@ impl App {
     /// Toolbar key for the active tab: a question, a short message, or saved logins for the page.
     pub fn pw_chip(&self) -> Value {
         let Some(t) = self.tabs.get(self.active).filter(|t| !t.private) else { return Value::Null };
+        let form = self.form_chip(t.id);
         with(|s| {
-            let Some(p) = s.tabs.get_mut(&t.id) else { return Value::Null };
+            let p = s.tabs.entry(t.id).or_default();
             if p.ask.as_ref().is_some_and(|a| a.at.elapsed() > ASK_FOR) {
                 p.ask = None;
             }
@@ -434,8 +475,11 @@ impl App {
                 let title = format!("{} on {}", if a.user.is_empty() { "Login" } else { a.user.as_str() }, vault::host(&a.origin));
                 return json!({"text": if a.update { "Update password?" } else { "Save password?" }, "title": title, "ask": true});
             }
+            if let Some((text, title, true)) = &form {
+                return json!({"text": text, "title": title, "ask": true});
+            }
             if p.offers.is_empty() && !p.new_field {
-                return Value::Null;
+                return form.map_or(Value::Null, |(text, title, ask)| json!({"text": text, "title": title, "ask": ask}));
             }
             let title = match p.offers.len() {
                 0 => "Passwords: use a strong password".into(),
@@ -478,7 +522,8 @@ impl App {
                 }
             }
         });
-        lines.push(item("pw:page".into(), "Manage passwords…"));
+        lines.extend(self.form_lines(id, &origin));
+        lines.push(item("pw:page".into(), "Passwords, cards and addresses…"));
         match test_menu() {
             None => self.show_menu("pw", anchor, lines, Value::Null),
             Some(pick) => {
@@ -494,6 +539,9 @@ impl App {
     /// A pick from [`App::pw_menu`] (id without `pw:`).
     pub fn on_pw_menu(&mut self, rest: &str) {
         let Some(tab) = self.tabs.get(self.active).map(|t| t.id) else { return };
+        if self.on_form_menu(tab, rest) {
+            return;
+        }
         let take = || with(|s| s.tabs.get_mut(&tab).and_then(|t| t.ask.take()));
         match rest {
             "page" => self.open_page(PASSWORDS),
@@ -504,6 +552,7 @@ impl App {
                 if let Some(a) = take() {
                     self.pw_job(move |w| {
                         let r = w.vault().and_then(|v| v.save(&a.origin, &a.user, &a.pass));
+                        crate::sync::touch();
                         w.send(PwEv::Note(tab, match r {
                             Ok(_) => if a.update { "Password updated".into() } else { "Password saved".into() },
                             Err(e) => e,
@@ -577,6 +626,8 @@ impl App {
 
     pub fn on_pw_ev(&mut self, ev: PwEv) {
         match ev {
+            PwEv::Form(e) => self.on_form_ev(e),
+            PwEv::Passkey(tab, origin, id, out, said_no) => self.on_pk_done(tab, &origin, id, &out, said_no),
             PwEv::State(v) => {
                 with(|s| s.page = v);
                 self.pw_push();
@@ -703,7 +754,7 @@ impl App {
     }
 
     /// Runs a script in the open tab that shows `page` (never in another page).
-    fn pw_eval(&self, page: &str, js: &str) {
+    pub fn pw_eval(&self, page: &str, js: &str) {
         for t in self.tabs.iter().filter(|t| !t.private) {
             if let Some(v) = t.view.as_ref().filter(|v| shows(v, page)) {
                 let _ = v.evaluate_script(js);
@@ -737,6 +788,9 @@ impl App {
     fn on_pw_page(&mut self, m: &Msg) {
         let id = m.id as i64;
         with(|s| s.status.clear());
+        if m.k.starts_with("form") {
+            return self.on_form_page(m);
+        }
         match m.k.as_str() {
             "ready" => {
                 self.pw_job(|w| w.push());
@@ -762,9 +816,17 @@ impl App {
                     if let Err(e) = w.vault().and_then(|v| if v.check() == Err(KeyError::Missing) { v.reset() } else { Ok(()) }) {
                         w.send(PwEv::Status(e));
                     }
+                    crate::sync::pw::replaced();
+                    crate::sync::touch();
                     w.push();
                 });
             }
+            "pkDelete" => self.pw_job(move |w| {
+                if let Err(e) = w.vault().and_then(|v| v.passkey_delete(id)) {
+                    w.failed(e);
+                }
+                w.push();
+            }),
             "show" | "edit" | "copy" => {
                 let k = m.k.clone();
                 self.pw_job(move |w| {
@@ -791,6 +853,7 @@ impl App {
                         return w.send(PwEv::Status("Not confirmed.".into()));
                     }
                     let r = w.vault().and_then(|v| if add { v.save(&url, &user, &pass).map(|_| ()) } else { v.update(id, &user, Some(&pass)) });
+                    crate::sync::touch();
                     match r {
                         Ok(()) => w.send(PwEv::Status("Saved.".into())),
                         Err(e) => w.failed(e),
@@ -802,6 +865,7 @@ impl App {
                 if let Err(e) = w.vault().and_then(|v| v.delete(id)) {
                     w.send(PwEv::Status(e));
                 }
+                crate::sync::touch();
                 w.push();
             }),
             "export" => self.pw_job(|w| {

@@ -97,6 +97,10 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
 #syncacct b{font-weight:600}
 #syncline{color:var(--muted);font-size:13px;min-height:1.3em;margin:8px 0 0}
 #syncline.err{color:#d93a49}
+#syncpass{margin:12px 0 0;padding-top:12px;border-top:1px solid var(--line)}
+#syncpass p{margin:0 0 8px;font-size:14px}#syncpass p.err{color:#d93a49}#syncpass p.err:empty{display:none}
+#spform input{display:block;width:100%;max-width:380px;height:36px;margin:0 0 8px;padding:0 12px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit}
+#syncpass{padding-bottom:12px}#syncpass .hint{margin:10px 0 0}
 .errcard{display:flex;align-items:flex-start;gap:10px;margin:10px 0 0;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,#ff4d5e 11%,transparent);border:1px solid color-mix(in srgb,#ff4d5e 34%,transparent)}
 .errcard svg{width:18px;height:18px;flex:none;color:#e5484d;margin-top:1px}
 .errcard span{flex:1;min-width:0;color:var(--fg);font-size:14px;line-height:1.4}
@@ -147,7 +151,7 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
 </section>
 <section id="sync">
   <h2>Sync</h2>
-  <p>Bookmarks, history, notes, open tabs, the new tab page and settings of this profile on all your devices with Ferrow, through your Google account. The data goes to a "Ferrow Sync" folder in your own Google Drive; Ferrow can only see the files it made there.</p>
+  <p>Bookmarks, history, notes, open tabs, the new tab page, settings, passwords, cards and addresses of this profile on all your devices with Ferrow, through your Google account. The data goes to a "Ferrow Sync" folder in your own Google Drive; Ferrow can only see the files it made there.</p>
   <p id="syncna" style="display:none">Sync is not available in this build.</p>
   <div id="syncoff">
     <div id="syncsignin"><button class="gbtn" id="syncin"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.2C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 6.9l7.4 5.8c4.3-4 6.9-9.9 6.9-17.2z"/><path fill="#FBBC05" d="M10.5 28.7c-.5-1.4-.8-3-.8-4.7s.3-3.2.8-4.7l-7.9-6.2C.9 16.5 0 20.1 0 24s.9 7.5 2.6 10.9l7.9-6.2z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.4-5.8c-2.1 1.4-4.8 2.3-8.5 2.3-6.3 0-11.6-4.2-13.5-10l-7.9 6.2C6.6 42.6 14.6 48 24 48z"/></svg>Sign in with Google</button>
@@ -162,6 +166,19 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
       <label><input type="checkbox" value="tabs">Open tabs</label>
       <label><input type="checkbox" value="home">New tab page</label>
       <label><input type="checkbox" value="settings">Settings</label>
+      <label><input type="checkbox" value="passwords">Passwords</label>
+      <label><input type="checkbox" value="forms">Cards and addresses</label>
+    </div>
+    <div id="syncpass">
+      <p id="spstate"></p>
+      <div class="row" id="spbtns"><button class="small" id="spset">Set sync passphrase</button><button class="ghost small" id="spoff">Remove</button></div>
+      <form id="spform" style="display:none">
+        <input type="password" id="sp1" placeholder="Sync passphrase, at least 8 characters" aria-label="Sync passphrase" autocomplete="new-password">
+        <input type="password" id="sp2" placeholder="Repeat passphrase" aria-label="Repeat passphrase" autocomplete="new-password">
+        <div class="row"><button class="small" id="spsave">Save</button><button type="button" class="ghost small" id="spcancel">Cancel</button></div>
+        <p class="hint">Use the same passphrase on every device (Android: Settings, Sync, Set sync passphrase). It encrypts your passwords, cards and addresses on this computer before they go to Google Drive. Ferrow cannot recover a forgotten passphrase.</p>
+      </form>
+      <p id="sperr" class="err"></p>
     </div>
     <p class="hint" style="margin:0">New tab page: shortcuts, widgets, background picture and to-dos. Settings: look, theme and accent (shared with Android), sidebar, web panels, downloads, sites where passwords are never saved, and Chrome Web Store extensions (other devices offer them on the Extensions page). Tabs from your other devices are in the History panel. Incognito tabs and Ferrow's own pages never sync.</p>
     <div id="syncout"><button class="ghost small" id="syncoutbtn">Sign out</button><label><input type="checkbox" id="syncdel">Also delete Ferrow Sync data from Google Drive</label></div>
@@ -169,7 +186,6 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
   </div>
   <div id="syncline"></div>
   <div class="errcard" id="syncerr" style="display:none"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg><span id="syncerrtext"></span><button class="small" id="syncretry">Try again</button></div>
-  <p class="hint">Passwords do not sync on Windows and macOS yet. They stay on this computer.</p>
 </section>
 <section data-page="passwords">
   <h2>Passwords</h2>
@@ -563,7 +579,47 @@ document.getElementById('syncext').onclick = () => smsg('external');
 document.getElementById('synccancel').onclick = () => smsg('cancel');
 document.getElementById('syncnow').onclick = () => smsg('now');
 document.getElementById('syncretry').onclick = () => smsg('retry');
-document.getElementById('synckinds').addEventListener('change', e => { if (e.target.matches('input')) smsg('kind', {ext: e.target.value, on: e.target.checked}); });
+document.getElementById('synckinds').addEventListener('change', e => { if (!e.target.matches('input')) return; smsg('kind', {ext: e.target.value, on: e.target.checked}); if (/^(passwords|forms)$/.test(e.target.value) && e.target.checked && !passSet) passForm(true); });
+// Sync passphrase: typed twice, sent once; the fields are emptied as soon as they are used.
+let passSet = false, passDone = 0;
+function passForm(on) {
+  show(byId('spform'), on);
+  show(byId('spbtns'), !on);
+  byId('sp1').value = byId('sp2').value = '';
+  byId('sperr').textContent = '';
+  if (on) byId('sp1').focus();
+}
+byId('spset').onclick = () => passForm(true);
+byId('spcancel').onclick = () => passForm(false);
+byId('spform').onsubmit = e => {
+  e.preventDefault();
+  const a = byId('sp1').value, b = byId('sp2').value;
+  const bad = [...a].length < 8 ? 'Use at least 8 characters.' : a !== b ? 'The two passphrases differ.' : '';
+  byId('sperr').textContent = bad;
+  if (!bad) smsg('pass', {ext: a});
+};
+byId('spoff').onclick = () => {
+  const b = byId('spoff');
+  if (b.classList.toggle('danger')) {
+    b.textContent = 'Click again: passwords stop syncing here';
+    setTimeout(() => { b.classList.remove('danger'); b.textContent = 'Remove'; }, 4000);
+  } else {
+    b.textContent = 'Remove';
+    smsg('passoff');
+  }
+};
+function renderPass(y) {
+  if (y.passDone !== passDone) { passDone = y.passDone; passForm(false); }
+  passSet = !!y.pass;
+  show(byId('syncpass'), !!(y.kinds.passwords || y.kinds.forms));
+  byId('spstate').textContent = y.pwNote || (passSet ? 'Passwords, cards and addresses are encrypted with your sync passphrase before they leave this computer.' : 'Passwords, cards and addresses do not sync yet. Set a sync passphrase to start.');
+  byId('spstate').classList.toggle('err', !!y.pwNote);
+  byId('spset').textContent = passSet ? 'Change sync passphrase' : 'Set sync passphrase';
+  show(byId('spoff'), passSet);
+  byId('spsave').disabled = !!y.passBusy;
+  byId('spsave').textContent = y.passBusy ? 'Confirm…' : 'Save';
+  if (y.passError) byId('sperr').textContent = y.passError;
+}
 document.getElementById('syncdel').onchange = e => { show(byId('syncdelhint'), e.target.checked); };
 const outBtn = document.getElementById('syncoutbtn');
 outBtn.onclick = () => {
@@ -596,6 +652,7 @@ function renderSync(y) {
   $('syncnow').textContent = y.busy ? 'Syncing…' : 'Sync now';
   $('syncoutbtn').disabled = y.busy;
   $('synckinds').querySelectorAll('input').forEach(i => { i.checked = !!y.kinds[i.value]; });
+  renderPass(y);
   // Status line: what is going on. Errors: a card in plain words with one "Try again".
   let t = y.status || '';
   if (y.signedIn && !y.busy && !y.error) t = (y.lastSync ? `Last sync ${ago(y.lastSync)}.` : 'Not synced yet.') + (t ? ' ' + t : '');

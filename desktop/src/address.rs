@@ -84,6 +84,9 @@ pub fn normalize(input: &str, template: &str) -> Option<String> {
     if !t.contains(char::is_whitespace) && (low.starts_with("about:") || low.starts_with("mailto:") || low.starts_with("tel:")) {
         return Some(t.to_string());
     }
+    if low.starts_with("magnet:?") {
+        return Some(t.replace(' ', "%20"));
+    }
     if low.split_once("://").is_some_and(|(s, _)| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))) {
         return Some(t.replace(' ', "%20"));
     }

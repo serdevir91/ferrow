@@ -24,6 +24,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferrow_core::download::{Config, Manager, Request, Status, unique_path};
 use serde_json::{Value, json};
 
+use crate::torrents;
+
 static MGR: OnceLock<Manager> = OnceLock::new();
 static SETTINGS: OnceLock<PathBuf> = OnceLock::new();
 static UA: Mutex<String> = Mutex::new(String::new());
@@ -93,6 +95,7 @@ pub fn init(data: &Path) {
     let settings = data.join("downloads.json");
     let cfg = load_config(&settings);
     let _ = SETTINGS.set(settings);
+    torrents::init(data, cfg.dir.clone());
     let m = Manager::new(&data.join("downloads"), cfg);
     m.resume_all();
     let _ = MGR.set(m);
@@ -114,6 +117,7 @@ pub fn shutdown() {
     if let Some(m) = mgr() {
         m.shutdown(Duration::from_millis(1500));
     }
+    torrents::shutdown();
 }
 
 /// Files the webviews are saving themselves: address, file.
@@ -131,6 +135,9 @@ pub fn saved_by_webview(url: &str, path: Option<PathBuf>) {
 
 /// The file a click on Open would run as a program, for the question before it (`App::on_dl`).
 pub fn program(k: &str, data: &str) -> Option<PathBuf> {
+    if let Some(p) = torrents::program(k, data) {
+        return Some(p);
+    }
     let it = mgr().filter(|_| k == "open")?.item(data.parse().ok()?)?;
     (it.status == Status::Done && it.exists && ferrow_core::download::runs_code(&it.path)).then_some(it.path)
 }
@@ -248,19 +255,20 @@ fn cookies(view: &wry::WebView, url: &str, done: impl FnOnce(String) + 'static) 
     }
 }
 
-/// Toolbar badge: downloads queued or running and their combined progress (0..1, -1 unknown).
+/// Toolbar badge: downloads and torrents queued or running and their combined progress (0..1, -1 unknown).
 pub fn badge() -> Value {
     let Some(m) = mgr() else { return json!({"active": 0, "progress": -1}) };
     let items = m.list();
     let active: Vec<_> = items.iter().filter(|i| matches!(i.status, Status::Queued | Status::Running)).collect();
-    let known = !active.is_empty() && active.iter().all(|i| i.total > 0);
+    let (torrents, done, total) = torrents::active();
+    let known = active.len() + torrents > 0 && active.iter().all(|i| i.total > 0);
     let progress = if known {
-        let (d, t) = active.iter().fold((0u64, 0u64), |(d, t), i| (d + i.done, t + i.total as u64));
+        let (d, t) = active.iter().fold((done, total), |(d, t), i| (d + i.done, t + i.total as u64));
         d as f64 / t.max(1) as f64
     } else {
         -1.0
     };
-    json!({"active": active.len(), "progress": progress})
+    json!({"active": active.len() + torrents, "progress": progress})
 }
 
 /// Engine items with the averaged speed and time left.
@@ -295,15 +303,19 @@ pub fn state() -> Value {
     })
 }
 
-/// [`state`] plus the cancelled downloads of this session, newest first: what the pages show.
+/// [`state`] plus torrents and the cancelled downloads of this session, newest first: what the pages show.
 pub fn view_state() -> Value {
     let mut s = state();
     let ghosts = CANCELLED.lock().map(|c| c.clone()).unwrap_or_default();
-    if let (Some(items), false) = (s["items"].as_array_mut(), ghosts.is_empty()) {
+    let torrents = torrents::list();
+    s["torrents"] = torrents::settings();
+    if let (Some(items), false) = (s["items"].as_array_mut(), ghosts.is_empty() && torrents.is_empty()) {
         // A cancelled download may still be listed while its worker stops: show the ghost only.
         items.retain(|v| !ghosts.iter().any(|g| g["id"].as_str().and_then(|g| g.strip_prefix('c')) == v["id"].as_str()));
         items.extend(ghosts);
-        items.sort_by_key(|v| std::cmp::Reverse(v["created"].as_u64().unwrap_or(0)));
+        items.extend(torrents);
+        // Torrents that wait for an answer come first.
+        items.sort_by_key(|v| std::cmp::Reverse((v["kind"] == "add", v["created"].as_u64().unwrap_or(0))));
     }
     s
 }
@@ -333,7 +345,7 @@ pub fn kick() {
 /// How long the push thread sleeps before the next [`poll`].
 pub fn interval() -> Duration {
     let fast = FAST_UNTIL.lock().ok().and_then(|f| *f).is_some_and(|t| Instant::now() < t);
-    let active = mgr().is_some_and(|m| m.active_count() > 0);
+    let active = mgr().is_some_and(|m| m.active_count() > 0) || torrents::active().0 > 0;
     if fast || active { FAST } else { IDLE }
 }
 
@@ -343,12 +355,14 @@ pub struct Changed {
     pub state: Option<String>,
     /// The number of active downloads changed (toolbar badge and ring).
     pub badge: bool,
+    /// A `.torrent` file was downloaded and opened.
+    pub torrent: bool,
 }
 
 /// Samples speeds and returns the page state when it differs from the last push. Runs on the
 /// push thread (engine and statics are thread-safe).
 pub fn poll() -> Changed {
-    let Some(m) = mgr() else { return Changed { state: None, badge: false } };
+    let Some(m) = mgr() else { return Changed { state: None, badge: false, torrent: false } };
     let now = Instant::now();
     let list = m.list();
     if let Ok(mut g) = SPEEDS.lock() {
@@ -359,19 +373,20 @@ pub fn poll() -> Changed {
             sp.last = sp.add(now, i.done).or(sp.last);
         }
     }
-    let active = list.iter().filter(|i| matches!(i.status, Status::Queued | Status::Running)).count();
+    let torrent = torrents::watch(&list);
+    let active = list.iter().filter(|i| matches!(i.status, Status::Queued | Status::Running)).count() + torrents::active().0;
     let text = view_state().to_string();
-    let Ok(mut p) = PUSHED.lock() else { return Changed { state: None, badge: false } };
+    let Ok(mut p) = PUSHED.lock() else { return Changed { state: None, badge: false, torrent } };
     let badge = p.1 != active;
     p.1 = active;
     if p.0 == text {
-        return Changed { state: None, badge };
+        return Changed { state: None, badge, torrent };
     }
     p.0 = text.clone();
-    Changed { state: Some(text), badge }
+    Changed { state: Some(text), badge, torrent }
 }
 
-fn note(s: impl Into<String>) {
+pub fn note(s: impl Into<String>) {
     if let Ok(mut n) = NOTE.lock() {
         *n = s.into();
     }
@@ -381,6 +396,9 @@ fn note(s: impl Into<String>) {
 pub fn ipc(k: &str, data: &str) {
     let Some(m) = mgr() else { return };
     kick();
+    if torrents::ipc(k, data) {
+        return;
+    }
     // Cancelled downloads of this session: "c<id>".
     let ghost = data.len() > 1 && data.starts_with('c') && data[1..].bytes().all(|b| b.is_ascii_digit());
     if ghost && matches!(k, "remove" | "cancel" | "retry" | "resume") {
@@ -429,12 +447,16 @@ pub fn ipc(k: &str, data: &str) {
         "hash" => m.hash(id),
         "clear" => {
             m.clear_finished();
+            torrents::clear();
             if let Ok(mut c) = CANCELLED.lock() {
                 c.clear();
             }
         }
         "open" | "reveal" => {
             if let Some(it) = m.item(id).filter(|i| i.status == Status::Done && i.exists) {
+                if k == "open" && torrents::is_file(&it.path) {
+                    return torrents::add_file(&it.path, it.incognito);
+                }
                 open_path(&it.path, k == "reveal");
             } else {
                 note("The file is no longer there.");
@@ -461,6 +483,7 @@ pub fn ipc(k: &str, data: &str) {
                 note(format!("Cannot use this folder: {e}"));
                 return;
             }
+            torrents::set_dir(&dir);
             let cfg = Config { dir, ..m.config() };
             m.set_config(cfg.clone());
             save_config(&cfg);

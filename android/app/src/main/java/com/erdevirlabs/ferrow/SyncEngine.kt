@@ -32,6 +32,10 @@ object SyncKinds {
     const val SITE = "site"
     const val SCRIPT = "script"
     const val EXTENSION = "extension"
+    /** Toggle: payment cards and addresses. */
+    const val FORMS = "forms"
+    /** Record kinds of [FORMS]: each record is encrypted by itself (`ferrow_core::sync::sealed`), so a device without the passphrase passes them on. */
+    val SEALED = listOf("card", "address")
     /** Toggle (not a record kind): new tab page and to-dos. */
     const val HOME_PAGE = "homepage"
     /** Toggle: settings, site lists, scripts, extensions. */
@@ -79,6 +83,11 @@ interface SyncLocal {
     /** Echo state of the items (`items::State` JSON). */
     fun itemState(): String = "{}"
     fun saveItemState(s: String) {}
+
+    /** Cards and addresses: {"local":[form],"have":[key],"reseal"} (`sealed_json`). */
+    fun sealed(): JSONObject = JSONObject()
+    /** Applies {"put","delete","locked","have"}; a form that no longer is as in [before] was changed meanwhile and stays. */
+    fun applySealed(settled: JSONObject, before: JSONArray) {}
 }
 
 interface SyncShadowStore {
@@ -106,7 +115,7 @@ class SyncRecord(val kind: String, val id: String, val updated: Long, val delete
 class SyncConfig(
     val me: String,
     val name: String,
-    /** Enabled kinds among [SyncKinds.KNOWN]. "password" only counts with a [passphrase]. */
+    /** Enabled kinds among [SyncKinds.KNOWN] and the toggles. "password" only counts with a [passphrase]. */
     val kinds: Set<String>,
     val passphrase: String?,
     val platform: String = "android",
@@ -135,10 +144,17 @@ class SyncRun(
     private val merge: (String, Array<ByteArray>, String, Long, String?) -> String = Native::syncMerge,
     private val encode: (String, String?) -> ByteArray? = Native::syncEncode,
     private val items: (String) -> String = Native::syncItems,
+    private val sealed: (String) -> String = Native::syncSealed,
 ) {
     private fun call(req: JSONObject): JSONObject {
         val o = JSONObject(items(req.toString()))
         if (o.has("error")) throw IllegalStateException("sync items: ${o.optString("error")}")
+        return o
+    }
+
+    private fun callSealed(req: JSONObject): JSONObject {
+        val o = JSONObject(sealed(req.toString()))
+        if (o.has("error")) throw IllegalStateException("sync forms: ${o.optString("error")}")
         return o
     }
 
@@ -163,9 +179,10 @@ class SyncRun(
         val ik = SyncKinds.items(cfg.kinds)
         // Item kinds of a toggle that is off: not sent, not taken, their shadow rows kept as they are, so
         // turning the toggle on again diffs the unchanged stores against the old shadow (no false deletions).
-        val off = SyncKinds.ITEMS - ik.toSet()
+        val sk = if (SyncKinds.FORMS in cfg.kinds) SyncKinds.SEALED else emptyList()
+        val off = SyncKinds.ITEMS + SyncKinds.SEALED - ik.toSet() - sk.toSet()
         val itemRows = old.values.filter { it.kind in ik }
-        val records = SyncEngine.localRecords(items, old.filterValues { it.kind !in ik && it.kind !in off }, kinds, cfg.me, now)
+        val records = SyncEngine.localRecords(items, old.filterValues { it.kind !in ik && it.kind !in sk && it.kind !in off }, kinds, cfg.me, now)
         val state = try { JSONObject(local.itemState()) } catch (e: Exception) { JSONObject() }
         var home: JSONObject? = null
         var pic: Pair<String, ByteArray>? = null
@@ -180,6 +197,14 @@ class SyncRun(
             val req = JSONObject().put("op", "diff").put("kinds", JSONArray(ik)).put("state", state).put("home", home ?: JSONObject.NULL)
                 .put("items", src.optJSONArray("items") ?: JSONArray()).put("shadow", rows(itemRows)).put("owned", JSONArray(SyncKinds.OWNED)).put("now", now)
             val out = call(req).getJSONArray("records")
+            for (i in 0 until out.length()) localArr.put(out.get(i))
+        }
+        val forms = if (sk.isEmpty()) null else local.sealed()
+        val formRows = forms?.optJSONArray("local") ?: JSONArray()
+        if (forms != null) {
+            val out = callSealed(JSONObject().put("op", "prepare").put("pass", pass ?: JSONObject.NULL).put("local", formRows)
+                .put("shadow", rows(old.values.filter { it.kind in sk })).put("have", forms.optJSONArray("have") ?: JSONArray())
+                .put("reseal", forms.optBoolean("reseal")).put("now", now)).getJSONArray("records")
             for (i in 0 until out.length()) localArr.put(out.get(i))
         }
         val localJson = localArr.toString()
@@ -198,7 +223,9 @@ class SyncRun(
             }
         }
 
-        val lids = if (apply.isEmpty()) emptyMap() else local.apply(apply.filter { it.kind !in ik }, pwKey)
+        val lids = if (apply.isEmpty()) emptyMap() else local.apply(apply.filter { it.kind !in ik && it.kind !in sk }, pwKey)
+        if (forms != null) local.applySealed(callSealed(JSONObject().put("op", "settle").put("pass", pass ?: JSONObject.NULL).put("local", formRows)
+            .put("merged", recs(upload.filter { it.kind in sk } + apply.filter { it.kind in sk && it.deleted }))), formRows)
         if (ik.isNotEmpty()) {
             val itemApply = apply.filter { it.kind in ik }
             val after = recs(upload.filter { it.kind in ik })

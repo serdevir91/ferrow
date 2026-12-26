@@ -169,7 +169,11 @@ impl App {
                     self.open_quiet(&url, private);
                 }
             }
-            NavEv::App(url, tab, clicked) => self.other_app_link(url, tab, clicked),
+            NavEv::App(url, tab, clicked) => {
+                if !self.page_magnet(&url, tab, clicked) {
+                    self.other_app_link(url, tab, clicked);
+                }
+            }
             NavEv::AppAnswer(key, url, ok) => self.other_app_answer(key, url, ok),
             NavEv::Run(p) => crate::downloads::open_path(&p, false),
             NavEv::Idle(id) => {
@@ -277,6 +281,9 @@ impl App {
 
     /// A tab behind the active one, loading.
     pub fn open_quiet(&mut self, url: &str, private: bool) {
+        if self.take_magnet(url, private) {
+            return;
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.tabs.push(Tab::new(id, url, private));
@@ -329,6 +336,21 @@ impl App {
     }
 
     // ------------------------------------------------------------ other apps
+
+    /// A page leads to a magnet link. Only after a click or a key press: looking it up tells strangers this
+    /// computer's address. True = nothing more to do.
+    fn page_magnet(&mut self, url: &str, tab: u32, clicked: bool) -> bool {
+        if !crate::torrents::is_link(url) {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        let clicked = clicked || crate::nav_mac::last_input().elapsed() < Duration::from_secs(2);
+        if clicked && let Some(i) = self.index_of(tab) {
+            let private = self.tabs[i].private;
+            self.take_magnet(url, private);
+        }
+        true
+    }
 
     #[cfg(target_os = "macos")]
     fn other_app_link(&mut self, url: String, tab: u32, clicked: bool) {

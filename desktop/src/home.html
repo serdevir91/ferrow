@@ -772,6 +772,15 @@ window.F = {
   pictureFailed() { note = 'This picture could not be opened. Try a JPEG, PNG or WebP file.'; if (editing) renderPanel(); },
 };
 
+// Typing with no field selected goes into the search box, or into the address bar when there is none.
+addEventListener('keydown', e => {
+  const a = document.activeElement, alone = e.key === 'Dead' || e.key === 'Process' || ([...e.key].length === 1 && e.key !== ' ');
+  const chord = e.metaKey || ((e.ctrlKey || (e.altKey && !/Mac/.test(navigator.platform))) && !e.getModifierState('AltGraph'));
+  if (!alone || chord || e.defaultPrevented || editing || $('modal') || (a && a.matches('input,textarea,select,[contenteditable]'))) return;
+  const box = document.querySelector('main .field input');
+  if (box) box.focus(); // before the letter arrives: it lands in the box
+  else if (e.key.length < 3) { e.preventDefault(); send('type', e.key); }
+});
 if (S.private) {
   document.title = 'Incognito tab';
   $('brand').hidden = false;

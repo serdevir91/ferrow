@@ -46,8 +46,12 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   you unlock it).
 - **Download manager**: Ferrow's own engine, up to 8 connections per file, pause and resume,
   continues where it stopped after a lost connection or a restart, SHA-256 check.
+- **Torrents**: tap a magnet link or open a `.torrent` file, choose the files, done. They download
+  in the same list, with pause and resume. Nothing is shared after the download unless you turn it on.
 - **Password manager**: offers to save logins, fills them from a bar above the page, suggests
   strong passwords. Encrypted with the Android Keystore; the list opens with your screen lock.
+- **Payment cards and addresses**: offers to save them after you send a form and fills them later.
+  A card asks for your screen lock first. The security code (CVC) is never saved.
 - **Import and export**: passwords (CSV), bookmarks (HTML or Chrome JSON) and history
   (Chrome/Edge/Brave History, Firefox places.sqlite, Google Takeout) from other browsers;
   export a full Ferrow backup (passwords encrypted with your passphrase), bookmarks HTML,
@@ -102,6 +106,16 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   an optional toolbar colour; text on the accent stays readable.
 - **Download manager** (`ferrow://downloads`): Ferrow's own engine, 1 to 8 connections per file,
   pause, resume, retry, continues after a lost connection or a restart, SHA-256 on demand.
+- **Torrents**: magnet links and `.torrent` files, choose files and folder before anything is written,
+  queue, pause, resume, speed limits. A finished torrent is shared until ratio 1; you can change that
+  or turn it off.
+- **Passwords, payment cards and addresses**: saved encrypted on your computer, filled only after you
+  pick one. A card also asks for Touch ID, Windows Hello or your password. The security code (CVC) is
+  never saved.
+- **Sync** (optional, Windows, macOS and Android): through your own Google Drive, at every start and
+  after changes. Bookmarks, history, open tabs, notes, settings, and with a sync passphrase also
+  passwords, cards and addresses, encrypted before they leave the device.
+- **Type right away**: on a new tab the first key you press goes into the address bar.
 - **Lock tabs**: right-click a tab, Lock tab. Locked tabs skip `Ctrl+W`, close others and close all.
 - Bookmarks (star in the address bar) and history.
 - **AI agents (MCP)**: Claude Code, Claude Desktop, Codex CLI, Cursor, Gemini CLI, OpenCode and other
@@ -147,7 +161,6 @@ questions, `ferrow --profile work --quit` ends it. The AI agents switch of that 
 - **Incognito tabs** (`Ctrl+Shift+N`, WebView2 InPrivate), shown in purple.
 - Ad blocker statistics page (`ferrow://stats`, click the shield).
 - Inactive tabs drop to low memory mode; at most 6 tabs stay loaded.
-- Passwords and form autofill are saved by WebView2 (Edge's password store).
 - Shortcuts: `Ctrl+T`, `Ctrl+Shift+N`, `Ctrl+W`, `Ctrl+L`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+R`/`F5`,
   `Alt+Left`, `Alt+Right`.
 
@@ -194,7 +207,6 @@ After that Ferrow opens normally, and its own updates need no extra step.
 
 ## Roadmap
 - Video downloader (not in Play Store builds).
-- Cross-device history and tab sync, end-to-end encrypted.
 - Drag-and-drop layout editor; more themes.
 - uBO scriptlet filters (`##+js`), custom lists.
 - Reader mode, tab groups and stacks.

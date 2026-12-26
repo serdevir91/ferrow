@@ -64,6 +64,16 @@ class Tab(var url: String, val id: Long = nextId.incrementAndGet()) {
     /** What that tap hit ([PopupRules]) and the address of the tapped link, "" when there was none. */
     @Volatile var tapHit = PopupRules.CONTROL
     @Volatile var tapHref = ""
+    /** The load that runs now began at the tapped link: its server may send it on to another site. */
+    @Volatile var chained = false
+    /** The tapped link was opened in a window of its own. */
+    @Volatile var tapServed = false
+    /** Windows opened from here whose first address is not known yet. */
+    var waiting = 0
+    /** The tapped link, opened again by Ferrow after an ad took its place; not refused a second time. */
+    @Volatile var follow = ""
+    /** The page that opened this window, until the window shows another site or is touched: it may still turn into an ad. */
+    @Volatile var bornOn: String? = null
     /** Pop-ups blocked on this page; the last few can be opened from the site sheet. */
     val popupsBlocked = AtomicInteger()
     val popupUrls = java.util.concurrent.ConcurrentLinkedDeque<String>()

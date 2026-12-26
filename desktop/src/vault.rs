@@ -14,6 +14,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use ferrow_core::sync::sealed::Form;
 use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
@@ -91,6 +94,9 @@ pub fn random<const N: usize>() -> Result<[u8; N], String> {
 }
 
 // ------------------------------------------------------------------ crypto
+
+/// What the sync passphrase is bound to (a login's always has a line break).
+const SYNC_PASS: &[u8] = b"sync passphrase";
 
 fn aad(origin: &str, username: &str) -> Vec<u8> {
     format!("{origin}\n{username}").into_bytes()
@@ -251,6 +257,17 @@ pub fn generate(len: usize) -> Result<Secret, String> {
 
 // ------------------------------------------------------------------ store
 
+/// A saved passkey without its private key. `cred` and `user` are base64url as the site sees them.
+#[derive(Debug, Clone)]
+pub struct Passkey {
+    pub id: i64,
+    pub cred: String,
+    pub rp: String,
+    pub user: String,
+    pub name: String,
+    pub created: i64,
+}
+
 pub struct Vault {
     path: PathBuf,
     db: Connection,
@@ -287,6 +304,9 @@ impl Vault {
              CREATE TABLE IF NOT EXISTS logins(id INTEGER PRIMARY KEY AUTOINCREMENT, origin TEXT NOT NULL, username TEXT NOT NULL,
                secret BLOB NOT NULL, created INTEGER, used INTEGER, changed INTEGER, UNIQUE(origin, username));
              CREATE INDEX IF NOT EXISTS logins_origin ON logins(origin);
+             CREATE TABLE IF NOT EXISTS passkeys(id INTEGER PRIMARY KEY AUTOINCREMENT, cred TEXT NOT NULL UNIQUE, rp TEXT NOT NULL,
+               user TEXT NOT NULL, name TEXT NOT NULL, secret BLOB NOT NULL, created INTEGER, used INTEGER);
+             CREATE TABLE IF NOT EXISTS forms(id TEXT PRIMARY KEY, kind TEXT NOT NULL, secret BLOB NOT NULL, used INTEGER);
              CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);",
         )
         .map_err(db_err)?;
@@ -323,7 +343,7 @@ impl Vault {
     }
 
     pub fn count(&self) -> i64 {
-        self.db.query_row("SELECT COUNT(*) FROM logins", [], |r| r.get(0)).unwrap_or(0)
+        self.db.query_row("SELECT (SELECT COUNT(*) FROM logins)+(SELECT COUNT(*) FROM passkeys)+(SELECT COUNT(*) FROM forms)", [], |r| r.get(0)).unwrap_or(0)
     }
 
     fn rows_where(&self, sql: &str, arg: Option<&str>) -> Result<Vec<Row>, String> {
@@ -370,9 +390,53 @@ impl Vault {
         open(&k, &blob, &aad(&o, &u)).ok_or_else(|| KeyError::Missing.text())
     }
 
+    /// Passkeys of one site (`rp`) or all, last used first; no key needed.
+    pub fn passkeys(&self, rp: Option<&str>) -> Result<Vec<Passkey>, String> {
+        let mut st = self
+            .db
+            .prepare("SELECT id,cred,rp,user,name,created FROM passkeys WHERE ?1 IS NULL OR rp=?1 ORDER BY used DESC, id DESC")
+            .map_err(db_err)?;
+        let get = |r: &rusqlite::Row| Ok(Passkey { id: r.get(0)?, cred: r.get(1)?, rp: r.get(2)?, user: r.get(3)?, name: r.get(4)?, created: r.get::<_, Option<i64>>(5)?.unwrap_or(0) });
+        let rows = st.query_map([rp], get).map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// The private key (hex) of a passkey. Callers ask the user first.
+    pub fn passkey_secret(&mut self, id: i64) -> Result<Secret, String> {
+        let (rp, cred, blob): (String, String, Vec<u8>) =
+            self.db.query_row("SELECT rp,cred,secret FROM passkeys WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(db_err)?;
+        let k = self.key().map_err(|e| e.text())?;
+        open(&k, &blob, &aad(&format!("passkey:{rp}"), &cred)).ok_or_else(|| KeyError::Missing.text())
+    }
+
+    /// A site keeps one passkey per account here: a new one replaces the old one (as the standard asks).
+    pub fn passkey_add(&mut self, cred: &str, rp: &str, user: &str, name: &str, secret: &str) -> Result<(), String> {
+        let k = self.key().map_err(|e| e.text())?;
+        let blob = seal(&k, secret, &aad(&format!("passkey:{rp}"), cred))?;
+        let tx = self.db.transaction().map_err(db_err)?;
+        tx.execute("DELETE FROM passkeys WHERE rp=? AND user=?", [rp, user]).map_err(db_err)?;
+        tx.execute("INSERT INTO passkeys(cred,rp,user,name,secret,created,used) VALUES(?1,?2,?3,?4,?5,?6,?6)", params![cred, rp, user, name, blob, now_ms()])
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)
+    }
+
+    pub fn passkey_used(&self, id: i64) {
+        let _ = self.db.execute("UPDATE passkeys SET used=? WHERE id=?", params![now_ms(), id]);
+    }
+
+    pub fn passkey_delete(&self, id: i64) -> Result<(), String> {
+        self.db.execute("DELETE FROM passkeys WHERE id=?", [id]).map(|_| ()).map_err(db_err)
+    }
+
     /// Whether the key opens what is saved (first row); `Ok` for an empty store.
     pub fn check(&mut self) -> Result<(), KeyError> {
-        let Some(r) = self.rows().ok().and_then(|r| r.into_iter().next()) else { return Ok(()) };
+        let Some(r) = self.rows().ok().and_then(|r| r.into_iter().next()) else {
+            let Some(p) = self.passkeys(None).ok().and_then(|p| p.into_iter().next()) else {
+                return if self.count() == 0 { Ok(()) } else { self.forms().map(|_| ()).map_err(|_| KeyError::Missing) };
+            };
+            self.key()?;
+            return self.passkey_secret(p.id).map(|_| ()).map_err(|_| KeyError::Missing);
+        };
         self.key()?;
         self.password(r.id).map(|_| ()).map_err(|_| KeyError::Missing)
     }
@@ -482,6 +546,118 @@ impl Vault {
         }
         tx.commit().map_err(db_err)?;
         Ok(n)
+    }
+
+    /// Writes a login exactly as another device has it (sync), times included.
+    pub fn put(&mut self, origin: &str, username: &str, password: &str, created: i64, changed: i64) -> Result<(), String> {
+        let k = self.key().map_err(|e| e.text())?;
+        let blob = seal(&k, password, &aad(origin, username))?;
+        self.db
+            .execute(
+                "INSERT INTO logins(origin,username,secret,created,used,changed) VALUES(?1,?2,?3,?4,0,?5)
+                 ON CONFLICT(origin,username) DO UPDATE SET secret=excluded.secret, created=excluded.created, changed=excluded.changed",
+                params![origin, username, blob, created, changed],
+            )
+            .map(|_| ())
+            .map_err(db_err)
+    }
+
+    /// Payment cards and addresses, last used first. Everything in them is encrypted; one that does
+    /// not open is an error, so that a sync never takes it for a deleted one.
+    pub fn forms(&mut self) -> Result<Vec<Form>, String> {
+        let rows: Vec<(String, String, Vec<u8>)> = {
+            let mut st = self.db.prepare("SELECT id,kind,secret FROM forms ORDER BY used DESC, id").map_err(db_err)?;
+            let r = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(db_err)?.collect::<Result<_, _>>().map_err(db_err)?;
+            r
+        };
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let k = self.key().map_err(|e| e.text())?;
+        rows.iter()
+            .map(|(id, kind, blob)| {
+                let text = open(&k, blob, &aad(kind, id)).ok_or_else(|| KeyError::Missing.text())?;
+                serde_json::from_str(&text).ok().and_then(|v| Form::from_json(&v)).ok_or_else(|| "A saved card or address is damaged.".to_string())
+            })
+            .collect()
+    }
+
+    /// Writes a card or address as given, times included.
+    pub fn form_put(&mut self, f: &Form) -> Result<(), String> {
+        let k = self.key().map_err(|e| e.text())?;
+        let text = Zeroizing::new(f.to_json().to_string());
+        let blob = seal(&k, &text, &aad(&f.kind, &f.id))?;
+        self.db
+            .execute(
+                "INSERT INTO forms(id,kind,secret,used) VALUES(?1,?2,?3,0) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, secret=excluded.secret",
+                params![f.id, f.kind, blob],
+            )
+            .map(|_| ())
+            .map_err(db_err)
+    }
+
+    pub fn form_delete(&mut self, id: &str) -> Result<(), String> {
+        self.db.execute("DELETE FROM forms WHERE id=?", [id]).map(|_| ()).map_err(db_err)
+    }
+
+    pub fn form_used(&mut self, id: &str) {
+        let _ = self.db.execute("UPDATE forms SET used=? WHERE id=?", params![now_ms(), id]);
+    }
+
+    /// Whether cards (`card`) or addresses (`address`) are offered and saved.
+    pub fn form_on(&self, kind: &str) -> bool {
+        self.meta(&format!("{kind}_on")).as_deref() != Some("0")
+    }
+
+    pub fn set_form_on(&self, kind: &str, on: bool) -> Result<(), String> {
+        self.set_meta(&format!("{kind}_on"), if on { "1" } else { "0" })
+    }
+
+    /// Cards and addresses that were here after the last sync (`ferrow_core::sync::sealed`).
+    pub fn forms_have(&self) -> Vec<String> {
+        self.meta("forms_have").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    pub fn set_forms_have(&self, have: &[String]) -> Result<(), String> {
+        self.set_meta("forms_have", &serde_json::json!(have).to_string())
+    }
+
+    /// The sync passphrase changed: cards and addresses are encrypted again at the next sync.
+    pub fn forms_reseal(&self) -> bool {
+        self.meta("forms_reseal").as_deref() == Some("1")
+    }
+
+    pub fn forms_resealed(&self) -> Result<(), String> {
+        self.set_meta("forms_reseal", "0")
+    }
+
+    /// Name of the store's key (random, no secret); empty before the first password.
+    pub fn key_id(&self) -> String {
+        self.meta("key_id").unwrap_or_default()
+    }
+
+    /// The sealed sync passphrase; `None` = none is set. Needs no key.
+    pub fn sync_pass_blob(&self) -> Option<String> {
+        self.meta("sync_pass").filter(|s| !s.is_empty())
+    }
+
+    /// The sync passphrase (`sync/pw.rs`).
+    pub fn sync_pass(&mut self) -> Result<Secret, KeyError> {
+        let blob = self.sync_pass_blob().and_then(|s| B64.decode(s).ok()).ok_or_else(|| KeyError::Other("no sync passphrase is set".into()))?;
+        let k = self.key()?;
+        open(&k, &blob, SYNC_PASS).ok_or(KeyError::Missing)
+    }
+
+    pub fn set_sync_pass(&mut self, pass: Option<&str>) -> Result<(), KeyError> {
+        let text = match pass {
+            Some(p) => {
+                let k = self.key()?;
+                B64.encode(seal(&k, p, SYNC_PASS).map_err(KeyError::Other)?)
+            }
+            None => String::new(),
+        };
+        self.set_meta("forms_reseal", "1").map_err(KeyError::Other)?;
+        self.set_meta("sync_pass", &text).map_err(KeyError::Other)
     }
 
     /// Chrome's password CSV (name,url,username,password,note), plain text.

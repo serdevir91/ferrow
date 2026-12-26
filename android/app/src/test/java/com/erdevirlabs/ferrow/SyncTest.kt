@@ -53,6 +53,21 @@ class MemDevice(val me: String, val name: String = me) : SyncLocal, SyncShadowSt
         if (home != null) { layout = HomeModel.sanitize(home.getJSONObject("layout")); todos = home.getJSONArray("todos") }
     }
 
+    // Cards and addresses, as AndroidLocal keeps them.
+    val forms = LinkedHashMap<String, Forms.Form>()
+    var formsHave = emptySet<String>()
+    var reseal = false
+    var locked = 0
+    fun card(id: String, number: String, changed: Long) = Forms.Form("card", id, mapOf("number" to number, "month" to "8", "year" to "2031"), 1, changed).also { forms[it.key] = it }
+
+    override fun sealed(): JSONObject = JSONObject().put("local", JSONArray(forms.values.map { it.json() })).put("have", JSONArray(formsHave)).put("reseal", reseal)
+    override fun applySealed(settled: JSONObject, before: JSONArray) {
+        HomeModel.objects(settled.get("put")).forEach { o -> Forms.Form.of(o).let { forms[it.key] = it } }
+        HomeModel.objects(settled.get("delete")).forEach { forms.remove(it.getString("kind") + "\n" + it.getString("id")) }
+        formsHave = settled.getJSONArray("have").let { h -> (0 until h.length()).map { h.getString(it) }.toSet() }
+        locked = settled.getInt("locked"); reseal = false
+    }
+
     override fun itemState() = items
     override fun saveItemState(s: String) { items = s }
 
@@ -300,6 +315,33 @@ class SyncCycleTest {
     }
 
     /** A toggle turned off and on again must not turn what changed meanwhile into deletions. */
+    @Test fun cardsTravelOnlyWithThePassphrase() {
+        need()
+        val d = drive()
+        d.findFolder()?.let { d.delete(it) }
+        val all = SyncKinds.KNOWN + SyncKinds.FORMS
+        val a = MemDevice("a1a1").apply { kinds = all; passphrase = "one passphrase" }
+        val b = MemDevice("b2b2").apply { kinds = all }
+        val off = MemDevice("c3c3").apply { passphrase = "one passphrase" }
+        var t = 1_800_000_000_000L
+        a.card("c1", "4242424242424242", t)
+        a.card("c2", "5555555555554444", t)
+        a.sync(d, t)
+        assertFalse(a.shadowRows.values.any { "4242" in it.data })
+        b.sync(d, ++t); off.sync(d, ++t)
+        assertEquals("locked without a passphrase", 0 to 2, b.forms.size to b.locked)
+        assertTrue("the toggle is off", off.forms.isEmpty())
+        b.passphrase = "one passphrase"; b.reseal = true
+        b.sync(d, ++t)
+        assertEquals(a.forms, b.forms)
+        for (x in listOf(a, b, a, b)) assertFalse("${x.me} uploads nothing new", x.sync(d, ++t).let { t++; x.sync(d, ++t) }.uploaded)
+        b.forms.remove("card\nc2")
+        b.card("c1", "4000056655665556", ++t)
+        b.sync(d, ++t); a.sync(d, ++t)
+        assertEquals(b.forms, a.forms)
+        assertEquals(1, a.forms.size)
+    }
+
     @Test fun toggleOffAndOnKeepsOtherDevicesChanges() {
         need()
         val d = drive()

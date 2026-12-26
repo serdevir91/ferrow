@@ -1,11 +1,13 @@
 //! JNI bridge for com.erdevirlabs.ferrow.Native. Hand-written JNI (no JNA) to keep per-request cost low.
 
+mod torrents;
+
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use ferrow_core::blocker::{guess_type, Blocker};
 use ferrow_core::sync;
-use jni::objects::{JByteArray, JClass, JObjectArray, JString};
+use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring, JNI_TRUE};
 use jni::JNIEnv;
 
@@ -188,6 +190,20 @@ pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_syncItems(mut env: JNI
     out(&mut env, &r)
 }
 
+/// Payment cards and addresses in the sync (`ferrow_core::sync::sealed::sealed_json`): "prepare" and "settle".
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_syncSealed(mut env: JNIEnv, _: JClass, input: JString) -> jstring {
+    let input = jstr(&mut env, &input);
+    out(&mut env, &sync::sealed::sealed_json(&input))
+}
+
+/// Rules and page scripts for saved cards and addresses (`ferrow_core::forms::forms_json`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_forms(mut env: JNIEnv, _: JClass, input: JString) -> jstring {
+    let input = jstr(&mut env, &input);
+    out(&mut env, &ferrow_core::forms::forms_json(&input))
+}
+
 /// Sync file bytes for this device's snapshot JSON (`{"device","name","platform","written","records"}`).
 /// Passwords are encrypted with the passphrase, or left out without one. null on bad input.
 #[unsafe(no_mangle)]
@@ -219,6 +235,19 @@ pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_syncDecode(
         None => r#"{"error":"corrupt","message":"no data"}"#.to_owned(),
     };
     out(&mut env, &r)
+}
+
+/// Everything about torrents (`torrents.rs`). JSON in, JSON out (`{"error"}`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_torrent(mut env: JNIEnv, _: JClass, input: JString) -> jstring {
+    let input = jstr(&mut env, &input);
+    out(&mut env, &torrents::call(&input))
+}
+
+/// Certificate checks for HTTPS trackers; once, before the first torrent.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_erdevirlabs_ferrow_Native_torrentTls(env: JNIEnv, _: JClass, ctx: JObject) -> jboolean {
+    torrents::init_tls(env.get_raw(), ctx.as_raw()).into()
 }
 
 /// Unpacks a .crx / .zip (`ferrow_core::crx::unpack`) into `root/<id>/`. `store` = Web Store id it

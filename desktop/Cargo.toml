@@ -1,6 +1,6 @@
 [package]
 name = "ferrow-desktop"
-version = "0.0.33"
+version = "0.0.34"
 edition = "2024"
 license = "MIT"
 description = "Ferrow browser for Windows (WebView2) and macOS (WKWebView) with a Rust core"
@@ -10,6 +10,9 @@ name = "ferrow"
 path = "src/main.rs"
 
 [features]
+default = ["torrent"]
+# Torrents and magnet links (torrents.rs). Off in the Mac App Store build: Apple does not accept them.
+torrent = ["ferrow-core/torrent"]
 # Mac App Store build (scripts/build_mas.sh): sandboxed, no self-updater, public API only.
 mas = []
 
@@ -31,9 +34,12 @@ dirs = "7"
 rusqlite = { version = "0.44", features = ["bundled"] }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 aes = "0.8"
+hmac = "0.12"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 sha1 = { version = "0.10", default-features = false }
 getrandom = "0.2"
+# Passkeys (passkey.rs): ES256 signatures.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 zeroize = "1"
 url = "2"
 
@@ -53,5 +59,8 @@ objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSError", "NSArray", "NSData", "NSDictionary", "NSProcessInfo", "NSFileManager", "NSObject", "NSURLRequest", "NSGeometry", "NSRange", "NSNotification", "NSValue", "NSURLError", "NSURLAuthenticationChallenge", "NSURLProtectionSpace", "NSURLCredential", "NSURLSession", "NSDate", "NSSet"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSButton", "NSControl", "NSView", "NSVisualEffectView", "NSGraphics", "NSEvent", "NSWorkspace", "block2", "NSScreen", "NSPasteboard", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSTextField", "NSSecureTextField", "NSCell", "NSText"] }
-objc2-web-kit = { version = "0.3", features = ["block2", "objc2-app-kit", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebView", "WKSnapshotConfiguration", "WKContentWorld", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandlerWithReply", "WKSecurityOrigin", "WKUserScript", "WKUIDelegate", "WKNavigationDelegate", "WKNavigationAction", "WKNavigation", "WKWebViewConfiguration", "WKWindowFeatures", "WKPreferences", "WKWebsiteDataStore", "WKWebsiteDataRecord"] }
+objc2-web-kit = { version = "0.3", features = ["block2", "objc2-app-kit", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebView", "WKSnapshotConfiguration", "WKContentWorld", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandler", "WKScriptMessageHandlerWithReply", "WKSecurityOrigin", "WKUserScript", "WKUIDelegate", "WKNavigationDelegate", "WKNavigationAction", "WKNavigation", "WKWebViewConfiguration", "WKWindowFeatures", "WKPreferences", "WKWebsiteDataStore", "WKWebsiteDataRecord"] }
 muda = { version = "0.22", default-features = false }
+
+[dev-dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

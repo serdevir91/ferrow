@@ -55,13 +55,15 @@ class DownloadReceiver : BroadcastReceiver() {
 
 /**
  * Read-only content:// access to finished downloads stored as plain files (Android 8 and 9, where
- * there is no MediaStore download entry). Address: content://<package>.downloads/f/<id>.
+ * there is no MediaStore download entry) and to the files of torrents. Address: content://<package>.downloads/f/<id>,
+ * content://<package>.downloads/t/<info hash>/<file number>.
  */
 class DownloadFiles : ContentProvider() {
     override fun onCreate() = true
 
     private fun file(uri: Uri): File? {
         val ctx = context ?: return null
+        uri.pathSegments.let { if (it.size == 3 && it[0] == "t") return Torrents.path(ctx, it[1], it[2].toIntOrNull() ?: return null) }
         val id = uri.lastPathSegment?.toLongOrNull() ?: return null
         val d = Downloads.get(ctx, id) ?: return null
         if (d.status != Downloads.DONE || d.path.isEmpty()) return null
@@ -90,6 +92,7 @@ class DownloadFiles : ContentProvider() {
 
     companion object {
         fun uri(ctx: Context, id: Long): Uri = Uri.parse("content://${ctx.packageName}.downloads/f/$id")
+        fun uri(ctx: Context, hash: String, file: Int): Uri = Uri.parse("content://${ctx.packageName}.downloads/t/$hash/$file")
     }
 }
 

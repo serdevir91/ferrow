@@ -1,6 +1,6 @@
 [package]
 name = "ferrow-android"
-version = "0.0.33"
+version = "0.0.34"
 edition = "2024"
 license = "MPL-2.0"
 
@@ -9,6 +9,11 @@ name = "ferrow"
 crate-type = ["cdylib"]
 
 [dependencies]
-ferrow-core = { path = "../../core", default-features = false, features = ["sync"] }
+ferrow-core = { path = "../../core", default-features = false, features = ["sync", "torrent"] }
 jni = { version = "0.21", default-features = false }
 serde_json = "1"
+
+# Certificate checks of HTTPS trackers (librqbit's HTTP client); its `jni` is newer than the one above.
+[target.'cfg(target_os = "android")'.dependencies]
+rustls-platform-verifier = "0.7"
+jni_new = { package = "jni", version = "0.22", default-features = false }

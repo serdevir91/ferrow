@@ -28,7 +28,7 @@ cp -R "$WRY" "$TMP/wry"; patch -s -d "$TMP/wry" -p1 < packaging/macos/wry-mas.pa
 TARGETS=(aarch64-apple-darwin); [[ $MODE == store ]] && TARGETS+=(x86_64-apple-darwin)
 BINS=()
 for T in "${TARGETS[@]}"; do
-  cargo build --release -p ferrow-desktop --features mas --target "$T" --config "patch.crates-io.wry.path=\"$TMP/wry\"" 2>&1 | grep -E "^error" -A8 || true
+  cargo build --release -p ferrow-desktop --no-default-features --features mas --target "$T" --config "patch.crates-io.wry.path=\"$TMP/wry\"" 2>&1 | grep -E "^error" -A8 || true
   BINS+=("target/mas/$T/release/ferrow"); [[ -f ${BINS[${#BINS[@]}-1]} ]] || { echo "build failed for $T"; exit 1; }
 done
 
@@ -38,6 +38,9 @@ sed -e "s/__VERSION__/$B/g" -e "s/__NUMVER__/$V/g" packaging/macos/Info.plist > 
 P="plutil -replace"; I=$APP/Contents/Info.plist
 # No camera or microphone in the store build: its sandbox has no entitlement for them.
 plutil -remove NSCameraUsageDescription $I; plutil -remove NSMicrophoneUsageDescription $I
+# No torrents in the store build either.
+plutil -remove CFBundleURLTypes.1 $I; plutil -remove CFBundleDocumentTypes.2 $I; plutil -remove UTImportedTypeDeclarations $I; plutil -remove NSLocalNetworkUsageDescription $I
+! grep -qi "torrent\|magnet:" $I || { echo "torrent entry left in Info.plist"; exit 1; }
 $P CFBundleGetInfoString -string "Ferrow $V" $I; $P LSMinimumSystemVersion -string 12.3 $I
 $P ITSAppUsesNonExemptEncryption -bool NO $I; $P CFBundleSupportedPlatforms -json '["MacOSX"]' $I
 printf 'APPL????' > $APP/Contents/PkgInfo

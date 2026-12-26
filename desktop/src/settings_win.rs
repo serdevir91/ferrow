@@ -72,6 +72,13 @@ impl SettingsWin {
         }
     }
 
+    /// The value of `js` as JSON into a file (`ui_test.rs`).
+    pub fn get(&self, js: &str, out: std::path::PathBuf) {
+        if let Some(v) = &self.view {
+            let _ = v.evaluate_script_with_callback(js, move |r| drop(std::fs::write(&out, r)));
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.view.is_some()
     }

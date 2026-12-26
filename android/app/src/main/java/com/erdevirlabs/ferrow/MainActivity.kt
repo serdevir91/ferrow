@@ -1487,8 +1487,9 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         refreshChrome()
     }
 
-    /** Long-press on a link or image: bottom card with quick-action tiles and a short list. */
-    private fun linkMenu(link: String?, image: String?) {
+    /** Long-press on a link or image: bottom card with quick-action tiles and a short list. [label] = the link's text. */
+    private fun linkMenu(link: String?, image: String?, label: String? = null) {
+        val text = label?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
         val img = image?.takeIf { it.startsWith("http") }
         if (link == null && img == null) return
         val opener = tabs.getOrNull(active)
@@ -1515,6 +1516,15 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             if (!incognito && Incognito.supported) tile(R.drawable.ic_incognito, "Incognito") { openIncognito(link) }
             tile(R.drawable.ic_copy, "Copy") { copy(link) }
             sh.body.addView(tiles)
+            if (text.isNotEmpty()) {
+                sh.item(R.drawable.ic_note, "Copy link text", text) { sh.dismiss(); copy(text) }
+                if (!WebRules.isWeb(text)) sh.item(R.drawable.ic_search, "Search for link text") { sh.dismiss(); newTab(p.searchUrl(text.take(300)), opener = opener) }
+            }
+            if (WebRules.isWeb(link)) sh.item(R.drawable.ic_star_border, "Bookmark link") {
+                sh.dismiss()
+                Store.io.execute { store.setBookmark(link, text.ifEmpty { host }, true) }
+                snackText("Bookmarked")
+            }
             sh.item(R.drawable.ic_share, "Share link") { sh.dismiss(); share(link) }
             if (p.videoPlayer && VIDEO_EXT.containsMatchIn(Uri.parse(link).path ?: "")) sh.item(R.drawable.ic_dl_play, "Play in Ferrow player") {
                 sh.dismiss(); opener?.let { openPlayer(it, JSONObject().put("src", link).put("title", Uri.parse(link).lastPathSegment ?: host)) }
@@ -1627,6 +1637,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     private fun go(input: String) {
         val t = input.trim()
         if (t.isEmpty()) return
+        if (Torrents.isMagnet(t)) { hideKeyboard(); Torrents.openLink(this, t, incognito); return }
         val typed = WebRules.typed(t)
         hideKeyboard()
         load(typed?.url ?: p.searchUrl(t), typed?.retryHttp ?: "")
@@ -2397,6 +2408,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             tab.tapOnLink = hit == PopupRules.CONTROL
             tab.tapHref = PopupRules.target(href, pageUrl[view] ?: "")
             tab.tapAt = android.os.SystemClock.uptimeMillis()
+            tab.tapServed = false; tab.follow = ""; tab.chained = false; tab.bornOn = null
         }
         override fun popupsBlocked() = tab.popupsBlocked.get()
         override fun goesFull(w: Int, h: Int) { fullAsked = android.os.SystemClock.uptimeMillis(); fullW = w; fullH = h }
@@ -2533,7 +2545,10 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 return@setDownloadListener
             }
             val page = pageUrl[this]
-            val save = { Downloads.start(this@MainActivity, this, url, ua, disposition, mime, page) }
+            val save = {
+                if (Torrents.isFile(url, Downloads.fileName(url, disposition, mime), mime)) Torrents.fetch(this@MainActivity, url, ua, page) { Downloads.start(this@MainActivity, this, url, ua, disposition, mime, page) }
+                else Downloads.start(this@MainActivity, this, url, ua, disposition, mime, page)
+            }
             val name = Downloads.fileName(url, disposition, mime)
             if (WebRules.isAppPackage(name, mime.orEmpty()) || !userAsked(tab, this)) DownloadGuard.ask(this@MainActivity, ui, name, mime.orEmpty(), url, page.orEmpty()) { save() }
             else save()
@@ -2543,11 +2558,16 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         setOnLongClickListener { v ->
             val r = (v as WebView).hitTestResult
             when (r.type) {
-                WebView.HitTestResult.SRC_ANCHOR_TYPE -> { linkMenu(r.extra, null); true }
+                WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
+                    val link = r.extra
+                    val msg = Handler(Looper.getMainLooper()) { m -> linkMenu(m.data.getString("url") ?: link, null, m.data.getString("title")); true }.obtainMessage()
+                    v.requestFocusNodeHref(msg)
+                    true
+                }
                 WebView.HitTestResult.IMAGE_TYPE -> { linkMenu(null, r.extra); true }
                 WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
                     val img = r.extra
-                    val msg = Handler(Looper.getMainLooper()) { m -> linkMenu(m.data.getString("url"), img); true }.obtainMessage()
+                    val msg = Handler(Looper.getMainLooper()) { m -> linkMenu(m.data.getString("url"), img, m.data.getString("title")); true }.obtainMessage()
                     v.requestFocusNodeHref(msg)
                     true
                 }
@@ -2571,6 +2591,11 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                     strip?.refresh()
                 }
                 val moved = tab.pageHost != host
+                // The tap that led to another site has done its work: what this page does next is not its result.
+                if (moved && WebRules.isWeb(url) && !sameSite(tab.bornOn ?: "https://${tab.pageHost}/", url)) {
+                    tab.tapAt = 0L; tab.tapHit = PopupRules.CONTROL; tab.tapOnLink = true; tab.tapHref = ""; tab.popupAt = 0L; tab.bornOn = null
+                }
+                tab.chained = false; tab.follow = ""
                 tab.pageHost = host
                 tab.url = url
                 if (moved) { siteLeft(view); (view as? PageView)?.mayPlay = false }
@@ -2588,7 +2613,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             private fun showError(view: WebView, url: String): Boolean {
                 val (u, js) = tab.failed ?: return false
                 if (u != url) return false
-                view.evaluateJavascript(js) { view.alpha = 1f }
+                view.evaluateJavascript(js) { if (it == "1") view.alpha = 1f }
                 return true
             }
 
@@ -2607,7 +2632,11 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                     if (tabs.getOrNull(active) === tab) { showAddress(tab); strip?.refresh() }
                     return
                 }
+                val error = tab.failed?.second
                 val failed = showError(view, url)
+                // After "Try again" this can come while Ferrow's first error page is still there: write into the new one too.
+                if (failed && error != null) tab.loads.let { n -> for (ms in longArrayOf(120, 500))
+                    view.postDelayed({ if (tab.view === view && tab.broken && tab.loads == n) view.evaluateJavascript(error) { if (it == "1") view.alpha = 1f } }, ms) }
                 tab.failed = null
                 tab.broken = failed
                 if (!failed) { injectCosmetics(view, url); injectExtensions(view, url) }
@@ -2674,12 +2703,16 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 }
                 if (req.isForMainFrame && (scheme == "http" || scheme == "https") && adblock && Filters.ready &&
                     blockingOn(view.url ?: "") && Native.check(u.toString(), view.url ?: "", "text/html", true) != 0) {
-                    snackText("Blocked an ad site")
+                    refused(tab, view, u.toString(), req.isRedirect, "Blocked an ad site")
                     return true
                 }
-                if (req.isForMainFrame && (scheme == "http" || scheme == "https") && tapAdRedirect(tab, view, u.toString())) {
-                    snackText("Blocked a redirect to an ad site")
-                    return true
+                if (req.isForMainFrame && (scheme == "http" || scheme == "https")) {
+                    // The first address of a new window is checked in shouldInterceptRequest.
+                    if ((tab.popupFrom == null || req.isRedirect) && tapAdRedirect(tab, view, u.toString(), req.isRedirect)) {
+                        refused(tab, view, u.toString(), req.isRedirect, "Blocked a redirect to an ad site")
+                        return true
+                    }
+                    if (!req.isRedirect || sameSite(tab.tapHref, u.toString())) tab.chained = tab.tapHref.isNotEmpty() && sinceTap(tab) < PopupRules.TAP_MS && sameSite(tab.tapHref, u.toString())
                 }
                 // Ad scripts send a tap anywhere on the page to the Play Store or another app.
                 if (scheme != "http" && scheme != "https" && p.blockTapAds && adblock && (tab.popupSuspicious || recentNonLinkTap(tab))) {
@@ -2725,6 +2758,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 if (isMain && tab.popupFrom != null) {
                     val from = tab.popupFrom!!
                     val bad = popupIsAd(tab, from, url)
+                    if (!bad) tab.chained = tab.tapHref.isNotEmpty() && sameSite(tab.tapHref, url) // WebView reports only the redirects after it
                     if (bad) { from.popupUrls.remove(url); from.popupUrls.addFirst(url); while (from.popupUrls.size > 5) from.popupUrls.pollLast() }
                     main.post { settlePopup(tab, !bad) }
                     if (bad) return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -2796,8 +2830,16 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                     // Not shown until its first address is known (shouldInterceptRequest): ad pop-ups are dropped unseen.
                     t.popupFrom = tab
                     t.popupSuspicious = recentNonLinkTap(tab)
-                    t.tapHit = tab.tapHit; t.tapHref = tab.tapHref // the page may be tapped again before the address is known
-                    main.postDelayed({ settlePopup(t, true) }, 2500) // about:blank pop-ups a script writes into
+                    // Copied: the page may be tapped again before the address is known. A tap the page script did not see
+                    // (a frame written by a script) tells nothing, so it opens no other site.
+                    val seen = !tab.early || sinceTap(tab) < PopupRules.TAP_MS
+                    t.tapHit = if (seen) tab.tapHit else PopupRules.EMPTY
+                    t.tapHref = if (seen) tab.tapHref else ""
+                    t.tapOnLink = t.tapHit == PopupRules.CONTROL
+                    t.tapAt = tab.tapAt
+                    if (tab.early) t.bornOn = tab.url
+                    tab.waiting++
+                    main.postDelayed({ settleBlank(t, 0) }, 2500) // about:blank pop-ups a script writes into
                 } else {
                     val at = if (active in tabs.indices) active + 1 else tabs.size
                     tabs.add(at, t)
@@ -3025,32 +3067,72 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
     private fun popupIsAd(t: Tab, from: Tab, url: String): Boolean {
         val src = from.url
         if (sameSite(src, url)) return false
-        if (Filters.ready && Native.check(url, src, "text/html", false) != 0) return true
+        if (adPage(url, src)) return true
         if (t.popupSuspicious) return true
         return from.early && !PopupRules.allowed(url, t.tapHit, t.tapHref, strictPopups, ::sameSite)
     }
 
     /** Main-frame navigation to an ad host that was not a tap on a link (scripted or "tap anywhere" redirect). */
-    private fun tapAdRedirect(tab: Tab, view: WebView, url: String): Boolean {
+    private fun tapAdRedirect(tab: Tab, view: WebView, url: String, redirect: Boolean): Boolean {
         if (!p.blockTapAds || !adblock || !Filters.ready) return false
-        val from = view.url ?: return false
-        if (!from.startsWith("http") || sameSite(from, url)) return false
-        if (tab.early && sinceTap(tab) < PopupRules.TAP_MS) {
-            val real = tab.tapHref.isNotEmpty() && sameSite(tab.tapHref, url)
-            if (!real) {
-                // Ferrow's player was tapped, or a window was just opened from here and this page turns into the ad behind it.
-                if (tab.tapHit == PopupRules.PLAYER || android.os.SystemClock.uptimeMillis() - tab.popupAt < 4000) return true
-                if (strictPopups && (tab.tapHit == PopupRules.EMPTY || tab.tapHref.isNotEmpty())) return true
-            }
+        val born = tab.bornOn
+        // In a new window `view.url` is already the address that is still loading.
+        val from = born ?: view.url?.takeIf { it.startsWith("http") } ?: return false
+        if (sameSite(from, url)) return false
+        val chained = redirect && tab.chained
+        // A link to another site, tapped by the user, goes where it leads.
+        if (tab.tapHref.isNotEmpty() && !sameSite(tab.tapHref, from) && (chained || sameSite(tab.tapHref, url)) && sinceTap(tab) < PopupRules.TAP_MS) return false
+        if (adPage(url, from)) return true
+        if (!tab.early || tab.follow.isNotEmpty()) return false
+        // A window that opened with an address of the own site (or none) and now leaves: the rules of a new window.
+        if (born != null && tab.tapHref.isEmpty()) return !PopupRules.allowed(url, tab.tapHit, "", strictPopups, ::sameSite)
+        if (born == null && sinceTap(tab) >= PopupRules.TAP_MS) return false
+        val opened = android.os.SystemClock.uptimeMillis() - tab.popupAt < 4000
+        return PopupRules.move(url, from, tab.tapHit, tab.tapHref, chained, opened, strictPopups, ::sameSite) == PopupRules.Move.BLOCK
+    }
+
+    /** An address the filter lists know as an ad: as a page in a frame, or as a pop-up (`${'$'}popup` rules). */
+    private fun adPage(url: String, from: String) =
+        Filters.ready && (Native.check(url, from, "text/html", false) != 0 || Native.check(url, from, "popup", false) != 0)
+
+    /**
+     * The page tried to turn [tab] into the ad [url]. An ad that took the place of the tapped link costs the user no
+     * second tap: the link opens now. A window that never showed anything goes.
+     */
+    private fun refused(tab: Tab, view: WebView, url: String, redirect: Boolean, message: String) {
+        val list = (tab.popupFrom ?: tab).popupUrls
+        list.remove(url); list.addFirst(url); while (list.size > 5) list.pollLast()
+        if (tab.popupFrom != null) { main.post { settlePopup(tab, false) }; return }
+        tab.popupsBlocked.incrementAndGet()
+        if (openTapped(tab, view, redirect)) return
+        snackText(message)
+        if (tab.bornOn != null) main.post { dropEmpty(tab) }
+    }
+
+    /** Opens the link of the last tap when an ad was refused in its place. False = there is nothing to open. */
+    private fun openTapped(tab: Tab, view: WebView, redirect: Boolean): Boolean {
+        val href = tab.tapHref
+        val at = tab.tapAt
+        fun bare(u: String?) = u?.substringBefore('#') ?: ""
+        if (href.isEmpty() || tab.tapHit != PopupRules.CONTROL || tab.follow.isNotEmpty() || bare(view.url) == bare(href) ||
+            (tab.bornOn == null && sinceTap(tab) >= PopupRules.TAP_MS)) return false
+        fun go(n: Int) {
+            if (tab.view !== view || tab.tapAt != at || tab.tapServed || tab.follow.isNotEmpty() || bare(view.url) == bare(href)) return
+            if (tab.waiting > 0 && n < 12) { main.postDelayed({ go(n + 1) }, 250); return } // maybe the link is in that window
+            if (!redirect && bare(tab.mainUrl) == bare(href)) return // it is loading already
+            tab.follow = href
+            // By the page, so the site gets its referrer. An empty window has none to give.
+            if (WebRules.isWeb(view.url ?: "")) view.evaluateJavascript("location.href=${JSONObject.quote(href)}", null) else view.loadUrl(href)
         }
-        if (tab.tapOnLink && sinceTap(tab) < 1500) return false // a tap on a real link
-        return Native.check(url, from, "text/html", false) != 0
+        main.postDelayed({ go(0) }, 250)
+        return true
     }
 
     /** Closes a pop-up that never loaded a page (it was opened for an app link). */
     private fun dropEmpty(t: Tab) {
         if (t.loads > 0) return
-        if (t.popupFrom != null) {
+        t.popupFrom?.let { from ->
+            from.waiting--
             t.popupFrom = null
             t.view?.let { pageUrl.remove(it); it.destroy() }
             t.view = null
@@ -3060,10 +3142,22 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         if (i >= 0 && t.opener != 0L && tabs.size > 1) closeTab(i)
     }
 
+    /** A window without an address: shown once a script wrote something into it; an empty one waits for its address unseen. */
+    private fun settleBlank(t: Tab, n: Int) {
+        val v = t.view
+        if (t.popupFrom == null || v == null) return
+        if (n >= 8) { settlePopup(t, true); return }
+        v.evaluateJavascript("!!(document.body&&document.body.childNodes.length)") { r ->
+            if (r == "true") settlePopup(t, true) else main.postDelayed({ settleBlank(t, n + 1) }, 1000)
+        }
+    }
+
     /** Shows a waiting pop-up as a tab, or drops it. Runs once per pop-up. */
     private fun settlePopup(t: Tab, show: Boolean) {
         val from = t.popupFrom ?: return
         t.popupFrom = null
+        from.waiting--
+        if (show && t.tapHref.isNotEmpty()) from.tapServed = true
         from.popupAt = android.os.SystemClock.uptimeMillis()
         if (!show) {
             from.popupsBlocked.incrementAndGet()

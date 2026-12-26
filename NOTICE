@@ -20,6 +20,9 @@ hls.js (Dailymotion and contributors) - Apache-2.0, in the Android app's video p
 wry and tao (Tauri Programme) - MIT / Apache-2.0
 webview2-com (Bill Avery) and windows-rs (Microsoft) - MIT / Apache-2.0
 jni (jni-rs contributors) - MIT / Apache-2.0
+librqbit (Igor Katson) - Apache-2.0, the BitTorrent engine
+  https://github.com/ikatson/rqbit
+rustls-platform-verifier (rustls contributors) - MIT / Apache-2.0, in the Android app
 Material Design icons (Google) - Apache-2.0, used in the Android app
 
 Microsoft Edge WebView2 Loader (WebView2Loader.dll) - Microsoft, redistributed under the

@@ -39,6 +39,12 @@ object Native {
     /** Sync items (new tab page, settings, lists): `ferrow_core::items::items_json`. */
     external fun syncItems(json: String): String
 
+    /** Payment cards and addresses in the sync: `ferrow_core::sync::sealed::sealed_json` ("prepare", "settle"). */
+    external fun syncSealed(json: String): String
+
+    /** Rules and page scripts for saved cards and addresses: `ferrow_core::forms::forms_json`. */
+    external fun forms(json: String): String
+
     /**
      * Sync file bytes for this device's snapshot JSON {"device","name","platform","written","records"}.
      * Password records are encrypted with [passphrase], or left out when it is null or "". null on bad input.
@@ -47,6 +53,12 @@ object Native {
 
     /** One sync file to snapshot JSON (passwords decrypted with [passphrase]), or {"error","message"}. */
     external fun syncDecode(file: ByteArray, passphrase: String?): String
+
+    /** Torrents (`android/rust/src/torrents.rs`), main process only. Use [Torrents]. */
+    external fun torrent(json: String): String
+
+    /** Certificate checks for HTTPS trackers; once, before the first torrent. */
+    external fun torrentTls(ctx: android.content.Context): Boolean
 
     /**
      * Unpacks a .crx or .zip into [root]/<id>/ (an older copy there is replaced). [store] = Web Store id it came

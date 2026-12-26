@@ -76,11 +76,13 @@ pub fn target_url(arg: &str) -> Option<String> {
     if lower.starts_with("http://") || lower.starts_with("https://") {
         return Some(arg.to_string());
     }
-    let path = if lower.starts_with("file://") { file_url_path(arg)? } else { PathBuf::from(arg) };
-    if !path.is_file() {
-        return None;
-    }
-    Some(file_url(&path))
+    target_path(arg).map(|p| file_url(&p))
+}
+
+/// The file behind a launch argument: a path or a file URL of one that exists.
+pub fn target_path(arg: &str) -> Option<PathBuf> {
+    let path = if arg.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) { file_url_path(arg)? } else { PathBuf::from(arg) };
+    path.is_file().then_some(path)
 }
 
 fn file_url_path(url: &str) -> Option<PathBuf> {
@@ -235,13 +237,18 @@ mod win {
         set(&cap, Some("ApplicationDescription"), "Fast, private browser with built-in ad blocking.");
         set(&cap, Some("ApplicationIcon"), &icon);
         set(&format!(r"{cap}\StartMenu"), Some("StartMenuInternet"), "Ferrow");
-        for p in ["http", "https"] {
+        for p in ["http", "https", "magnet"] {
             set(&format!(r"{cap}\URLAssociations"), Some(p), "FerrowURL");
         }
         for e in [".htm", ".html", ".xhtml", ".pdf", ".svg"] {
             set(&format!(r"{cap}\FileAssociations"), Some(e), "FerrowHTML");
             set(&format!(r"Software\Classes\{e}\OpenWithProgids"), Some("FerrowHTML"), "");
         }
+        set(&format!(r"{cap}\FileAssociations"), Some(".torrent"), "FerrowTorrent");
+        set(r"Software\Classes\.torrent\OpenWithProgids", Some("FerrowTorrent"), "");
+        set(r"Software\Classes\FerrowTorrent", None, "Torrent");
+        set(r"Software\Classes\FerrowTorrent\DefaultIcon", None, &icon);
+        set(r"Software\Classes\FerrowTorrent\shell\open\command", None, &open);
         set(r"Software\RegisteredApplications", Some("Ferrow"), &cap);
         set(r"Software\Classes\FerrowURL", None, "Ferrow URL");
         set(r"Software\Classes\FerrowURL", Some("URL Protocol"), "");

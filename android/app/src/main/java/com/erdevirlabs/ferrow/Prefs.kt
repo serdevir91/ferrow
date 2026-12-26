@@ -96,13 +96,16 @@ class Prefs(ctx: Context, multiProcess: Boolean = false) {
     /** Blocks pop-ups and redirects that a tap anywhere on the page opens (ad click-jacking). */
     var blockTapAds by bool("blockTapAds", true)
     /** Only links may open other sites in a new window, buttons may not. Always so in incognito. */
-    var strictPopups by bool("strictPopups", false)
+    var strictPopups by bool("strictPopups", true)
     var gestureTipShown by bool("gestureTipShown", false)
     /** The one-time "make Ferrow your default browser?" question was shown. */
     var defaultAsked by bool("defaultAsked", false)
     var newTabNext by bool("newTabNext", true)
     /** Password manager: offer to save logins, show the fill bar on login fields. */
     var savePasswords by bool("savePasswords", true)
+    /** Offer to save payment cards / addresses and to fill them. */
+    var saveCards by bool("saveCards", true)
+    var saveAddresses by bool("saveAddresses", true)
     /** Hosts where Ferrow never offers to save a password. */
     var neverSaveSites: Set<String>
         get() = sp.getStringSet("neverSaveSites", emptySet())!!.toSet()

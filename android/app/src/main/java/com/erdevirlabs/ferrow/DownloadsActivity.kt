@@ -108,11 +108,12 @@ class DownloadsActivity : Activity() {
                 .setPositiveButton(if (hidden) "Delete" else "Clear") { _, _ -> Downloads.clearFinished(this, hidden); soon() }
                 .setNegativeButton("Cancel", null).show()
         }.apply { if (hidden) text = "Delete all"; contentDescription = if (hidden) "Delete all" else "Clear finished"; visibility = View.GONE }
+        screen.action(R.drawable.ic_add, "Add torrent") { addTorrent() }
         hero = Hero()
         chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(ui.dp(16), ui.dp(14), ui.dp(8), ui.dp(8)) }
         chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }
         empty = if (hidden) ui.emptyState(R.drawable.ic_incognito, "No private downloads", "Files you download in incognito stay inside Ferrow. Other apps, the gallery and the normal download list do not show them.")
-            else ui.emptyState(R.drawable.ic_download, "No downloads yet", "Files you download appear here and continue after a restart.")
+            else ui.emptyState(R.drawable.ic_download, "No downloads yet", "Files and torrents you download appear here and continue after a restart.")
         lv = screen.useList(ListView(this)).apply {
             header = LinearLayout(this@DownloadsActivity).apply {
                 orientation = LinearLayout.VERTICAL
@@ -163,6 +164,7 @@ class DownloadsActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
         if (resultCode == IncognitoGuard.RESULT_LEFT) leave()
+        if (requestCode == REQ_TORRENT && resultCode == RESULT_OK) data?.data?.let { Torrents.openFile(this, it, hidden) }
     }
 
     private fun leave() { setResult(IncognitoGuard.RESULT_LEFT); finish() }
@@ -174,7 +176,7 @@ class DownloadsActivity : Activity() {
     private fun load() {
         items = Downloads.list(this, hidden)
         if (filter != null && items.none { kind(it) == filter }) filter = null
-        val sig = "$filter|" + items.joinToString("|") { "${it.id}:${it.status}:${it.name}:${it.uri.length}" }
+        val sig = "$filter|" + items.joinToString("|") { "${it.id}:${it.status}:${it.name}:${it.uri.length}:${it.sharing}" }
         if (sig == signature) {
             hero.update()
             // Same rows: only numbers moved.
@@ -218,6 +220,7 @@ class DownloadsActivity : Activity() {
     private fun ext(name: String) = name.substringAfterLast('.', "").lowercase().takeIf { it.length in 1..5 && it.all(Char::isLetterOrDigit) } ?: ""
 
     private fun kind(d: Downloads.Item): Kind {
+        if (d.files > 1) return Kind.OTHER
         val m = d.mime.lowercase()
         return when (ext(d.name)) {
             "apk", "xapk", "apks", "aab", "exe", "msi", "dmg", "deb", "ipa" -> Kind.APP
@@ -477,7 +480,7 @@ class DownloadsActivity : Activity() {
             addView(LinearLayout(this@DownloadsActivity).apply { orientation = LinearLayout.VERTICAL; addView(name); addView(warn); addView(sub) }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(ui.icon(R.drawable.ic_more, 42, 10, ui.pal.dim, "More") { d?.let { actions(it) } })
             background = ui.ripple(null, 0)
-            setOnClickListener { d?.let { Downloads.open(this@DownloadsActivity, it) } }
+            setOnClickListener { d?.let { if (it.files > 1) torrentFiles(it) else Downloads.open(this@DownloadsActivity, it) } }
             setOnLongClickListener { d?.let { actions(it) }; true }
         }
         private val card = FrameLayout(this@DownloadsActivity).apply {
@@ -504,13 +507,14 @@ class DownloadsActivity : Activity() {
         return when (d.status) {
             Downloads.RUNNING -> {
                 val parts = arrayListOf(size, "${Stats.bytes(d.speed)}/s")
+                if (d.note.isNotEmpty()) parts.add(d.note)
                 if (d.eta >= 0) parts.add("${Stats.duration(d.eta.coerceAtLeast(1))} left")
                 parts.joinToString(" · ")
             }
             Downloads.QUEUED -> "Waiting · $size"
             Downloads.PAUSED -> "Paused · $size"
             Downloads.FAILED -> "Failed: ${d.error} · $size"
-            else -> listOf(Stats.bytes(d.total), d.host.ifEmpty { "file" }, DateUtils.formatDateTime(this, at(d), DateUtils.FORMAT_SHOW_TIME)).joinToString(" · ")
+            else -> listOf(Stats.bytes(d.total), if (d.hash.isNotEmpty()) d.note.ifEmpty { if (d.files > 1) "Torrent, ${d.files} files" else "Torrent" } else d.host.ifEmpty { "file" }, DateUtils.formatDateTime(this, at(d), DateUtils.FORMAT_SHOW_TIME)).joinToString(" · ")
         }
     }
 
@@ -521,33 +525,87 @@ class DownloadsActivity : Activity() {
         val sh = Sheet(ui)
         sh.title(d.name, if (d.incognito) "From an incognito tab" else d.url.takeIf { !it.startsWith("data:") } ?: "From this page", if (d.status == Downloads.DONE) R.drawable.ic_dl_file else R.drawable.ic_download)
         if (d.insecure) sh.note("Downloaded over http. The file could have been changed on the way. Verify its SHA-256 if the site publishes one.", 0xFFFFA726.toInt())
+        val many = d.files > 1
         fun act(icon: Int, title: String, sub: String? = null, f: () -> Unit) = sh.item(icon, title, sub) { sh.dismiss(); f(); soon() }
         when (d.status) {
             Downloads.DONE -> {
-                act(R.drawable.ic_dl_file, "Open") { Downloads.open(this, d) }
+                if (many) act(R.drawable.ic_dl_file, "Show files") { torrentFiles(d) } else act(R.drawable.ic_dl_file, "Open") { Downloads.open(this, d) }
+                if (d.sharing) act(R.drawable.ic_dl_pause, "Stop sharing") { Downloads.pause(this, d.id) }
                 if (Downloads.playsHere(d)) act(R.drawable.ic_forward, "Open with another app", "That app may remember the file") { Downloads.openWith(this, d) }
-                act(R.drawable.ic_share, "Share") { Downloads.share(this, d) }
+                if (!many) act(R.drawable.ic_share, "Share") { Downloads.share(this, d) }
                 if (d.hidden) act(R.drawable.ic_download, "Move to Downloads", "Other apps and the gallery can see it then") {
                     Downloads.makePublic(this, d.id) { ok -> if (!isDestroyed) { Notice.show(this, ui, if (ok) "Moved to your Downloads folder" else "Cannot move the file"); soon() } }
                 }
-                act(R.drawable.ic_dl_verified, "Verify SHA-256", "Checksum of the saved file") { verify(d) }
+                if (!many) act(R.drawable.ic_dl_verified, "Verify SHA-256", "Checksum of the saved file") { verify(d) }
             }
             Downloads.RUNNING, Downloads.QUEUED -> act(R.drawable.ic_dl_pause, "Pause") { Downloads.pause(this, d.id) }
             Downloads.PAUSED -> act(R.drawable.ic_dl_play, "Resume") { Downloads.resume(this, d.id) }
             Downloads.FAILED -> act(R.drawable.ic_reload, "Retry", "Continues where it stopped") { Downloads.resume(this, d.id) }
         }
-        if (d.url.isNotEmpty() && !d.url.startsWith("data:") && !d.url.startsWith("blob:")) act(R.drawable.ic_copy, "Copy link") {
+        if (many && d.status != Downloads.DONE) act(R.drawable.ic_dl_file, "Show files") { torrentFiles(d) }
+        if (d.url.isNotEmpty() && !d.url.startsWith("data:") && !d.url.startsWith("blob:")) act(R.drawable.ic_copy, if (d.hash.isNotEmpty()) "Copy magnet link" else "Copy link") {
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("link", d.url))
         }
         if (d.status == Downloads.DONE) {
-            if (!d.hidden) act(R.drawable.ic_close, "Remove from list", "The file stays in Downloads") { Downloads.remove(this, d.id, false) }
-            act(R.drawable.ic_delete, "Delete file") {
-                ui.dialog().setTitle("Delete ${d.name}?").setMessage("The file is deleted from your device.")
+            if (!d.hidden) act(R.drawable.ic_close, "Remove from list", if (many) "The files stay in Downloads" else "The file stays in Downloads") { Downloads.remove(this, d.id, false) }
+            act(R.drawable.ic_delete, if (many) "Delete files" else "Delete file") {
+                ui.dialog().setTitle("Delete ${d.name}?").setMessage(if (many) "Its files are deleted from your device." else "The file is deleted from your device.")
                     .setPositiveButton("Delete") { _, _ -> Downloads.remove(this, d.id, true); soon() }
                     .setNegativeButton("Cancel", null).show()
             }
         } else {
             act(R.drawable.ic_delete, "Cancel download", "Deletes the unfinished file") { Downloads.cancel(this, d.id) }
+        }
+        sh.show()
+    }
+
+    /** Files of a torrent: a finished one opens with a tap. */
+    private fun torrentFiles(d: Downloads.Item) {
+        val sh = Sheet(ui)
+        sh.title(d.name, "${d.files} files", R.drawable.ic_dl_file)
+        val parts = Torrents.parts(null, d.hash).filter { it.wanted }
+        parts.take(400).forEach { f ->
+            val name = f.path.substringAfterLast('/')
+            sh.item(R.drawable.ic_dl_file, name, if (f.done || d.status == Downloads.DONE) Stats.bytes(f.size) else "${Stats.bytes(f.have)} of ${Stats.bytes(f.size)}",
+                onClick = if (!f.done && d.status != Downloads.DONE) null else ({ Downloads.open(this, d.copy(name = name, files = 1, file = f.i, status = Downloads.DONE)) }))
+        }
+        if (parts.size > 400) sh.note("and ${parts.size - 400} more files")
+        sh.show()
+    }
+
+    private fun addTorrent() {
+        val sh = Sheet(ui)
+        sh.title("Add torrent", null, R.drawable.ic_add)
+        val clip = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+        val box = android.widget.EditText(this).apply {
+            hint = "Magnet link"
+            setSingleLine()
+            textSize = 15f
+            setTextColor(ui.pal.fg); setHintTextColor(ui.pal.dim)
+            background = ui.round(ui.pal.pill, 10)
+            setPadding(ui.dp(14), 0, ui.dp(14), 0)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+        }
+        sh.body.addView(ui.row().apply {
+            addView(box, LinearLayout.LayoutParams(0, ui.dp(46), 1f))
+            addView(ui.text("Paste", 14f, ui.pal.accentText, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(ui.dp(14), 0, ui.dp(10), 0)
+                background = ui.ripple(null, 10)
+                setOnClickListener { box.setText(clip.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@DownloadsActivity)?.toString()?.trim().orEmpty()) }
+            }, LinearLayout.LayoutParams(-2, ui.dp(46)))
+        })
+        sh.toggle(R.drawable.ic_share, "Keep sharing after the download", "Until as much was sent as received. Uses battery and data", Torrents.share(this)) { Torrents.setShare(this, it) }
+        sh.button("Open link", primary = true) {
+            val s = box.text.toString()
+            if (!Torrents.isMagnet(s)) { Notice.show(this, ui, "A magnet link starts with magnet:?"); return@button }
+            sh.dismiss()
+            Torrents.openLink(this, s, hidden)
+        }
+        sh.button("Choose a .torrent file") {
+            sh.dismiss()
+            try { @Suppress("DEPRECATION") startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_TORRENT) }
+            catch (e: Exception) { Notice.show(this, ui, "No app to choose files") }
         }
         sh.show()
     }
@@ -706,5 +764,8 @@ class DownloadsActivity : Activity() {
         }
     }
 
-    companion object { const val EXTRA_PRIVATE = "private" }
+    companion object {
+        const val EXTRA_PRIVATE = "private"
+        private const val REQ_TORRENT = 9303
+    }
 }

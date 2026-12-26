@@ -84,6 +84,7 @@ open class SyncActivity : Activity() {
         for ((k, label) in Sync.KINDS) {
             val sub = when (k) {
                 SyncKinds.PASSWORD -> if (Sync.hasPassphrase()) "End-to-end encrypted with your sync passphrase" else "Needs a sync passphrase (below)"
+                SyncKinds.FORMS -> if (Sync.hasPassphrase()) "End-to-end encrypted with your sync passphrase. The security code (CVC) is never saved" else "Needs a sync passphrase (below)"
                 SyncKinds.TAB -> "Your other devices can open this device's tabs"
                 SyncKinds.HISTORY -> "Last 90 days"
                 SyncKinds.HOME_PAGE -> "Shortcuts, widgets, background picture and to-dos"
@@ -92,20 +93,23 @@ open class SyncActivity : Activity() {
             }
             toggle(label, sub, k in kinds) { on ->
                 Sync.setKind(k, on)
-                if (on && k == SyncKinds.PASSWORD && !Sync.hasPassphrase()) passphrase()
+                if (on && (k == SyncKinds.PASSWORD || k == SyncKinds.FORMS) && !Sync.hasPassphrase()) passphrase()
             }
         }
 
-        section("Passwords")
+        val locked = Sync.lockedForms()
+        section("Sync passphrase")
         if (Sync.hasPassphrase()) {
             action("Change sync passphrase", "Then enter the new one on your other devices too") { passphrase() }
-            action("Remove sync passphrase", "Passwords stop syncing on this device") {
-                ui.dialog().setTitle("Remove sync passphrase?").setMessage("Passwords on this device stay, but they no longer sync.")
+            action("Remove sync passphrase", "Passwords, cards and addresses stop syncing on this device") {
+                ui.dialog().setTitle("Remove sync passphrase?").setMessage("Passwords, cards and addresses on this device stay, but they no longer sync.")
                     .setPositiveButton("Remove") { _, _ -> Sync.setPassphrase(null); rebuild() }.setNegativeButton("Cancel", null).show()
             }
         } else action("Set sync passphrase", "At least 8 characters") { passphrase() }
-        rows.note("Passwords are synced only with a sync passphrase, and they are encrypted with it on this phone before they go to Google Drive. " +
-            "Use the same passphrase on every device. Without it, passwords are not synced. Ferrow cannot recover a forgotten passphrase.")
+        if (locked > 0 && SyncKinds.FORMS in kinds) rows.note((if (locked == 1) "1 card or address" else "$locked cards or addresses") + " of your other devices " +
+            (if (Sync.hasPassphrase()) "use a different sync passphrase. Enter the same one here." else "arrive here once you set the same sync passphrase."))
+        rows.note("Passwords, cards and addresses are synced only with a sync passphrase, and they are encrypted with it on this phone before they go to Google Drive. " +
+            "Use the same passphrase on every device. Ferrow cannot recover a forgotten passphrase.")
 
         val devs = Sync.devices()
         if (devs.length() > 0) {
@@ -171,13 +175,14 @@ open class SyncActivity : Activity() {
             this.hint = hint
             setSingleLine()
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            typeface = android.graphics.Typeface.DEFAULT // a password field is monospaced by itself
         }
         val a = field("Sync passphrase")
         val b = field("Repeat passphrase")
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0)
-            addView(ui.text("Use the same passphrase on every device. Without it, passwords are not synced.", 13.5f, ui.pal.dim))
+            addView(ui.text("Use the same passphrase on every device. Without it, passwords, cards and addresses are not synced.", 13.5f, ui.pal.dim))
             addView(a, LinearLayout.LayoutParams(-1, -2))
             addView(b, LinearLayout.LayoutParams(-1, -2))
         }
@@ -200,7 +205,7 @@ open class SyncActivity : Activity() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0)
-            addView(ui.text("Bookmarks, history, notes and passwords stay on this device.", 14f, ui.pal.dim))
+            addView(ui.text("Bookmarks, history, notes, passwords, cards and addresses stay on this device.", 14f, ui.pal.dim))
             addView(cb)
             addView(ui.text("Deletes the \"Ferrow Sync\" folder for all devices. Devices that are still signed in upload their data again.", 12.5f, ui.pal.dim))
         }

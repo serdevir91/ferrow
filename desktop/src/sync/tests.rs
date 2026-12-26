@@ -85,7 +85,7 @@ fn unchanged_items_keep_their_record_byte_exact() {
     assert!(local_records(&clear, &shadow, me, Kinds::default(), 5_000_000).iter().any(|r| r.kind == KIND_HISTORY && r.deleted));
 
     // Kinds switched off: nothing of them.
-    let off = Kinds { bookmarks: false, history: false, notes: false, tabs: false, settings: false, home: false };
+    let off = Kinds { bookmarks: false, history: false, notes: false, tabs: false, settings: false, home: false, passwords: false, forms: false };
     assert!(local_records(&local, &shadow, me, off, 5_000_000).is_empty());
 }
 
@@ -151,7 +151,8 @@ impl Drop for Server {
 }
 
 fn server() -> Server {
-    let dir = tmp("server");
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = tmp(&format!("server{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let script = dir.join("drive_server.py");
     std::fs::write(&script, SERVER).unwrap();
     let port_file = dir.join("port");
@@ -218,7 +219,7 @@ impl Profile {
             home: k.home.then(|| self.home.clone()),
             removed: self.stores.removed.clone().unwrap_or_default(),
         };
-        let out = run(Job { data: self.data.clone(), api: api.clone(), tokens: self.tokens.clone(), local, kinds: k, device: self.state.device.clone(), profile_suffix: Some("Test".into()) });
+        let out = run(Job { data: self.data.clone(), api: api.clone(), tokens: self.tokens.clone(), local, kinds: k, pass_set: self.state.pass_set, device: self.state.device.clone(), profile_suffix: Some("Test".into()) });
         assert_eq!(out.error, None);
         let ch = apply(&mut self.stores, &out.apply);
         // What the window does: settings, the new tab page, then the echo state.
@@ -412,4 +413,232 @@ fn errors_in_plain_words() {
     }
     assert!(plain_error(&auth("access_denied")).0.contains("cancelled"));
     assert!(plain_error(&E::Http { status: 403, body: "storageQuotaExceeded".into() }).0.contains("full"));
+}
+
+// ------------------------------------------------------------------ passwords
+
+use crate::vault::Vault;
+
+fn vault(p: &Profile) -> Vault {
+    Vault::open(&p.data, crate::secure::keys(&p.data)).unwrap()
+}
+
+/// (origin, username, password), sorted.
+fn logins(p: &Profile) -> Vec<(String, String, String)> {
+    let mut v = vault(p);
+    let mut l: Vec<_> = v.rows().unwrap().into_iter().map(|r| (r.origin.clone(), r.username.clone(), v.password(r.id).unwrap().to_string())).collect();
+    l.sort();
+    l
+}
+
+fn login(o: &str, u: &str, p: &str) -> (String, String, String) {
+    (o.into(), u.into(), p.into())
+}
+
+fn set_pass(p: &mut Profile, pass: Option<&str>) {
+    vault(p).set_sync_pass(pass).unwrap();
+    p.state.pass_set = pass.is_some();
+}
+
+/// Fails when a file below `dir` holds one of `words` (the store itself is encrypted too).
+fn no_plaintext(dir: &Path, words: &[&str]) {
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            no_plaintext(&p, words);
+        } else {
+            let b = std::fs::read(&p).unwrap();
+            for w in words {
+                assert!(!b.windows(w.len()).any(|x| x == w.as_bytes()), "{w} in {}", p.display());
+            }
+        }
+    }
+}
+
+/// Reference values computed with Python's hashlib/hmac from the description in `SyncIds` (Android).
+#[test]
+fn password_ids_are_the_same_as_on_android() {
+    let k = pw::id_key("correct horse battery");
+    assert_eq!(pw::login_id(&k, "https://bank.test", "me"), "bab88cca1794cad574ed82c93ccac8ee");
+    assert_eq!(pw::login_id(&k, "https://örnek.test", "çağrı"), "456bfc300e3bceabb48c41844e14f275");
+    assert_ne!(pw::login_id(&pw::id_key("another passphrase"), "https://bank.test", "me"), pw::login_id(&k, "https://bank.test", "me"));
+    assert!(pw::check("1234567").is_err() && pw::check("12345678").is_ok() && pw::check("şifreşif").is_ok());
+}
+
+#[test]
+fn passwords_sync_only_with_the_same_passphrase() {
+    let srv = server();
+    let api = test_api(&srv.base);
+    let mut a = Profile::new("pa", &api);
+    let mut b = Profile::new("pb", &api);
+    vault(&a).save("https://shop.test/login", "ada", "hunter2-SECRET").unwrap();
+    vault(&a).save("https://bank.test", "ada", "bank-SECRET").unwrap();
+    vault(&b).save("https://only-b.test", "bob", "b-SECRET").unwrap();
+
+    // Without a passphrase nothing of them leaves.
+    let out = a.sync(&api);
+    assert!(!out.pw.on);
+    b.sync(&api);
+    assert_eq!(logins(&b).len(), 1);
+
+    // A has one, B not yet: B is told, the rest syncs.
+    set_pass(&mut a, Some("one passphrase"));
+    let out = a.sync(&api);
+    assert!(out.pw.on && out.pw.applied == 0 && out.pw.error.is_empty());
+    let out = b.sync(&api);
+    assert_eq!(out.pw.locked.len(), 1);
+    assert!(out.pw.note().contains("waiting"));
+
+    // Another passphrase: still nothing, B's bookmarks from A come anyway.
+    a.stores.toggle_bookmark("https://bm.test/", "B");
+    a.sync(&api);
+    set_pass(&mut b, Some("wrong passphrase"));
+    let out = b.sync(&api);
+    assert_eq!((out.pw.wrong.len(), out.pw.applied), (1, 0));
+    assert_eq!(b.bookmarks(), ["https://bm.test/"]);
+    assert_eq!(logins(&b).len(), 1);
+
+    // The same one: both have everything, and a second round changes nothing.
+    set_pass(&mut b, Some("one passphrase"));
+    let out = b.sync(&api);
+    assert_eq!((out.pw.wrong.len(), out.pw.applied), (0, 2));
+    assert!(out.apply.iter().all(|r| r.kind != KIND_PASSWORD) && out.pw.note().is_empty());
+    assert_eq!(a.sync(&api).pw.applied, 1);
+    let all = vec![login("https://bank.test", "ada", "bank-SECRET"), login("https://only-b.test", "bob", "b-SECRET"), login("https://shop.test", "ada", "hunter2-SECRET")];
+    assert_eq!(logins(&a), all);
+    assert_eq!(logins(&b), all);
+    for p in [&mut a, &mut b] {
+        let before = std::fs::read(p.data.join("sync/pw_shadow.json")).unwrap();
+        assert_eq!(p.sync(&api).pw.applied, 0);
+        assert_eq!(std::fs::read(p.data.join("sync/pw_shadow.json")).unwrap(), before);
+    }
+
+    // A change and a deletion travel.
+    vault(&b).save("https://shop.test", "ada", "changed-SECRET").unwrap();
+    let id = vault(&b).rows().unwrap().iter().find(|r| r.origin == "https://bank.test").unwrap().id;
+    vault(&b).delete(id).unwrap();
+    b.sync(&api);
+    assert_eq!(a.sync(&api).pw.applied, 2);
+    let all = vec![login("https://only-b.test", "bob", "b-SECRET"), login("https://shop.test", "ada", "changed-SECRET")];
+    assert_eq!(logins(&a), all);
+    b.sync(&api);
+    assert_eq!(logins(&b), all);
+
+    // A lost store (reset, or its file deleted) never deletes elsewhere.
+    vault(&b).reset().unwrap();
+    pw::replaced();
+    let out = b.sync(&api);
+    assert!(out.pw.lost && !out.pw.on);
+    set_pass(&mut b, Some("one passphrase"));
+    assert_eq!(b.sync(&api).pw.applied, 2, "everything comes back");
+    a.sync(&api);
+    assert_eq!(logins(&a), all);
+    assert_eq!(logins(&b), all);
+
+    // A new passphrase on both: nothing is lost, nothing is doubled.
+    for p in [&mut a, &mut b] {
+        set_pass(p, Some("a new passphrase"));
+    }
+    a.sync(&api);
+    b.sync(&api);
+    a.sync(&api);
+    assert_eq!(logins(&a), all);
+    assert_eq!(logins(&b), all);
+
+    // Switched off: they stay, on both sides.
+    b.state.kinds.passwords = false;
+    b.sync(&api);
+    a.sync(&api);
+    assert_eq!(logins(&a), all);
+
+    // Nothing readable in any local file, and none in what lies in Drive.
+    let words = ["SECRET", "one passphrase", "a new passphrase"];
+    for p in [&a, &b] {
+        no_plaintext(&p.data, &words);
+        let sync = p.data.join("sync");
+        no_plaintext(&sync, &["shop.test", "bank.test"]);
+    }
+    let mut c = client(&api, a.tokens.clone());
+    let f = c.find_folder(drive::FOLDER_NAME).unwrap().unwrap();
+    for file in c.list(&f).unwrap() {
+        let b = c.download(&file.id).unwrap();
+        let mut plain = String::new();
+        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&b[..]), &mut plain).unwrap();
+        for w in ["SECRET", "shop.test", "only-b.test", "passphrase"] {
+            assert!(!plain.contains(w), "{w} in the Drive file");
+        }
+    }
+}
+
+/// The store changed while the sync was on the network: the user's change wins and is sent next.
+#[test]
+fn a_change_during_the_sync_is_kept() {
+    let d = tmp("pw-race");
+    let mut v = Vault::open(&d, crate::secure::keys(&d)).unwrap();
+    v.set_sync_pass(Some("one passphrase")).unwrap();
+    v.save("https://shop.test", "ada", "old").unwrap();
+    let mut s = pw::Store::open(&d).unwrap().unwrap();
+    let mine = s.records(Kinds::default(), &[], 1_000).unwrap();
+    let mut theirs = mine[0].clone();
+    theirs.updated += 10_000;
+    theirs.data["password"] = "remote".into();
+    v.save("https://shop.test", "ada", "typed meanwhile").unwrap();
+    assert_eq!(s.apply(&[theirs.clone()], &[theirs.clone()]).unwrap(), 0);
+    let next = s.records(Kinds::default(), &[], 2_000).unwrap();
+    assert_eq!(next[0].data["password"], "typed meanwhile");
+    assert!(next[0].updated > theirs.updated, "it wins the next merge");
+    // A record that names another site than its id says is refused, and does not become a deletion.
+    let mut odd = theirs.clone();
+    odd.id = "0".repeat(32);
+    assert_eq!(s.apply(&[odd.clone()], &[odd]).unwrap(), 0);
+    assert!(s.records(Kinds::default(), &[], 3_000).unwrap().iter().all(|r| !r.deleted));
+}
+
+fn a_card(id: &str, number: &str) -> sealed::Form {
+    let fields = [("number", number), ("name", "Ada Lovelace"), ("month", "8"), ("year", "2031")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+    sealed::Form { kind: sealed::KIND_CARD.into(), id: id.into(), fields, created: 1_000, changed: 1_000 }
+}
+
+fn numbers(p: &Profile) -> Vec<String> {
+    let mut v: Vec<String> = vault(p).forms().unwrap().iter().map(|f| f.fields["number"].clone()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn cards_sync_and_pass_through_a_device_without_the_passphrase() {
+    let srv = server();
+    let api = test_api(&srv.base);
+    let (mut a, mut b, mut c) = (Profile::new("ca", &api), Profile::new("cb", &api), Profile::new("cc", &api));
+    vault(&a).form_put(&a_card("one", "4242424242424242")).unwrap();
+    vault(&a).form_put(&a_card("two", "5555555555554444")).unwrap();
+    a.sync(&api);
+    assert!(!std::fs::read_to_string(a.data.join("sync/shadow.json")).unwrap().contains("card"), "nothing leaves without a passphrase");
+    set_pass(&mut a, Some("one passphrase"));
+    a.sync(&api);
+    // C has none: it is told, keeps nothing readable, and passes them on.
+    let out = c.sync(&api);
+    assert_eq!((out.pw.locked.len(), numbers(&c).len()), (1, 0));
+    assert!(std::fs::read_to_string(c.data.join("sync/shadow.json")).unwrap().contains("\"card\""));
+    set_pass(&mut b, Some("one passphrase"));
+    assert_eq!(b.sync(&api).pw.applied, 2);
+    assert_eq!(numbers(&b), ["4242424242424242", "5555555555554444"]);
+    assert_eq!(b.sync(&api).pw.applied, 0);
+    vault(&b).form_delete("one").unwrap();
+    b.sync(&api);
+    c.sync(&api);
+    a.sync(&api);
+    assert_eq!(numbers(&a), ["5555555555554444"]);
+    // Another passphrase on A: B is told and keeps its card.
+    set_pass(&mut a, Some("a new passphrase"));
+    a.sync(&api);
+    let out = b.sync(&api);
+    assert_eq!((out.pw.forms_locked, out.pw.note().contains("different"), numbers(&b).len()), (1, true, 1));
+    set_pass(&mut b, Some("a new passphrase"));
+    assert_eq!(b.sync(&api).pw.forms_locked, 0);
+    a.sync(&api);
+    for p in [&a, &b, &c] {
+        no_plaintext(&p.data, &["5555555555554444", "4242424242424242", "Lovelace", "passphrase"]);
+    }
+    assert_eq!((numbers(&a), numbers(&b).len()), (vec!["5555555555554444".to_string()], 1));
 }

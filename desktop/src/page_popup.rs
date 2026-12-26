@@ -2,8 +2,9 @@
 //! payment and share windows. They are real windows with an opener, because the page waits for an answer
 //! through `window.opener`; a new tab has none, so the sign-in would never reach the site.
 //! Windows without a size (links with `target=_blank`) stay tabs. Windows: WebView2's own popup window.
-//! macOS: the window below. It shows the site's address in its title, has Ferrow's ad blocking, and none of the
-//! tab scripts (password fill, agents): those belong to the opener's tab.
+//! macOS: the window below. It shows the site's address in its title, has Ferrow's ad blocking and passkeys
+//! (sites confirm it is you in such windows), and none of the tab scripts (password fill, agents): those
+//! belong to the opener's tab.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -56,6 +57,16 @@ pub fn forget_clicks() {
     unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_MBUTTON.0 as i32) };
 }
 
+/// Popups count from here in the ids of passkey requests; tab ids stay far below.
+#[cfg(target_os = "macos")]
+const FIRST: u32 = 1 << 31;
+
+/// The page and live address of an open popup, for passkeys.
+#[cfg(target_os = "macos")]
+pub fn view(id: u32) -> Option<(objc2::rc::Retained<objc2_web_kit::WKWebView>, String)> {
+    mac::view(id)
+}
+
 /// Frees closed popups; called from the event loop, not from WebKit's own callback.
 pub fn sweep() {
     #[cfg(target_os = "macos")]
@@ -65,6 +76,7 @@ pub fn sweep() {
 #[cfg(target_os = "macos")]
 mod mac {
     use std::cell::RefCell;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use block2::DynBlock;
     use objc2::rc::Retained;
@@ -73,8 +85,8 @@ mod mac {
     use objc2_app_kit::{NSAppearanceCustomization, NSBackingStoreType, NSWindow, NSWindowDelegate, NSWindowStyleMask};
     use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
     use objc2_web_kit::{
-        WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKUIDelegate, WKUserContentController, WKWebView, WKWebViewConfiguration,
-        WKWindowFeatures,
+        WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler, WKUIDelegate, WKUserContentController,
+        WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
     };
     use tao::event_loop::EventLoopProxy;
     use wry::NewWindowFeatures;
@@ -82,6 +94,7 @@ mod mac {
     use crate::Ev;
 
     struct Popup {
+        id: u32,
         window: Retained<NSWindow>,
         view: Retained<WKWebView>,
         _delegate: Retained<Delegate>,
@@ -95,6 +108,7 @@ mod mac {
     struct Ivars {
         proxy: EventLoopProxy<Ev>,
         opener: u32,
+        id: u32,
     }
 
     define_class!(
@@ -134,6 +148,20 @@ mod mac {
                     let _ = self.ivars().proxy.send_event(Ev::Open(url, self.ivars().opener));
                 }
                 None
+            }
+        }
+
+        unsafe impl WKScriptMessageHandler for Delegate {
+            /// Passkey requests of the popup's own page.
+            #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+            fn message(&self, _c: &WKUserContentController, m: &WKScriptMessage) {
+                // SAFETY: properties of a live message.
+                let (frame, body) = unsafe { (m.frameInfo(), m.body().downcast::<NSString>()) };
+                // SAFETY: as above. The address of the page that sent it, not of the one shown when it is read.
+                let (main, url) = unsafe { (frame.isMainFrame(), frame.request().URL().and_then(|u| u.absoluteString())) };
+                if let (true, Some(url), Ok(body)) = (main, url, body) {
+                    let _ = self.ivars().proxy.send_event(Ev::PopupIpc(self.ivars().id, body.to_string(), url.to_string()));
+                }
             }
         }
 
@@ -183,7 +211,9 @@ mod mac {
         let y = (base.origin.y + (base.size.height - h) / 2.0).clamp(room.origin.y, room.origin.y + room.size.height - h);
         let rect = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
         let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable;
-        let delegate = Delegate::alloc(mtm).set_ivars(Ivars { proxy: proxy.clone(), opener });
+        static NEXT: AtomicU32 = AtomicU32::new(super::FIRST);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let delegate = Delegate::alloc(mtm).set_ivars(Ivars { proxy: proxy.clone(), opener, id });
         // SAFETY: plain AppKit and WebKit calls on the main thread. The configuration is the one WebKit gave for this
         // window; its script controller is replaced, because the given one is the opener tab's (its messages would
         // count as the tab's).
@@ -194,6 +224,15 @@ mod mac {
             let config = &f.opener.target_configuration;
             let scripts = WKUserContentController::new(mtm);
             crate::mac::add_rules(&scripts);
+            if let Some(js) = crate::passkey::page_script(!config.websiteDataStore().isPersistent()) {
+                scripts.addScriptMessageHandler_name(ProtocolObject::from_ref(&*delegate), &NSString::from_str("ipc"));
+                scripts.addUserScript(&WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                    mtm.alloc::<WKUserScript>(),
+                    &NSString::from_str(js),
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    true,
+                ));
+            }
             config.setUserContentController(&scripts);
             let view = WKWebView::initWithFrame_configuration(mtm.alloc::<WKWebView>(), NSRect::new(NSPoint::new(0.0, 0.0), rect.size), config);
             view.setCustomUserAgent(f.opener.webview.customUserAgent().as_deref());
@@ -204,7 +243,7 @@ mod mac {
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            POPUPS.with(|p| p.borrow_mut().push(Popup { window: window.clone(), view: view.clone(), _delegate: delegate, closed: false }));
+            POPUPS.with(|p| p.borrow_mut().push(Popup { id, window: window.clone(), view: view.clone(), _delegate: delegate, closed: false }));
             (window, view)
         };
         window.setAppearance(from.appearance().as_deref());
@@ -212,6 +251,13 @@ mod mac {
         window.setContentView(Some(&view));
         window.makeKeyAndOrderFront(None);
         Some(view)
+    }
+
+    pub fn view(id: u32) -> Option<(Retained<WKWebView>, String)> {
+        let v = POPUPS.with(|p| p.borrow().iter().find(|p| p.id == id && !p.closed).map(|p| p.view.clone()))?;
+        // SAFETY: property of a live webview.
+        let url = unsafe { v.URL() }.and_then(|u| u.absoluteString())?.to_string();
+        Some((v, url))
     }
 
     pub fn sweep() {

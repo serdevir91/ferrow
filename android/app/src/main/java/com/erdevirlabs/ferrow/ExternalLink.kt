@@ -21,6 +21,10 @@ class ExternalLink(private val act: Activity, private val ui: Ui, private val in
      */
     fun follow(uri: Uri, page: String?, tapped: Boolean, load: ((String) -> Unit)?) {
         val scheme = uri.scheme?.lowercase() ?: return
+        if (scheme == "magnet") {
+            if (tapped) Torrents.openLink(act, uri.toString(), incognito) else notice("The page tried to open a torrent")
+            return
+        }
         val i = try {
             if (scheme == "intent" || scheme == "android-app") Intent.parseUri(uri.toString(), if (scheme == "intent") Intent.URI_INTENT_SCHEME else Intent.URI_ANDROID_APP_SCHEME)
             else Intent(Intent.ACTION_VIEW, uri)

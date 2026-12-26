@@ -26,13 +26,16 @@ import android.widget.ListView
 /**
  * Saved passwords: unlocked with the screen lock (fingerprint, face, PIN, pattern), FLAG_SECURE so
  * the list never shows in screenshots or the recents preview. Search, view, copy, edit, delete,
- * add by hand, and the list of sites where Ferrow never offers to save.
+ * add by hand, and the list of sites where Ferrow never offers to save. Payment cards and addresses ([Forms]) are listed above them.
  */
 open class PasswordsActivity : Activity() {
     private lateinit var ui: Ui
     private lateinit var p: Prefs
     private lateinit var store: Passwords
     private var all: List<Passwords.Login> = emptyList()
+    private var cards: List<Forms.Shown> = emptyList()
+    private var addresses: List<Forms.Shown> = emptyList()
+    private lateinit var forms: LinearLayout
     private var items: List<Passwords.Login> = emptyList()
     private lateinit var search: EditText
     private lateinit var screen: Screen
@@ -60,13 +63,15 @@ open class PasswordsActivity : Activity() {
         ui = Ui(this, pal)
         store = Passwords.get(this)
 
-        screen = Screen(this, ui, "Passwords")
-        screen.action(R.drawable.ic_add, "Add password") { if (unlocked) edit(null) }
+        screen = Screen(this, ui, "Passwords and cards")
+        screen.action(R.drawable.ic_add, "Add") { if (unlocked) add() }
         head = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         settings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         search = ui.searchField("Search passwords") { filter() }
         empty = FrameLayout(this)
+        forms = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         head.addView(settings)
+        head.addView(forms)
         head.addView(search, LinearLayout.LayoutParams(-1, ui.dp(48)).apply { setMargins(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12)) })
         head.addView(empty)
         val lv = screen.useList(ListView(this)).apply {
@@ -110,7 +115,7 @@ open class PasswordsActivity : Activity() {
             return
         }
         authOpen = true
-        ScreenLock.ask(this, "Unlock passwords") { ok -> authOpen = false; if (ok) opened() else finish() }
+        ScreenLock.ask(this, "Unlock passwords and cards") { ok -> authOpen = false; if (ok) opened() else finish() }
     }
 
     @Deprecated("Deprecated in Java")
@@ -130,7 +135,12 @@ open class PasswordsActivity : Activity() {
     private fun load() {
         Passwords.io.execute {
             val r = try { store.all() } catch (e: Exception) { emptyList() }
+            val fs = Forms.get(this)
+            val c = try { fs.list(Forms.CARD) } catch (e: Exception) { emptyList() }
+            val a = try { fs.list(Forms.ADDRESS) } catch (e: Exception) { emptyList() }
             runOnUiThread {
+                cards = c; addresses = a
+                showForms()
                 all = r.sortedWith(compareBy({ Prefs.host(it.origin) }, { it.username.lowercase() }))
                 filter()
             }
@@ -139,8 +149,107 @@ open class PasswordsActivity : Activity() {
         val rows = Rows(ui, settings)
         rows.section(null)
         rows.toggle("Offer to save passwords", "Ask after you sign in, fill on login fields", p.savePasswords, ui.tile(R.drawable.ic_pw_key, Screen.AMBER)) { p.savePasswords = it }
+        rows.toggle("Save and fill payment cards", "Filling asks for your screen lock", p.saveCards, ui.tile(R.drawable.ic_card, Screen.BLUE)) { p.saveCards = it }
+        rows.toggle("Save and fill addresses", null, p.saveAddresses, ui.tile(R.drawable.ic_perm_location, Screen.GREEN)) { p.saveAddresses = it }
         val never = p.neverSaveSites.size
         if (never > 0) rows.link("Never saved", if (never == 1) "1 site" else "$never sites", ui.tile(R.drawable.ic_close, Screen.SLATE)) { neverSheet() }
+    }
+
+    private fun showForms() {
+        forms.removeAllViews()
+        val rows = Rows(ui, forms)
+        fun list(title: String, l: List<Forms.Shown>, icon: Int, tint: Int) {
+            if (l.isEmpty()) return
+            rows.section(title)
+            l.forEach { f -> rows.link(f.title, f.detail, ui.tile(icon, tint)) { formDetails(f) } }
+        }
+        list("Payment cards", cards, R.drawable.ic_card, Screen.BLUE)
+        list("Addresses", addresses, R.drawable.ic_perm_location, Screen.GREEN)
+        if (rows.count > 0 && all.isNotEmpty()) forms.addView(ui.text("Passwords", 13.5f, ui.pal.dim, bold = true).apply { setPadding(ui.dp(20), ui.dp(20), ui.dp(20), 0) })
+    }
+
+    private fun add() {
+        val sh = Sheet(ui)
+        sh.title("Add", null, R.drawable.ic_add)
+        sh.item(R.drawable.ic_pw_key, "Password") { sh.dismiss(); edit(null) }
+        sh.item(R.drawable.ic_card, "Payment card") { sh.dismiss(); editForm(Forms.CARD, null) }
+        sh.item(R.drawable.ic_perm_location, "Address") { sh.dismiss(); editForm(Forms.ADDRESS, null) }
+        sh.show()
+    }
+
+    private fun formDetails(s: Forms.Shown) {
+        val card = s.form.kind == Forms.CARD
+        val sh = Sheet(ui)
+        sh.title(s.title, if (card) s.detail else null, if (card) R.drawable.ic_card else R.drawable.ic_perm_location)
+        var top = 0
+        for ((k, label) in if (card) CARD_FIELDS else ADDRESS_FIELDS) {
+            if (card && (k == "month" || k == "year")) continue
+            val v = s.form.fields[k].orEmpty().ifEmpty { continue }
+            sh.label(label, top); top = 12
+            if (card && k == "number") sh.body.addView(valueRow("•••• " + v.takeLast(4), v.chunked(4).joinToString(" ")) { copy(label, v, true) })
+            else sh.body.addView(valueRow(v.replace("\n", ", "), null) { copy(label, v, false) })
+        }
+        if (card) sh.note("The security code (CVC) is never saved.")
+        sh.button("Edit") { sh.dismiss(); editForm(s.form.kind, s.form) }
+        sh.button("Delete") {
+            ui.dialog().setTitle(if (card) "Delete this card?" else "Delete this address?").setMessage(s.title)
+                .setPositiveButton("Delete") { _, _ ->
+                    sh.dismiss()
+                    Passwords.io.execute { Forms.get(this).delete(s.form.kind, s.form.id); runOnUiThread { load() } }
+                }.setNegativeButton("Cancel", null).show()
+        }
+        sh.show()
+    }
+
+    private fun editForm(kind: String, f: Forms.Form?) {
+        val card = kind == Forms.CARD
+        val sh = Sheet(ui)
+        sh.title((if (f == null) "Add " else "Edit ") + if (card) "card" else "address", null, if (card) R.drawable.ic_card else R.drawable.ic_perm_location)
+        val boxes = LinkedHashMap<String, EditText>()
+        val text = InputType.TYPE_CLASS_TEXT
+        var top = 0
+        for ((k, label) in if (card) CARD_FIELDS else ADDRESS_FIELDS) {
+            if (k == "year") continue // next to the month
+            val type = when (k) {
+                "number", "month" -> InputType.TYPE_CLASS_NUMBER
+                "phone" -> InputType.TYPE_CLASS_PHONE
+                "email" -> text or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                "country" -> text or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                "street" -> text or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+                else -> text or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            }
+            val hint = when (k) { "month" -> "MM"; "country" -> "TR"; "label" -> "Optional"; else -> "" }
+            val box = field(f?.fields?.get(k).orEmpty(), hint, type)
+            if (k == "street") { box.isSingleLine = false; box.maxLines = 3; box.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12)) }
+            if (k == "number") box.filters = arrayOf(android.text.InputFilter.LengthFilter(19))
+            boxes[k] = box
+            sh.label(label, top); top = 12
+            if (k == "month") {
+                val year = field(f?.fields?.get("year").orEmpty(), "YYYY", InputType.TYPE_CLASS_NUMBER)
+                boxes["year"] = year
+                sh.body.addView(ui.row().apply {
+                    addView(box, LinearLayout.LayoutParams(0, ui.dp(46), 1f))
+                    addView(year, LinearLayout.LayoutParams(0, ui.dp(46), 1f).apply { marginStart = ui.dp(10) })
+                })
+            } else sh.body.addView(box, LinearLayout.LayoutParams(-1, if (k == "street") -2 else ui.dp(46)))
+        }
+        if (card) sh.note("The security code (CVC) is never saved.")
+        val problem = problem(sh)
+        sh.button("Save", primary = true) {
+            val values = boxes.mapValues { it.value.text.toString() }
+            Passwords.io.execute {
+                val err = try { Forms.get(this).save(kind, f?.id, values) } catch (e: Exception) { "Not saved" }
+                runOnUiThread { if (err != null) problem(err) else { sh.dismiss(); load() } }
+            }
+        }
+        sh.button("Cancel") { sh.dismiss() }
+        sh.show()
+    }
+
+    /** A line above the buttons that says what is wrong; a notice would lie behind the sheet. */
+    private fun problem(sh: Sheet): (String) -> Unit {
+        val line = sh.note("", Screen.WARN).apply { visibility = View.GONE }
+        return { line.text = it; line.visibility = View.VISIBLE; line.announceForAccessibility(it) }
     }
 
     private fun filter() {
@@ -149,7 +258,8 @@ open class PasswordsActivity : Activity() {
         items = if (q.isEmpty()) all else all.filter { q in it.origin.lowercase() || q in it.username.lowercase() }
         empty.removeAllViews()
         search.visibility = if (all.isEmpty()) View.GONE else View.VISIBLE
-        if (all.isEmpty()) empty.addView(ui.emptyState(R.drawable.ic_pw_key, "No saved passwords", "Ferrow offers to save one when you sign in to a site. Tap + to add one, or import a CSV in Settings."))
+        if (all.isEmpty() && (cards.isNotEmpty() || addresses.isNotEmpty())) {}
+        else if (all.isEmpty()) empty.addView(ui.emptyState(R.drawable.ic_pw_key, "No saved passwords", "Ferrow offers to save one when you sign in to a site. Tap + to add one, or import a CSV in Settings."))
         else if (items.isEmpty()) empty.addView(ui.emptyState(R.drawable.ic_search, "Nothing found", "No site or username matches."))
         adapter.notifyDataSetChanged()
     }
@@ -214,10 +324,10 @@ open class PasswordsActivity : Activity() {
             addView(t, LinearLayout.LayoutParams(0, -2, 1f))
             if (secret != null) {
                 var on = false
-                val eye = ui.icon(R.drawable.ic_pw_show, 40, 9, ui.pal.dim, "Show password") {}
+                val eye = ui.icon(R.drawable.ic_pw_show, 40, 9, ui.pal.dim, "Show") {}
                 eye.setOnClickListener {
                     on = !on
-                    t.text = if (on) secret else DOTS
+                    t.text = if (on) secret else shown
                     eye.setImageResource(if (on) R.drawable.ic_pw_hide else R.drawable.ic_pw_show)
                 }
                 addView(eye)
@@ -257,13 +367,14 @@ open class PasswordsActivity : Activity() {
                 setOnClickListener { pass.setText(Passwords.generate()) }
             }, LinearLayout.LayoutParams(-2, ui.dp(46)))
         })
+        val problem = problem(sh)
         sh.button("Save", primary = true) {
             val pw = pass.text.toString()
             val u = user.text.toString().trim()
-            if (pw.isEmpty()) { Notice.show(this, ui, "Enter a password"); return@button }
+            if (pw.isEmpty()) { problem("Enter a password"); return@button }
             if (l == null) {
                 val o = Passwords.origin(site.text.toString())
-                if (o == null) { Notice.show(this, ui, "Enter a web address like example.com"); return@button }
+                if (o == null) { problem("Enter a web address like example.com"); return@button }
                 Passwords.io.execute { store.save(o, u, pw); runOnUiThread { load() } }
                 sh.dismiss()
             } else {
@@ -312,6 +423,9 @@ open class PasswordsActivity : Activity() {
     }
 
     companion object {
+        private val CARD_FIELDS = listOf("number" to "Card number", "month" to "Expires", "year" to "", "name" to "Name on card", "label" to "Label")
+        private val ADDRESS_FIELDS = listOf("name" to "Name", "company" to "Company", "street" to "Street address", "district" to "District", "city" to "City",
+            "region" to "Province or state", "postal" to "Postal code", "country" to "Country code", "phone" to "Phone", "email" to "Email")
         private const val DOTS = "••••••••••"
     }
 }

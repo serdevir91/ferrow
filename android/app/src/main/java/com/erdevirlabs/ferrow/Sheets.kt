@@ -32,8 +32,9 @@ import java.text.NumberFormat
  * Bottom sheet: a glass card that springs up from the bottom over a fading scrim while the activity behind it
  * blurs (Android 12+); back, a tap outside or pulling the card down closes it. The dialog window fills the
  * screen (scrim behind the system bars too); the card keeps clear of the navigation bar and the keyboard.
+ * [alone] = nothing of ours lies behind it that could blur, so the card is opaque.
  */
-class Sheet(val ui: Ui) {
+class Sheet(val ui: Ui, alone: Boolean = false) {
     private val pal = ui.pal
     val body = LinearLayout(ui.ctx).apply {
         orientation = LinearLayout.VERTICAL
@@ -64,7 +65,7 @@ class Sheet(val ui: Ui) {
         card.apply {
             orientation = LinearLayout.VERTICAL
             val r = ui.dp(16).toFloat()
-            background = Glass.surface(ui, pal.card, radii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f))
+            background = Glass.surface(ui, pal.card, opacity = if (alone) 0xFF else Glass.opacity(pal, Glass.blurs), radii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f))
             // Handle strip; the whole card (see SheetCard) can be dragged down to close.
             addView(FrameLayout(ui.ctx).apply {
                 addView(View(ui.ctx).apply { background = ui.round(pal.stroke, 3) },
@@ -142,6 +143,9 @@ class Sheet(val ui: Ui) {
 
     /** Shows the sheet; with [from] (the button that opened it) the card grows out of that spot like a menu. */
     fun show(from: View? = null) {
+        // A sheet over a screen that is hidden from screenshots is hidden too (a dialog window does not inherit that).
+        val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        if ((ui.ctx as? android.app.Activity)?.window?.attributes?.flags?.and(secure) == secure) dialog.window?.addFlags(secure)
         if (ui.ctx.isFinishing || dialog.isShowing) return
         fromX = from?.let { val xy = IntArray(2); it.getLocationOnScreen(xy); xy[0] + it.width / 2f } ?: -1f
         Motion.pressAll(body)
