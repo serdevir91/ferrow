@@ -108,8 +108,8 @@ object Torrents {
             else -> Downloads.QUEUED
         }
         val note = when (state) {
-            "checking" -> "Checking files"
-            "running" -> if (peers == 0) "Looking for peers" else if (peers == 1) "1 peer" else "$peers peers"
+            "checking" -> if (o.isNull("filling")) "Checking files" else "Preparing storage"
+            "running" -> if (peers == 0) "Looking for peers" else if (o.optBoolean("stalled")) "Nobody is sending right now" else if (peers == 1) "1 peer" else "$peers peers"
             "seeding" -> "Sharing"
             else -> ""
         }

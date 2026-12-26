@@ -13,7 +13,7 @@ fn main() {
     let one = dir.join("data/Test film.mp4");
     let many = dir.join("data/Test album");
     std::fs::create_dir_all(many.join("Extras")).unwrap();
-    std::fs::write(&one, swarm::noise(1, 60 << 20)).unwrap();
+    std::fs::write(&one, swarm::noise(1, 72 << 20)).unwrap();
     for (i, n) in ["01 First.mp3", "02 Second.mp3", "Extras/cover.jpg", "Extras/readme.txt"].iter().enumerate() {
         std::fs::write(many.join(n), swarm::noise(i as u64 + 5, [9 << 20, 7 << 20, 700_000, 900][i])).unwrap();
     }

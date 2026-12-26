@@ -12,6 +12,9 @@
 //! One task ([`run`]) compares every half second what each torrent should do ([`Item::want`]) with what it
 //! does and corrects it; the public calls only change the wish. A finished torrent that does not seed leaves
 //! the engine, and with nothing left to do the engine stops.
+//!
+//! A removed torrent is out of the list at once. Its engine part and files follow in the background, with
+//! `<info hash>.gone` as the note of what is still to delete; until then the same torrent, added again, waits.
 
 mod storage;
 
@@ -27,13 +30,13 @@ use librqbit::api::TorrentIdOrHash;
 use librqbit::dht::{DhtPersistenceConfig, Id20};
 use librqbit::limits::LimitsConfig;
 use librqbit::storage::StorageFactoryExt;
-use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListenerOptions, Magnet, Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState};
+use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, DhtSessionConfig, ListenerOptions, Magnet, PeerConnectionOptions, Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 
 use crate::names::{sanitize, unique_path};
-use storage::{Entry, Files, Registry};
+use storage::{Entry, Files, Registry, Trash, free, used};
 
 /// Largest `.torrent` file that is read.
 pub const MAX_TORRENT_FILE: u64 = 32 << 20;
@@ -44,6 +47,16 @@ const TICK: Duration = Duration::from_millis(500);
 const IDLE: Duration = Duration::from_secs(45);
 /// Progress is written this often while a torrent runs.
 const SAVE: Duration = Duration::from_secs(15);
+/// Peers may be silent this long (they say something at least every two minutes, also when they have nothing
+/// to give). librqbit's 10 s would drop everyone who lets us wait in line, and ask them again after 10 s, 1, 6
+/// and 36 minutes and then every hour.
+const SILENT: Duration = Duration::from_secs(130);
+/// A download that gets nothing for this long looks for peers anew, then after twice as long and so on:
+/// after a lost network the engine would come back to its peers only after minutes or hours.
+const STALL: Duration = Duration::from_secs(45);
+const STALL_MAX: Duration = Duration::from_secs(300);
+/// A wait that took this much longer by the clock on the wall: the computer slept.
+const SLEPT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -191,6 +204,12 @@ struct Item {
     checking: Option<u64>,
     last_up: u64,
     saved: Instant,
+    /// Disk space being made ready, 0..1.
+    filling: Option<f64>,
+    /// Bytes from peers since the engine started it, and when that number last grew.
+    got: (u64, Instant),
+    /// New starts since then.
+    kicks: u32,
 }
 
 impl Item {
@@ -200,6 +219,11 @@ impl Item {
 
     fn path(&self) -> PathBuf {
         if self.meta.folder { self.root.clone() } else { self.root.join(&self.meta.files[0].path) }
+    }
+
+    /// The folder that was there before the torrent.
+    fn keep(&self) -> &Path {
+        self.root.parent().filter(|_| self.meta.folder).unwrap_or(&self.root)
     }
 
     fn missing(&self) -> bool {
@@ -222,7 +246,17 @@ impl Item {
     }
 
     fn quiet(&mut self) {
-        (self.speed, self.up_speed, self.peers, self.live, self.checking, self.last_up) = (0, 0, 0, false, None, 0);
+        (self.speed, self.up_speed, self.peers, self.live, self.checking, self.last_up, self.filling) = (0, 0, 0, false, None, 0, None);
+        self.moved();
+    }
+
+    fn moved(&mut self) {
+        (self.got, self.kicks) = ((0, Instant::now()), 0);
+    }
+
+    /// Runs, but nobody sends anything.
+    fn stalled(&self) -> bool {
+        self.live && !self.complete && self.speed == 0 && (self.kicks > 0 || self.got.1.elapsed() > Duration::from_secs(20))
     }
 
     fn status(&self, ratio: f64) -> &'static str {
@@ -252,6 +286,7 @@ impl Item {
             "error": self.error, "path": path.to_string_lossy(), "created": self.created, "finished": self.finished,
             "incognito": self.incognito, "resumable": true, "exists": !self.complete || path.exists(), "folder": self.meta.folder,
             "checked": self.checking.map(|c| (c as f64 / self.meta.files.iter().map(|f| f.len).sum::<u64>().max(1) as f64).min(1.0)),
+            "filling": self.filling, "stalled": self.stalled(),
             "uploaded": self.uploaded, "upSpeed": self.up_speed, "peers": self.peers, "seen": self.seen,
             "files": self.meta.files.iter().filter(|f| !f.pad).count(), "chosen": self.meta.files.iter().filter(|f| f.wanted).count(),
             "hash": self.meta.hash, "trackers": self.meta.trackers.len(),
@@ -303,6 +338,7 @@ impl Item {
         Item {
             meta, root, incognito, created: now_ms(), finished: 0, uploaded: 0, paused: false, complete: false, seed: Seed::Rule, error: String::new(), done: 0, have,
             speed: 0, up_speed: 0, peers: 0, seen: 0, live: false, checking: None, last_up: 0, saved: Instant::now(),
+            filling: None, got: (0, Instant::now()), kicks: 0,
         }
     }
 }
@@ -318,6 +354,8 @@ struct Add {
     /// None while the magnet link is looked up.
     meta: Option<Meta>,
     error: String,
+    /// Why it could not start; the user may change something and try again.
+    note: String,
     peers: Vec<SocketAddr>,
     task: Option<tokio::task::AbortHandle>,
 }
@@ -328,7 +366,7 @@ impl Add {
         json!({
             "id": format!("a{}", self.id), "kind": "add", "name": self.name, "url": self.link, "host": "Torrent", "created": self.created, "incognito": self.incognito,
             "status": if !self.error.is_empty() { "failed" } else if self.meta.is_some() { "ready" } else { "looking" },
-            "error": self.error, "files": files.iter().filter(|f| !f.pad).count(), "total": files.iter().filter(|f| f.wanted).map(|f| f.len).sum::<u64>(),
+            "error": self.error, "note": self.note, "files": files.iter().filter(|f| !f.pad).count(), "total": files.iter().filter(|f| f.wanted).map(|f| f.len).sum::<u64>(),
         })
     }
 }
@@ -354,6 +392,12 @@ struct Shared {
     closed: AtomicBool,
     /// Hashes that finished since the last [`Torrents::finished`].
     finished: Mutex<Vec<String>>,
+    /// Messages for the user since the last [`Torrents::notes`].
+    notes: Mutex<Vec<String>>,
+    /// Removed torrents whose engine part or files are still there.
+    leaving: Mutex<HashSet<String>>,
+    /// One change to the engine's list at a time: a torrent must not enter it while its removal looks for it.
+    step: tokio::sync::Mutex<()>,
     wake: Notify,
 }
 
@@ -372,6 +416,7 @@ impl Torrents {
     pub fn new(dir: &Path, cfg: Config) -> Torrents {
         let _ = std::fs::create_dir_all(dir);
         let mut items = BTreeMap::new();
+        let mut gone = Vec::new();
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if let Some(hash) = name.strip_suffix(".json").filter(|h| h.len() == 40)
@@ -379,6 +424,23 @@ impl Torrents {
             {
                 items.insert(hash.to_string(), item);
             }
+            if let Some(hash) = name.strip_suffix(".gone").filter(|h| h.len() == 40) {
+                gone.push(hash.to_string());
+            }
+        }
+        // Removed in an earlier run, but not everything could be deleted.
+        gone.retain(|h| !items.contains_key(h));
+        if !gone.is_empty() {
+            let dir = dir.to_path_buf();
+            std::thread::spawn(move || {
+                for hash in gone {
+                    let note = dir.join(format!("{hash}.gone"));
+                    let v: Value = std::fs::read(&note).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                    if Trash::read(&v, dir.join("parts").join(&hash)).is_none_or(|t| t.run(1).is_none()) {
+                        let _ = std::fs::remove_file(note);
+                    }
+                }
+            });
         }
         let busy = items.values().any(|i| i.want(cfg.ratio));
         let sh = Shared {
@@ -391,6 +453,9 @@ impl Torrents {
             hold: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             finished: Mutex::default(),
+            notes: Mutex::default(),
+            leaving: Mutex::default(),
+            step: Default::default(),
             wake: Notify::new(),
         };
         let t = Torrents { sh: Arc::new(sh), rt: Mutex::new(None), next: AtomicU64::new(1) };
@@ -446,31 +511,33 @@ impl Torrents {
 
     // -------------------------------------------------------------- adding
 
-    /// Is it in the list already? Starts it again when it was paused or failed.
-    fn known(&self, hash: &str) -> bool {
-        let known = lock(&self.sh.items).contains_key(hash);
-        if known {
+    /// Is it in the list already? What the user stopped stays stopped; a finished one whose files are gone
+    /// loads again.
+    fn known(&self, hash: &str) -> Result<(), String> {
+        let (again, paused) = match lock(&self.sh.items).get(hash) {
+            None => return Ok(()),
+            Some(i) => (i.complete && i.missing(), !i.complete && i.paused),
+        };
+        if again {
             self.resume(hash);
         }
-        known
+        Err(if paused { "This torrent is already in the list, paused." } else { "This torrent is already in the list." }.into())
     }
 
     /// Opens a `.torrent` file. The id is for [`Self::start`] and [`Self::drop_add`].
     pub fn add_file(&self, bytes: &[u8], incognito: bool) -> Result<u64, String> {
         let meta = Meta::parse(bytes, None)?;
-        if self.known(&meta.hash) {
-            return Err("This torrent is already in the list.".into());
-        }
+        self.known(&meta.hash)?;
         let mut adds = lock(&self.sh.adds);
         if let Some(a) = adds.iter_mut().find(|a| a.hash == meta.hash) {
             if let Some(t) = a.task.take() {
                 t.abort();
             }
-            (a.name, a.error, a.meta) = (meta.name.clone(), String::new(), Some(meta));
+            (a.name, a.error, a.note, a.meta) = (meta.name.clone(), String::new(), String::new(), Some(meta));
             return Ok(a.id);
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        adds.push(Add { id, hash: meta.hash.clone(), name: meta.name.clone(), link: meta.magnet(), created: now_ms(), incognito, meta: Some(meta), error: String::new(), peers: Vec::new(), task: None });
+        adds.push(Add { id, hash: meta.hash.clone(), name: meta.name.clone(), link: meta.magnet(), created: now_ms(), incognito, meta: Some(meta), error: String::new(), note: String::new(), peers: Vec::new(), task: None });
         Ok(id)
     }
 
@@ -481,9 +548,7 @@ impl Torrents {
         let link = if is_magnet(link) { format!("magnet:{}", &link[7..]) } else { link.to_string() };
         let m = Magnet::parse(&link).map_err(|_| "This magnet link is not valid.".to_string())?;
         let hash = m.as_id20().ok_or("This magnet link uses only BitTorrent v2, which Ferrow cannot open yet.")?.as_string();
-        if self.known(&hash) {
-            return Err("This torrent is already in the list.".into());
-        }
+        self.known(&hash)?;
         {
             let mut adds = lock(&self.sh.adds);
             if let Some(i) = adds.iter().position(|a| a.hash == hash) {
@@ -495,7 +560,7 @@ impl Torrents {
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let name = m.name.as_deref().map(sanitize).unwrap_or_else(|| hash.clone());
-        lock(&self.sh.adds).push(Add { id, hash, name: name.clone(), link: link.clone(), created: now_ms(), incognito, meta: None, error: String::new(), peers: Vec::new(), task: None });
+        lock(&self.sh.adds).push(Add { id, hash, name: name.clone(), link: link.clone(), created: now_ms(), incognito, meta: None, error: String::new(), note: String::new(), peers: Vec::new(), task: None });
         let Some(rt) = self.poke() else { return Err("Ferrow is closing.".into()) };
         let sh = self.sh.clone();
         let task = rt.spawn(async move {
@@ -530,6 +595,12 @@ impl Torrents {
         let hash = meta.hash.clone();
         let mut items = lock(&self.sh.items);
         let root = root(&meta, &dir, &items);
+        let need: u64 = meta.files.iter().filter(|f| f.wanted).map(|f| f.len.saturating_sub(used(&root.join(&f.path)))).sum();
+        if let Some(free) = free(&dir).filter(|f| *f < need) {
+            adds[i].note = format!("Not enough space: {} needed, {} free on this disk.", size(need), size(free));
+            return Err(adds[i].note.clone());
+        }
+        let _ = std::fs::remove_file(self.sh.dir.join(format!("{hash}.gone")));
         let a = adds.remove(i);
         let item = Item::new(meta, root, a.incognito);
         if !a.incognito {
@@ -616,6 +687,11 @@ impl Torrents {
         std::mem::take(&mut *lock(&self.sh.finished))
     }
 
+    /// Messages for the user since the last call.
+    pub fn notes(&self) -> Vec<String> {
+        std::mem::take(&mut *lock(&self.sh.notes))
+    }
+
     fn change(&self, hash: &str, f: impl FnOnce(&mut Item)) {
         if let Some(i) = lock(&self.sh.items).get_mut(hash) {
             f(i);
@@ -668,27 +744,44 @@ impl Torrents {
     /// Takes a torrent out of the list; `delete` also deletes what it saved.
     pub fn remove(&self, hash: &str, delete: bool) {
         let Some(item) = lock(&self.sh.items).remove(hash) else { return };
-        let sh = self.sh.clone();
-        forget(&sh.dir, hash);
-        let end = move |sh: &Shared| {
-            let files = open_files(sh, &item);
-            if delete {
-                files.delete(item.root.parent().filter(|_| item.meta.folder).unwrap_or(&item.root));
-            } else {
-                files.delete_parts();
+        let (sh, hash) = (self.sh.clone(), hash.to_string());
+        let files = open_files(&sh, &item);
+        let trash = files.trash(item.keep());
+        let trash = if delete { trash } else { trash.keep_files() };
+        let note = sh.dir.join(format!("{hash}.gone"));
+        if !item.incognito {
+            let _ = write(&note, trash.to_json().to_string().as_bytes());
+        }
+        forget(&sh.dir, &hash);
+        lock(&sh.leaving).insert(hash.clone());
+        files.halt(true);
+        let end = move |sh: &Shared, hash: &str, tries: u32| {
+            files.end();
+            let trash = trash.closed();
+            let left = trash.run(tries);
+            match &left {
+                Some((path, e)) => {
+                    if !item.incognito {
+                        let _ = write(&note, trash.to_json().to_string().as_bytes());
+                    }
+                    lock(&sh.notes).push(format!("Cannot delete {}: {}. Ferrow tries again at the next start.", path.display(), plain(&e.to_string())));
+                }
+                None => drop(std::fs::remove_file(&note)),
             }
-            sh.files.remove(&item.meta.hash);
+            sh.files.remove(hash);
+            lock(&sh.leaving).remove(hash);
+            sh.wake.notify_one();
         };
-        let (rt, hash) = (lock(&self.rt), hash.to_string());
-        match rt.as_ref() {
+        match lock(&self.rt).as_ref() {
             // The engine lets go of the files first.
-            Some(rt) => {
-                rt.spawn(async move {
+            Some(rt) => drop(rt.spawn(async move {
+                {
+                    let _one = sh.step.lock().await;
                     leave(&*sh.engine.lock().await, &hash).await;
-                    let _ = tokio::task::spawn_blocking(move || end(&sh)).await;
-                });
-            }
-            None => end(&sh),
+                }
+                let _ = tokio::task::spawn_blocking(move || end(&sh, &hash, 10)).await;
+            })),
+            None => end(&sh, &hash, 1),
         }
     }
 
@@ -706,7 +799,15 @@ impl Torrents {
         }
         if let Some(rt) = lock(&self.rt).take() {
             let sh = self.sh.clone();
+            for f in lock(&sh.items).keys().filter_map(|h| sh.files.get(h)) {
+                f.halt(true);
+            }
             rt.block_on(async move {
+                // What was just removed gets its time to go; the rest of it follows at the next start.
+                let end = Instant::now() + wait;
+                while !lock(&sh.leaving).is_empty() && Instant::now() < end {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
                 if let Ok(e) = tokio::time::timeout(wait, sh.engine.lock()).await {
                     if let Some(s) = &e.normal {
                         let all: Vec<String> = lock(&sh.items).iter().filter(|(_, i)| !i.incognito && !i.complete).map(|(h, _)| h.clone()).collect();
@@ -721,7 +822,9 @@ impl Torrents {
         }
         for i in lock(&self.sh.items).values() {
             if i.incognito && !i.complete {
-                open_files(&self.sh, i).delete(i.root.parent().filter(|_| i.meta.folder).unwrap_or(&i.root));
+                let f = open_files(&self.sh, i);
+                f.end();
+                f.trash(i.keep()).run(3);
             }
             save(&self.sh.dir, i);
         }
@@ -812,6 +915,7 @@ async fn session(sh: &Shared, incognito: bool) -> Result<Arc<Session>, String> {
         listen: Some(ListenerOptions { listen_addr: (Ipv6Addr::UNSPECIFIED, port).into(), enable_upnp_port_forwarding: cfg.upnp, ipv4_only: v4, ..Default::default() }),
         default_storage_factory: Some(sh.files.clone().boxed()),
         concurrent_init_limit: Some(2),
+        connect: Some(ConnectionOptions { peer_opts: Some(PeerConnectionOptions { read_write_timeout: Some(SILENT), ..Default::default() }), ..Default::default() }),
         ratelimits: cfg.limits(),
         // Would announce every torrent to the whole local network.
         disable_local_service_discovery: true,
@@ -826,6 +930,12 @@ async fn session(sh: &Shared, incognito: bool) -> Result<Arc<Session>, String> {
             Ok(s) => {
                 if let Some(p) = s.announce_port().filter(|_| !incognito) {
                     let _ = std::fs::write(&port_file, p.to_string());
+                }
+                // Its own list may name a torrent that was removed when it could not write any more.
+                let known: HashSet<String> = lock(&sh.items).keys().cloned().collect();
+                let old: Vec<_> = s.with_torrents(|all| all.filter(|(_, t)| !known.contains(&t.info_hash().as_string())).map(|(id, _)| id).collect());
+                for id in old {
+                    let _ = s.delete(TorrentIdOrHash::Id(id), false).await;
                 }
                 *slot = Some(s.clone());
                 return Ok(s);
@@ -843,8 +953,25 @@ async fn session(sh: &Shared, incognito: bool) -> Result<Arc<Session>, String> {
 
 /// The innermost cause, which is the one that means something to the user.
 fn reason(e: &anyhow::Error) -> String {
-    let e = e.root_cause().to_string();
-    e.lines().next().unwrap_or_default().chars().take(160).collect()
+    plain(&e.root_cause().to_string())
+}
+
+/// An error of the system in the user's words.
+fn plain(e: &str) -> String {
+    let e = e.lines().rfind(|l| !l.trim().is_empty()).unwrap_or(e).trim().trim_start_matches(|c: char| c.is_ascii_digit() || c == ':' || c == ' ');
+    // 28 = ENOSPC, 112 and 39 = Windows' ERROR_DISK_FULL and ERROR_HANDLE_DISK_FULL; 32 there = a file in use.
+    let is = |n: &[u32]| n.iter().any(|n| e.contains(&format!("os error {n})")));
+    if is(if cfg!(windows) { &[112, 39] } else { &[28, 69] }) {
+        return "The disk is full. Free some space, then try again.".into();
+    }
+    if cfg!(windows) && is(&[32]) {
+        return "another program uses the file".into();
+    }
+    e.chars().take(160).collect()
+}
+
+fn size(n: u64) -> String {
+    if n >= 1_000_000_000 { format!("{:.1} GB", n as f64 / 1e9) } else { format!("{} MB", n.div_ceil(1_000_000)) }
 }
 
 /// The file list behind a magnet link.
@@ -862,6 +989,7 @@ async fn look_up(sh: &Shared, link: &str, name: &str, incognito: bool) -> Result
 
 async fn run(sh: Arc<Shared>) {
     let mut idle: Option<Instant> = None;
+    let mut slept = false;
     loop {
         if sh.closed.load(Ordering::Relaxed) {
             return;
@@ -886,8 +1014,9 @@ async fn run(sh: Arc<Shared>) {
                 .collect()
         };
         for (hash, want) in &plan {
-            drive(&sh, hash, *want).await;
+            drive(&sh, hash, *want, slept).await;
         }
+        slept = false;
         let looking = lock(&sh.adds).iter().any(|a| a.meta.is_none() && a.error.is_empty());
         if looking || plan.iter().any(|p| p.1) {
             idle = None;
@@ -901,7 +1030,9 @@ async fn run(sh: Arc<Shared>) {
             sh.wake.notified().await;
             continue;
         }
+        let before = SystemTime::now();
         let _ = tokio::time::timeout(TICK, sh.wake.notified()).await;
+        slept = before.elapsed().is_ok_and(|t| t > SLEPT);
     }
 }
 
@@ -914,8 +1045,12 @@ fn fail(sh: &Shared, hash: &str, error: String) {
 }
 
 /// Brings one torrent closer to what it should do, and copies its numbers.
-async fn drive(sh: &Shared, hash: &str, want: bool) {
+async fn drive(sh: &Shared, hash: &str, want: bool, slept: bool) {
     let Some(key) = id(hash) else { return };
+    let _one = sh.step.lock().await;
+    if lock(&sh.leaving).contains(hash) {
+        return;
+    }
     let Some((incognito, complete, missing, chosen)) = lock(&sh.items).get(hash).map(|i| (i.incognito, i.complete, want && i.complete && i.missing(), i.meta.files.iter().map(|f| f.wanted).collect::<Vec<_>>())) else { return };
     let want = want && !missing;
     if missing && let Some(i) = lock(&sh.items).get_mut(hash) {
@@ -981,11 +1116,18 @@ async fn drive(sh: &Shared, hash: &str, want: bool) {
     let mut leaves = false;
     let mut stop = false;
     let mut note = false;
+    let mut kick = false;
+    let files = sh.files.get(hash);
+    let (filling, failed) = files.as_ref().map(|f| (f.filling(), f.failed())).unwrap_or_default();
     {
         let mut items = lock(&sh.items);
         let Some(i) = items.get_mut(hash) else { return };
         i.checking = matches!(st.state, TorrentStatsState::Initializing { paused: false }).then_some(st.progress_bytes);
         i.live = matches!(st.state, TorrentStatsState::Live);
+        i.filling = filling;
+        if !want {
+            i.kicks = 0;
+        }
         if ready {
             // The engine counts whole pieces, the list whole files.
             let total = i.total();
@@ -1001,13 +1143,27 @@ async fn drive(sh: &Shared, hash: &str, want: bool) {
                 // Counted from zero at every start.
                 i.uploaded += st.uploaded_bytes.saturating_sub(if st.uploaded_bytes < i.last_up { 0 } else { i.last_up });
                 i.last_up = st.uploaded_bytes;
+                let got = l.snapshot.fetched_bytes;
+                if st.finished || got > i.got.0 {
+                    i.moved();
+                    i.got.0 = got;
+                } else if want && (slept || i.got.1.elapsed() > (STALL * (1 << i.kicks.min(8))).min(STALL_MAX)) {
+                    (i.got, i.kicks) = ((0, Instant::now()), i.kicks + 1);
+                    kick = true;
+                }
             }
-            None => (i.speed, i.up_speed, i.peers, i.last_up) = (0, 0, 0, 0),
+            None => {
+                (i.speed, i.up_speed, i.peers, i.last_up) = (0, 0, 0, 0);
+                i.got = (0, Instant::now());
+            }
         }
-        if let Some(e) = &st.error {
-            i.error = e.lines().rfind(|l| !l.trim().is_empty()).unwrap_or(e).trim().trim_start_matches(|c: char| c.is_ascii_digit() || c == ':' || c == ' ').chars().take(160).collect();
+        if want && let Some(e) = st.error.as_ref().or(failed.as_ref()) {
+            i.error = plain(e);
             i.quiet();
             save(&sh.dir, i);
+            leaves = true;
+        } else if st.error.is_some() || failed.is_some() || (!want && filling.is_some()) {
+            // Stopped while the disk space was made ready, or it failed after the user stopped it.
             leaves = true;
         } else if ready && st.finished && !i.complete {
             (i.complete, i.finished) = (true, now_ms());
@@ -1032,9 +1188,12 @@ async fn drive(sh: &Shared, hash: &str, want: bool) {
         note_pieces(sh, &s, hash);
     }
     if leaves {
+        if let Some(f) = &files {
+            f.halt(true);
+        }
         let _ = s.delete(key, false).await;
-        if let Some(f) = sh.files.get(hash) {
-            f.close();
+        if let Some(f) = &files {
+            f.end();
         }
         // The next start reads the choice of files again.
         sh.files.remove(hash);
@@ -1049,6 +1208,10 @@ async fn drive(sh: &Shared, hash: &str, want: bool) {
         }
     } else if want && matches!(st.state, TorrentStatsState::Paused | TorrentStatsState::Initializing { paused: true }) {
         // By its state, not `is_paused()`: a torrent resumed while it is being checked forgets that it was.
+        let _ = s.unpause(&h).await;
+    } else if kick {
+        // Asks trackers and the network for peers again and connects to all of them now.
+        let _ = s.pause(&h).await;
         let _ = s.unpause(&h).await;
     }
 }

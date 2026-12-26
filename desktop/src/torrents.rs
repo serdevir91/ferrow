@@ -111,6 +111,11 @@ pub fn add_file(path: &Path, incognito: bool) {
     }
 }
 
+/// Messages of the engine for the user.
+pub fn notes() -> Vec<String> {
+    engine().map(Torrents::notes).unwrap_or_default()
+}
+
 /// Opens `.torrent` files that finished downloading since the last call (push thread). True = one was opened.
 pub fn watch(list: &[Item]) -> bool {
     let mut new = Vec::new();
@@ -164,9 +169,8 @@ pub fn ipc(k: &str, data: &str) -> bool {
         match k {
             "start" => {
                 let dir = v["dir"].as_str().map(PathBuf::from).filter(|d| d.is_absolute());
-                if let Err(e) = t.start(n, picked.as_deref(), dir.as_deref()) {
-                    note(e);
-                }
+                // The card shows why it did not start.
+                let _ = t.start(n, picked.as_deref(), dir.as_deref());
             }
             "retry" => {
                 let old = t.list().into_iter().find(|r| r["id"] == id.as_str());
@@ -181,6 +185,8 @@ pub fn ipc(k: &str, data: &str) -> bool {
         return true;
     }
     if let Some(h) = hash(&id) {
+        // What an earlier message said may no longer be true.
+        note("");
         match k {
             "pause" => t.pause(h),
             "resume" | "retry" => t.resume(h),

@@ -6,21 +6,28 @@
 //! - creates a file when its first bytes arrive,
 //! - keeps the pieces at the edge of an unwanted file apart (`<state>/parts/<hash>/<n>`), so the download
 //!   folder holds only what the user chose,
-//! - marks new files as coming from the internet.
+//! - marks new files as coming from the internet,
+//! - on a disk that cannot leave holes in a file (exFAT, FAT, HFS+) fills new files with zeros before the
+//!   download starts ([`Files::length`]): otherwise the first piece near the end of a big file does it, for
+//!   minutes, and every peer hangs up meanwhile.
 
 use std::any::TypeId;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage, filesystem::FilesystemStorageFactory};
 use librqbit::{ManagedTorrentShared, TorrentMetadata};
+use serde_json::{Value, json};
 
 /// Open files per torrent; above this the others are closed (a phone and a Mac app have few to spend).
 const MAX_OPEN: usize = 128;
+/// Files up to this size are never filled before the download.
+const SMALL: u64 = 64 << 20;
 
 /// One file of a torrent.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +51,14 @@ pub struct Files {
     parts: PathBuf,
     slots: Vec<Slot>,
     count: AtomicUsize,
+    /// The torrent was taken out of the list: no file is opened (and so made) any more.
+    gone: AtomicBool,
+    /// The user stopped it: filling ends.
+    halt: AtomicBool,
+    /// Bytes filled and to fill; the second is 0 while nothing is filled.
+    fill: (AtomicU64, AtomicU64),
+    /// Why a file could not get its full length.
+    failed: Mutex<Option<String>>,
 }
 
 impl Files {
@@ -56,7 +71,7 @@ impl Files {
                 Slot { entry, open: RwLock::new((None, real)) }
             })
             .collect();
-        Arc::new(Files { root, parts, slots, count: AtomicUsize::new(0) })
+        Arc::new(Files { root, parts, slots, count: AtomicUsize::new(0), gone: AtomicBool::new(false), halt: AtomicBool::new(false), fill: Default::default(), failed: Mutex::default() })
     }
 
     fn path(&self, id: usize, real: bool) -> PathBuf {
@@ -79,6 +94,9 @@ impl Files {
             self.close();
         }
         let mut g = slot.open.write().unwrap_or_else(|e| e.into_inner());
+        if self.gone.load(Ordering::SeqCst) {
+            bail!("the torrent was removed");
+        }
         if g.0.is_none() {
             let path = self.path(id, g.1);
             let fresh = create && !path.exists();
@@ -113,6 +131,60 @@ impl Files {
         }
     }
 
+    /// Gives a file its full length.
+    fn length(&self, id: usize, len: u64) -> anyhow::Result<()> {
+        self.with(id, true, |f| {
+            let have = f.metadata()?.len();
+            if have == len {
+                return Ok(());
+            }
+            let before = taken(f);
+            f.set_len(len)?;
+            if have > len || len - have <= SMALL || holes(f, before, len - have) {
+                return Ok(());
+            }
+            // Back to what it had: a file that is still short shows that filling did not end.
+            f.set_len(have)?;
+            self.fill.0.store(0, Ordering::Relaxed);
+            self.fill.1.store(len - have, Ordering::Relaxed);
+            let zeros = vec![0; 4 << 20];
+            let mut at = have;
+            let r = loop {
+                if at >= len {
+                    break Ok(());
+                }
+                if self.halt.load(Ordering::Relaxed) || self.gone.load(Ordering::Relaxed) {
+                    break Err(std::io::Error::other("stopped"));
+                }
+                let n = (len - at).min(zeros.len() as u64);
+                if let Err(e) = write_at(f, &zeros[..n as usize], at) {
+                    break Err(e);
+                }
+                at += n;
+                self.fill.0.store(at - have, Ordering::Relaxed);
+            };
+            self.fill.1.store(0, Ordering::Relaxed);
+            r
+        })
+        .inspect_err(|e| *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.root_cause().to_string()))
+    }
+
+    /// How much of the disk space is ready (0..1), while it is made ready.
+    pub fn filling(&self) -> Option<f64> {
+        let all = self.fill.1.load(Ordering::Relaxed);
+        (all > 0).then(|| self.fill.0.load(Ordering::Relaxed) as f64 / all as f64)
+    }
+
+    /// Ends (`true`) or allows filling.
+    pub fn halt(&self, on: bool) {
+        self.halt.store(on, Ordering::Relaxed);
+    }
+
+    /// Why a file has not its full length, once.
+    pub fn failed(&self) -> Option<String> {
+        self.failed.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
     /// The user wants these files now: bytes kept apart move to their real place.
     pub fn want(&self, wanted: &[bool]) -> std::io::Result<()> {
         for (id, s) in self.slots.iter().enumerate() {
@@ -144,30 +216,99 @@ impl Files {
         Ok(())
     }
 
-    /// Deletes what the torrent wrote, then the folders it leaves empty (never `keep` or above it).
-    pub fn delete(&self, keep: &Path) {
-        self.close();
-        for id in 0..self.slots.len() {
-            let real = self.slots[id].open.read().unwrap_or_else(|e| e.into_inner()).1;
-            if real && !self.slots[id].entry.pad {
-                let _ = std::fs::remove_file(self.path(id, true));
+    /// Closes the files for good and names what is on disk. `keep` = folder that stays even when it is empty.
+    pub fn trash(&self, keep: &Path) -> Trash {
+        let real = |s: &&Slot| !s.entry.pad && s.open.read().unwrap_or_else(|e| e.into_inner()).1;
+        Trash { root: self.root.clone(), keep: keep.to_path_buf(), parts: self.parts.clone(), files: self.slots.iter().filter(real).map(|s| s.entry.path.clone()).collect(), at: now_ms() }
+    }
+
+    /// Waits for calls that use a file and closes all; none is opened again.
+    pub fn end(&self) {
+        self.gone.store(true, Ordering::SeqCst);
+        for s in &self.slots {
+            s.open.write().unwrap_or_else(|e| e.into_inner()).0 = None;
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Files of a removed torrent that must go. Written down before the work starts, so an app that is closed
+/// meanwhile, or a file another program holds (Windows), does not leave gigabytes behind for good.
+pub struct Trash {
+    root: PathBuf,
+    keep: PathBuf,
+    parts: PathBuf,
+    files: Vec<PathBuf>,
+    at: u64,
+}
+
+impl Trash {
+    /// Nothing writes to the files any more: from here on a newer file is not this torrent's.
+    pub fn closed(mut self) -> Trash {
+        self.at = now_ms();
+        self
+    }
+
+    /// The torrent goes, its files stay.
+    pub fn keep_files(mut self) -> Trash {
+        self.files.clear();
+        self
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({"root": self.root.to_string_lossy(), "keep": self.keep.to_string_lossy(), "parts": self.parts.to_string_lossy(), "at": self.at,
+            "files": self.files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})
+    }
+
+    /// `parts` = the only place where its parts folder can be.
+    pub fn read(v: &Value, parts: PathBuf) -> Option<Trash> {
+        let path = |k: &str| v[k].as_str().map(PathBuf::from).filter(|p| p.is_absolute());
+        let files = v["files"].as_array()?.iter().filter_map(|f| f.as_str().map(PathBuf::from)).filter(|p| p.components().all(|c| matches!(c, std::path::Component::Normal(_)))).collect();
+        Some(Trash { root: path("root")?, keep: path("keep")?, parts, files, at: v["at"].as_u64()? })
+    }
+
+    /// Deletes the files, then the folders they leave empty (never `keep` or above it). A file that something
+    /// wrote after the removal is not this torrent's any more. Returns the first file that is still there.
+    pub fn run(&self, tries: u32) -> Option<(PathBuf, std::io::Error)> {
+        let mut left = None;
+        for n in 0..tries.max(1) {
+            if n > 0 {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            left = None;
+            for f in &self.files {
+                let p = self.root.join(f);
+                let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+                let newer = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).is_some_and(|t| t.as_millis() as u64 > self.at + 5000);
+                if m.is_dir() || newer {
+                    continue;
+                }
+                if let Err(e) = std::fs::remove_file(&p)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                    && left.is_none()
+                {
+                    left = Some((p, e));
+                }
+            }
+            if left.is_none() {
+                break;
             }
         }
-        let mut dirs: Vec<PathBuf> = self.slots.iter().flat_map(|s| s.entry.path.ancestors().skip(1).map(|p| self.root.join(p)).collect::<Vec<_>>()).collect();
+        let mut dirs: Vec<PathBuf> = self.files.iter().flat_map(|f| f.ancestors().skip(1).map(|p| self.root.join(p)).collect::<Vec<_>>()).collect();
         dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
         dirs.dedup();
-        for d in dirs.iter().filter(|d| d.starts_with(&self.root) && d.as_path() != keep) {
+        for d in dirs.iter().filter(|d| d.starts_with(&self.root) && **d != self.keep) {
             // macOS drops its own file into every folder the Finder has shown.
             if std::fs::read_dir(d).is_ok_and(|mut e| e.all(|f| f.is_ok_and(|f| f.file_name() == ".DS_Store"))) {
                 let _ = std::fs::remove_file(d.join(".DS_Store"));
                 let _ = std::fs::remove_dir(d); // only when empty
             }
         }
-        self.delete_parts();
-    }
-
-    pub fn delete_parts(&self) {
         let _ = std::fs::remove_dir_all(&self.parts);
+        left
     }
 }
 
@@ -224,7 +365,7 @@ impl TorrentStorage for Store {
         self.0.with(id, true, |f| write_at(f, buf, offset))
     }
 
-    // Deleting is the engine's job (`Files::delete`): it knows the real names.
+    // Deleting is the engine's job (`Trash`): it knows the real names.
     fn remove_file(&self, _: usize, _: &Path) -> anyhow::Result<()> {
         Ok(())
     }
@@ -235,7 +376,7 @@ impl TorrentStorage for Store {
 
     /// Called for wanted files after the check: also makes the empty ones.
     fn ensure_file_length(&self, id: usize, len: u64) -> anyhow::Result<()> {
-        self.0.with(id, true, |f| if f.metadata()?.len() == len { Ok(()) } else { f.set_len(len) })
+        self.0.length(id, len)
     }
 
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
@@ -279,6 +420,72 @@ fn write_at(f: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Does the disk store a file that was just made longer without its empty part?
+#[cfg(unix)]
+fn holes(f: &File, before: u64, added: u64) -> bool {
+    taken(f).saturating_sub(before) < added / 2
+}
+
+#[cfg(unix)]
+fn taken(f: &File) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    f.metadata().map(|m| m.blocks() * 512).unwrap_or(0)
+}
+
+#[cfg(windows)]
+fn taken(_: &File) -> u64 {
+    0
+}
+
+#[cfg(windows)]
+fn holes(f: &File, _: u64, _: u64) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+    sparse(f);
+    f.metadata().is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0)
+}
+
+/// Bytes the user can still write to the disk of `dir` (or of the nearest folder above it that exists).
+pub fn free(dir: &Path) -> Option<u64> {
+    space(dir.ancestors().find(|d| d.is_dir())?)
+}
+
+#[cfg(unix)]
+fn space(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a C string and a struct of plain numbers that the call fills.
+    let v = unsafe {
+        let mut v: libc::statvfs = std::mem::zeroed();
+        (libc::statvfs(dir.as_ptr(), &mut v) == 0).then_some(v)?
+    };
+    #[allow(clippy::unnecessary_cast)] // the types differ per system
+    Some((v.f_bavail as u64).saturating_mul(v.f_frsize as u64))
+}
+
+#[cfg(windows)]
+fn space(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, free: *mut u64, total: *mut u64, all: *mut u64) -> i32;
+    }
+    let dir: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut n = 0;
+    // SAFETY: a wide string that ends with zero, and a place for one number; the others may be null.
+    (unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), &mut n, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(n)
+}
+
+/// Bytes a file takes on the disk already.
+pub fn used(p: &Path) -> u64 {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(unix)]
+    return std::fs::metadata(p).map(|m| (m.blocks() * 512).min(m.len())).unwrap_or(0);
+    #[cfg(not(unix))]
+    return std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
 }
 
 /// Lets Windows leave holes: without it the first write near the end of a big file fills all before it with zeros.

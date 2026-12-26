@@ -374,6 +374,7 @@ pub fn poll() -> Changed {
         }
     }
     let torrent = torrents::watch(&list);
+    torrents::notes().into_iter().for_each(note);
     let active = list.iter().filter(|i| matches!(i.status, Status::Queued | Status::Running)).count() + torrents::active().0;
     let text = view_state().to_string();
     let Ok(mut p) = PUSHED.lock() else { return Changed { state: None, badge: false, torrent } };
@@ -442,8 +443,11 @@ pub fn ipc(k: &str, data: &str) {
             }
             m.cancel(id)
         }
-        "remove" => m.remove(id, false),
-        "delete" => m.remove(id, true),
+        "remove" | "delete" => {
+            if let Err(e) = m.remove(id, k == "delete") {
+                note(e);
+            }
+        }
         "hash" => m.hash(id),
         "clear" => {
             m.clear_finished();

@@ -14,7 +14,7 @@ struct World {
     dir: PathBuf,
     torrent: Vec<u8>,
     seed: Torrents,
-    _site: Site,
+    site: Site,
 }
 
 const A: usize = 3_000_017;
@@ -31,7 +31,7 @@ fn world(name: &str) -> World {
     let s = site(0);
     let torrent = make(&data, &format!("http://127.0.0.1:{}/announce", s.port));
     let seed = seeder(&dir.join("seed-state"), &data, &torrent);
-    World { dir, torrent, seed, _site: s }
+    World { dir, torrent, seed, site: s }
 }
 
 impl World {
@@ -241,4 +241,129 @@ fn bad_input_is_refused() {
     assert_eq!((f[0]["path"].as_str(), f[1]["path"].as_str()), (Some("C_/x.LNK.download"), Some("c_/x.lnk (1).download")));
     assert_eq!(t.list()[0]["name"], "a_b_");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+fn running(w: &World, t: &Torrents, down: u32) -> String {
+    t.set_config(Config { down, ..t.config() });
+    let id = t.add_file(&w.torrent, false).unwrap();
+    t.start(id, None, None).unwrap()
+}
+
+#[test]
+fn removed_while_it_runs_is_gone_for_good() {
+    let w = world("cancel");
+    let (t, out) = (w.client("x"), w.out("x"));
+    let hash = running(&w, &t, 400);
+    wait(&t, "running", 30, |v| v["done"].as_u64() > Some(300_000));
+    t.remove(&hash, true);
+    assert!(t.list().is_empty());
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!out.join("My set").exists(), "deleted");
+    let session = std::fs::read_to_string(w.dir.join("state-x/engine/session.json")).unwrap_or_default();
+    assert!(!session.contains(&hash), "{session}");
+    assert!(!w.dir.join(format!("state-x/{hash}.gone")).exists());
+    // Removed right after it was started, while the engine takes it in.
+    for ms in [0, 5, 40, 150, 600] {
+        let hash = running(&w, &t, 400);
+        std::thread::sleep(Duration::from_millis(ms));
+        t.remove(&hash, true);
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(t.list().is_empty() && !out.join("My set").exists());
+    let session = std::fs::read_to_string(w.dir.join("state-x/engine/session.json")).unwrap_or_default();
+    assert!(!session.contains(&hash), "{session}");
+    t.shutdown(Duration::from_secs(1));
+    assert!(w.client("x").list().is_empty());
+}
+
+#[test]
+fn removed_and_added_again_at_once_downloads_all() {
+    let w = world("again");
+    let (t, out) = (w.client("x"), w.out("x"));
+    let hash = running(&w, &t, 400);
+    wait(&t, "running", 30, |v| v["done"].as_u64() > Some(300_000));
+    t.remove(&hash, true);
+    running(&w, &t, 0);
+    wait(&t, "done", 60, |v| v["status"] == "done");
+    std::thread::sleep(Duration::from_millis(500));
+    let root = out.join("My set");
+    assert!(same(&root.join("a.bin"), 1, A) && same(&root.join("sub/b.bin"), 2, B) && same(&root.join("sub/c.txt"), 3, 1000));
+    t.shutdown(Duration::from_secs(1));
+}
+
+#[test]
+fn added_again_it_stays_paused() {
+    let w = world("paused");
+    let t = w.client("x");
+    let hash = running(&w, &t, 400);
+    wait(&t, "running", 30, |v| v["done"].as_u64() > Some(100_000));
+    t.pause(&hash);
+    assert!(t.add_file(&w.torrent, false).unwrap_err().contains("paused"));
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(t.list()[0]["status"], "paused");
+    t.shutdown(Duration::from_secs(1));
+}
+
+/// A file that cannot be deleted now (Windows: another program holds it) is named, and goes at the next start.
+#[test]
+fn what_cannot_be_deleted_goes_later() {
+    let w = world("locked");
+    let (t, out) = (w.client("x"), w.out("x"));
+    let hash = running(&w, &t, 0);
+    wait(&t, "done", 60, |v| v["status"] == "done");
+    let sub = out.join("My set/sub");
+    #[cfg(unix)]
+    let mode = |m| std::fs::set_permissions(&sub, std::os::unix::fs::PermissionsExt::from_mode(m)).unwrap();
+    #[cfg(unix)]
+    mode(0o500);
+    #[cfg(windows)]
+    let held: Vec<_> = ["b.bin", "c.txt"].map(|n| std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(sub.join(n)).unwrap()).into();
+    t.remove(&hash, true);
+    let end = std::time::Instant::now() + Duration::from_secs(15);
+    let notes = loop {
+        let n = t.notes();
+        if !n.is_empty() || std::time::Instant::now() > end {
+            break n;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    #[cfg(unix)]
+    mode(0o700);
+    #[cfg(windows)]
+    drop(held);
+    assert!(notes.len() == 1 && notes[0].contains("sub"), "{notes:?}");
+    assert!(sub.join("b.bin").exists() && !out.join("My set/a.bin").exists());
+    // Something else of that name came meanwhile: it is not touched.
+    std::thread::sleep(Duration::from_secs(6));
+    std::fs::write(sub.join("c.txt"), "mine").unwrap();
+    t.shutdown(Duration::from_secs(1));
+    let _t = w.client("x");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!sub.join("b.bin").exists() && sub.join("c.txt").exists());
+    assert!(!w.dir.join(format!("state-x/{hash}.gone")).exists());
+}
+
+/// Slow (about five minutes): `cargo test --features torrent --test torrent_it -- --ignored`.
+#[test]
+#[ignore]
+fn goes_on_when_the_peers_come_back() {
+    let w = world("stall");
+    let t = w.client("x");
+    running(&w, &t, 300);
+    wait(&t, "running", 30, |v| v["done"].as_u64() > Some(300_000));
+    w.seed.shutdown(Duration::from_secs(1));
+    wait(&t, "stalled", 60, |v| v["stalled"] == true);
+    // Long enough that the engine alone would ask the peer again only after minutes.
+    std::thread::sleep(Duration::from_secs(200));
+    let v = t.list()[0]["done"].as_u64();
+    let port = std::fs::read_to_string(w.dir.join("seed-state/port")).unwrap().trim().parse().unwrap();
+    w.site.blind.lock().unwrap().insert(port);
+    let back = seeder_again(&w.dir.join("seed-state"), &w.dir.join("seed"));
+    let t0 = std::time::Instant::now();
+    wait(&t, "running again", 900, |i| i["done"].as_u64() > v && i["stalled"] == false);
+    println!("back after {:?}", t0.elapsed());
+    t.set_config(Config { down: 0, ..t.config() });
+    wait(&t, "done", 60, |v| v["status"] == "done");
+    t.shutdown(Duration::from_secs(1));
+    back.shutdown(Duration::from_secs(1));
 }

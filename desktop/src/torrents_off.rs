@@ -29,6 +29,9 @@ pub fn settings() -> Value {
     Value::Null
 }
 pub fn add_file(_: &Path, _: bool) {}
+pub fn notes() -> Vec<String> {
+    Vec::new()
+}
 pub fn watch(_: &[Item]) -> bool {
     false
 }

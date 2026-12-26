@@ -59,6 +59,12 @@ svg{flex:none}
 /* Row actions: over the right end of the row (panel), always shown (full view). */
 .acts{display:flex;gap:2px;flex:none}
 body.panel .acts{position:absolute;right:6px;top:50%;transform:translate(6px,-50%);opacity:0;pointer-events:none;padding-left:18px;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--accent) 14%,var(--card)) 18px);transition:opacity .18s,transform .22s var(--e)}
+body.panel .row.asking{flex-wrap:wrap}
+body.panel .row.asking .acts{position:static;transform:none;opacity:1;pointer-events:auto;width:100%;justify-content:flex-end;background:none;padding:0}
+.row.asking .mt{white-space:normal;color:var(--fg)}
+.row.asking .acts{gap:6px}
+.btn.sm{padding:5px 12px;font-size:12px}
+.btn.del{background:var(--bad);color:#fff}
 body.panel .row:hover .acts,body.panel .row:focus-within .acts{opacity:1;transform:translate(0,-50%);pointer-events:auto}
 .acts .ib{width:26px;height:26px;background:var(--card);box-shadow:0 0 0 1px var(--line)}
 .acts .ib:hover{color:var(--accent)}
@@ -88,6 +94,8 @@ body.full #addbox{margin-bottom:12px}
 .where span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--fg)}
 .where:hover{background:var(--soft)}
 .add .warn{margin:4px 2px 0;font-size:11.5px;line-height:1.4;color:var(--muted)}
+.add .no{margin:6px 2px 0;font-size:12px;line-height:1.4;color:var(--bad)}
+.add .no:empty{display:none}
 .add .go{display:flex;gap:6px;margin-top:9px}
 .det .files{grid-column:1/-1;margin:4px 0 2px}
 .det .files b{color:inherit}
@@ -196,6 +204,7 @@ const I = {
   open: 'M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z',
   folder: 'M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z',
   link: 'M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z',
+  trash: 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z',
   sweep: 'M15 16h4v2h-4zm0-8h7v2h-7zm0 4h6v2h-6zM3 18c0 1.1.9 2 2 2h6c1.1 0 2-.9 2-2V8H3v10zM14 5h-3l-1-1H6L5 5H2v2h12z',
   expand: 'M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z',
   check: 'M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z',
@@ -264,12 +273,11 @@ const ratio = d => (d.total > 0 ? d.uploaded / d.total : 0).toFixed(2);
 const up = b => b > 0 ? `<span class="live">↑ ${size(b)}/s</span>` : '';
 /** What a torrent's row says; '' = the same as for other downloads. */
 function torrentMeta(d) {
-  if (sure === 'x' + d.id) return `<span class="err">Click again to cancel and delete ${size(d.done)}</span>`;
   const pct = `<b>${d.total > 0 ? Math.floor(d.done * 100 / d.total) : 0}%</b>`;
   switch (d.status) {
-    case 'running': return [pct, pair(d.done, d.total), d.speed > 0 ? `<span class="live">${size(d.speed)}/s</span>` : '', left(d.eta), d.peers ? peers(d.peers) : 'Looking for peers…', up(d.upSpeed)].filter(Boolean).join(sep);
+    case 'running': return [pct, pair(d.done, d.total), d.speed > 0 ? `<span class="live">${size(d.speed)}/s</span>` : '', left(d.eta), d.peers ? peers(d.peers) : 'Looking for peers…', d.stalled && d.peers ? 'nobody is sending right now' : '', up(d.upSpeed)].filter(Boolean).join(sep);
     case 'queued': return 'Starting…' + (d.done ? sep + pair(d.done, d.total) : '');
-    case 'checking': return 'Checking files' + (d.checked == null ? '…' : ` <b>${Math.floor(d.checked * 100)}%</b>`);
+    case 'checking': return d.filling != null ? `Preparing the disk <b>${Math.floor(d.filling * 100)}%</b>` : 'Checking files' + (d.checked == null ? '…' : ` <b>${Math.floor(d.checked * 100)}%</b>`);
     case 'seeding': return [size(d.total), '<span class="live">Sharing</span>', up(d.upSpeed), d.peers ? peers(d.peers) : '', 'ratio ' + ratio(d)].filter(Boolean).join(sep);
   }
   return '';
@@ -277,6 +285,7 @@ function torrentMeta(d) {
 
 function meta(d) {
   const of = pair(d.done, d.total);
+  if (sure === d.id) return d.status === 'done' || d.status === 'seeding' ? `Delete the ${isT(d) && d.files > 1 ? 'files' : 'file'} from the disk?` : `Cancel the download and delete ${size(d.done)}?`;
   const t = isT(d) && torrentMeta(d);
   if (t) return t;
   switch (d.status) {
@@ -300,20 +309,22 @@ function meta(d) {
 
 function acts(d) {
   const b = (k, icon, title, cls = '') => `<button class="ib ${cls}" data-k="${k}" title="${title}">${svg(icon, 15)}</button>`;
+  if (sure === d.id) return `<button class="btn sm del" data-k="${d.status === 'done' || d.status === 'seeding' ? 'delete' : 'cancel'}">Delete</button><button class="btn sm ghost" data-k="keep">Keep</button>`;
   const copy = b('copy', I.link, isT(d) ? 'Copy magnet link' : 'Copy link');
   let h = '';
   const files = d.exists ? b('open', I.open, d.folder ? 'Open folder' : 'Open') + b('reveal', I.folder, 'Show in folder') : '';
+  const del = d.exists ? b('delete', I.trash, isT(d) && d.files > 1 ? 'Delete files' : 'Delete file', 'x') : '';
   if (isT(d)) switch (d.status) {
     case 'running': case 'queued': case 'checking': h = b('pause', I.pause, 'Pause') + copy + b('cancel', I.x, 'Cancel', 'x'); break;
     case 'paused': h = b('resume', I.resume, 'Resume') + copy + b('cancel', I.x, 'Cancel', 'x'); break;
     case 'failed': h = b('retry', I.retry, 'Retry') + copy + b('cancel', I.x, 'Cancel', 'x'); break;
-    case 'seeding': h = b('pause', I.pause, 'Stop sharing') + files + copy + b('remove', I.x, 'Remove from list', 'x'); break;
-    case 'done': h = files + copy + b('remove', I.x, 'Remove from list', 'x'); break;
+    case 'seeding': h = b('pause', I.pause, 'Stop sharing') + files + copy + del + b('remove', I.x, 'Remove from list', 'x'); break;
+    case 'done': h = files + copy + del + b('remove', I.x, 'Remove from list', 'x'); break;
   } else switch (d.status) {
     case 'running': case 'queued': h = b('pause', I.pause, 'Pause') + copy + b('cancel', I.x, 'Cancel', 'x'); break;
     case 'paused': h = b('resume', I.resume, 'Resume') + copy + b('cancel', I.x, 'Cancel', 'x'); break;
     case 'failed': case 'cancelled': h = b('retry', I.retry, 'Retry') + copy + b('remove', I.x, 'Remove from list', 'x'); break;
-    case 'done': h = (d.exists ? b('open', I.open, 'Open') + b('reveal', I.folder, 'Show in folder') : '') + copy + b('remove', I.x, 'Remove from list', 'x'); break;
+    case 'done': h = files + copy + del + b('remove', I.x, 'Remove from list', 'x'); break;
   }
   if (!PANEL) h += `<button class="ib chev${open.has(d.id) ? ' open' : ''}" data-k="details" title="Details">${svg(I.chev, 17)}</button>`;
   return h;
@@ -326,13 +337,13 @@ function torrentDetails(d) {
     ${d.finished ? `<span>Finished</span><b>${esc(new Date(d.finished).toLocaleString())}</b>` : ''}
     <span>Uploaded</span><b>${size(d.uploaded)}${sep}ratio ${ratio(d)}</b>
     <span>Info hash</span><b>${esc(d.hash)}</b>
-    ${end && d.exists ? `<span></span><span>${d.status === 'done' ? '<button data-k="seed">Share</button> ' : '<button data-k="pause">Stop sharing</button> '}<button class="danger" data-k="delete">${sure === d.id ? 'Click again to delete the files' : 'Delete files'}</button></span>` : ''}`;
+    ${end && d.exists ? `<span></span><span>${d.status === 'done' ? '<button data-k="seed">Share</button> ' : '<button data-k="pause">Stop sharing</button> '}<button class="danger" data-k="delete">Delete files</button></span>` : ''}`;
 }
 
 function details(d) {
   if (isT(d)) return torrentDetails(d);
   const sha = d.sha256 ? `<b>${esc(d.sha256)}</b>` : (d.status === 'done' && d.exists ? `<span><button data-k="hash">Compute</button></span>` : '<span>—</span>');
-  const del = d.status === 'done' && d.exists ? `<span></span><span><button class="danger" data-k="delete">${sure === d.id ? 'Click again to delete the file' : 'Delete file'}</button></span>` : '';
+  const del = d.status === 'done' && d.exists ? `<span></span><span><button class="danger" data-k="delete">Delete file</button></span>` : '';
   return `<span>Address</span><b>${esc(d.url)}</b>
     <span>Saved to</span><b>${esc(d.path || '—')}</b>
     <span>Started</span><b>${esc(new Date(d.created).toLocaleString())}</b>
@@ -345,7 +356,7 @@ function details(d) {
 // ---- keyed rendering: rows are updated in place, never rebuilt per push
 const rows = new Map(); // id -> {el, d, keys}
 const open = new Set(); // ids with details shown (full view)
-let sure = ''; // id whose "Delete file" was clicked once
+let sure = ''; // id of the row that asks before it deletes
 let last = null, firstPaint = true;
 
 // ---- torrents: file lists and the card that asks before one starts
@@ -388,7 +399,7 @@ function fileList(files, sel, done, extra) {
 function makeAdd(d) {
   const el = document.createElement('div');
   el.className = 'row add';
-  el.innerHTML = `<div class="fi">${svg(I.magnet, PANEL ? 18 : 22)}</div><div class="bd"><div class="nm"></div><div class="mt"></div><div class="bar unknown off"><i></i></div><div class="ask"></div><div class="go"></div></div>`;
+  el.innerHTML = `<div class="fi">${svg(I.magnet, PANEL ? 18 : 22)}</div><div class="bd"><div class="nm"></div><div class="mt"></div><div class="bar unknown off"><i></i></div><div class="ask"></div><p class="no"></p><div class="go"></div></div>`;
   return {el, keys: {}, add: true, sel: null, dir: '', files: null};
 }
 
@@ -397,6 +408,11 @@ function updateAdd(r, d) {
   r.d = d;
   el.dataset.id = d.id;
   setIf(r, 'name', d.name, v => { q('.nm').innerHTML = `<span title="${esc(v)}">${esc(v)}</span>${d.incognito ? '<span class="tag">Incognito</span>' : ''}`; });
+  setIf(r, 'note', d.note || '', v => {
+    const go = q('[data-k=start]');
+    q('.no').textContent = v;
+    if (go) go.disabled = false;
+  });
   setIf(r, 'status', d.status, v => {
     q('.bar').classList.toggle('off', v !== 'looking');
     const cancel = '<button class="btn ghost" data-k="cancel">Cancel</button>';
@@ -477,8 +493,10 @@ function update(r, d) {
   const el = r.el, q = s => el.querySelector(s);
   r.d = d;
   el.dataset.id = d.id;
-  const cls = d.status === 'seeding' ? 'done' : d.status;
-  setIf(r, 'cls', `${cls}${d.status === 'done' && !d.exists ? ' gone' : ''}`, v => { el.className = 'row ' + v + (el.classList.contains('out') ? ' out' : ''); });
+  // It finished while it asked whether to cancel: nothing to ask any more.
+  if (sure === d.id && r.asked && r.asked !== (d.status === 'done' || d.status === 'seeding')) sure = '';
+  const cls = d.status === 'seeding' ? 'done' : d.status, asks = sure === d.id;
+  setIf(r, 'cls', `${cls}${d.status === 'done' && !d.exists ? ' gone' : ''}${asks ? ' asking' : ''}`, v => { el.className = 'row ' + v + (el.classList.contains('out') ? ' out' : ''); });
   setIf(r, 'name', d.name + (d.incognito ? '|i' : ''), () => {
     const t = isT(d) && d.folder ? {ext: '', hue: '', d: I.folder} : fileType(d.name);
     const fi = q('.fi');
@@ -495,7 +513,7 @@ function update(r, d) {
   });
   const pct = d.status === 'done' || d.status === 'seeding' ? 100 : d.status === 'checking' ? (d.checked || 0) * 100 : d.total > 0 ? Math.min(100, d.done * 100 / d.total) : 0;
   setIf(r, 'pct', pct.toFixed(1), v => { q('.bar i').style.width = v + '%'; });
-  setIf(r, 'acts', `${d.status}|${d.exists}|${open.has(d.id)}`, () => { q('.acts').innerHTML = acts(d); });
+  setIf(r, 'acts', `${d.status}|${d.exists}|${open.has(d.id)}|${asks}`, () => { q('.acts').innerHTML = acts(d); });
   if (!PANEL) {
     let det = detOf(el);
     if (open.has(d.id)) {
@@ -632,14 +650,16 @@ document.addEventListener('click', e => {
   if (r && r.add) {
     if (k === 'folder') send('torrentFolder', id);
     else if (k !== 'start') send(k, id);
-    else if (r.files) { b.disabled = true; send(k, JSON.stringify({id, dir: r.dir, files: r.sel.size === r.files.length ? undefined : [...r.sel]})); }
+    else if (r.files) { b.disabled = true; setTimeout(() => { b.disabled = false; }, 1500); send(k, JSON.stringify({id, dir: r.dir, files: r.sel.size === r.files.length ? undefined : [...r.sel]})); }
     return;
   }
-  // Cancelling a torrent deletes what is there: not with one slip of the mouse.
-  if (k === 'cancel' && r && isT(r.d) && r.d.done > 0 && sure !== 'x' + id) {
-    sure = 'x' + id;
+  // Deleting files, or what a torrent loaded so far: not with one slip of the mouse. The row asks.
+  if (r && (k === 'keep' || sure !== id && (k === 'delete' || k === 'cancel' && isT(r.d) && r.d.done > 0))) {
+    const old = rows.get(sure);
+    sure = k === 'keep' ? '' : id;
+    r.asked = r.d.status === 'done' || r.d.status === 'seeding';
+    if (old && old !== r) update(old, old.d);
     update(r, r.d);
-    setTimeout(() => { if (sure === 'x' + id) { sure = ''; update(r, r.d); } }, 4000);
     return;
   }
   if (k === 'details') {
@@ -647,14 +667,11 @@ document.addEventListener('click', e => {
     if (r) update(r, r.d);
     return;
   }
-  if (k === 'delete' && sure !== id) {
-    sure = id;
-    if (r) update(r, r.d);
-    setTimeout(() => { if (sure === id) { sure = ''; if (r) update(r, r.d); } }, 4000);
-    return;
-  }
+  const asked = sure === id;
   sure = '';
   send(k, id);
+  // Stays when the file could not be deleted.
+  if (asked && r) update(r, r.d);
 });
 $('list').addEventListener('dblclick', e => {
   const row = e.target.closest('.row');

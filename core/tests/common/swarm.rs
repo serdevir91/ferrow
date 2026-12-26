@@ -18,6 +18,9 @@ pub struct Site {
     /// `name.torrent` -> content.
     #[allow(dead_code)]
     pub files: Files,
+    /// Ports the tracker tells about nobody: they wait until somebody comes.
+    #[allow(dead_code)]
+    pub blind: Arc<Mutex<HashSet<u16>>>,
 }
 
 /// HTTP tracker (compact peers, always on 127.0.0.1) and the test page.
@@ -25,17 +28,18 @@ pub fn site(port: u16) -> Site {
     let l = TcpListener::bind(("0.0.0.0", port)).expect("port");
     let port = l.local_addr().unwrap().port();
     let files: Files = Arc::default();
-    let (peers, f) = (Peers::default(), files.clone());
+    let blind: Arc<Mutex<HashSet<u16>>> = Arc::default();
+    let (peers, f, b) = (Peers::default(), files.clone(), blind.clone());
     std::thread::spawn(move || {
         for c in l.incoming().flatten() {
-            let (peers, f) = (peers.clone(), f.clone());
-            std::thread::spawn(move || drop(answer(c, &peers, &f)));
+            let (peers, f, b) = (peers.clone(), f.clone(), b.clone());
+            std::thread::spawn(move || drop(answer(c, &peers, &f, &b)));
         }
     });
-    Site { port, files }
+    Site { port, files, blind }
 }
 
-fn answer(mut c: TcpStream, peers: &Peers, files: &Files) -> std::io::Result<()> {
+fn answer(mut c: TcpStream, peers: &Peers, files: &Files, blind: &Mutex<HashSet<u16>>) -> std::io::Result<()> {
     let mut b = vec![0; 8192];
     let n = c.read(&mut b)?;
     let head = String::from_utf8_lossy(&b[..n]).into_owned();
@@ -48,7 +52,7 @@ fn answer(mut c: TcpStream, peers: &Peers, files: &Files) -> std::io::Result<()>
         let set = g.entry(get("info_hash").to_lowercase()).or_default();
         // Peers are reached at the address the tracker was reached at (an emulator uses 10.0.2.2).
         let ip = host.parse::<std::net::Ipv4Addr>().unwrap_or(std::net::Ipv4Addr::LOCALHOST).octets();
-        let list: Vec<u8> = set.iter().filter(|p| **p != port).flat_map(|p| ip.into_iter().chain(p.to_be_bytes())).collect();
+        let list: Vec<u8> = set.iter().filter(|p| **p != port && !blind.lock().unwrap().contains(&port)).flat_map(|p| ip.into_iter().chain(p.to_be_bytes())).collect();
         if get("event") == "stopped" {
             set.remove(&port);
         } else {
@@ -120,4 +124,10 @@ pub fn seeder(state: &Path, data: &Path, torrent: &[u8]) -> Torrents {
     t.start(id, None, None).unwrap();
     wait(&t, "seeding", 60, |v| v["status"] == "seeding");
     t
+}
+
+/// The same seeder after a restart.
+#[allow(dead_code)]
+pub fn seeder_again(state: &Path, dir: &Path) -> Torrents {
+    Torrents::new(state, Config { ratio: -1.0, ..local(dir) })
 }

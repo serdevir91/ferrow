@@ -35,7 +35,7 @@ def wait(f, secs=20):
     return f()
 
 
-site = subprocess.Popen([str(ROOT / "target/debug/examples/torrent_site"), "0", str(tmp / "site"), "127.0.0.1", "6000"], stdout=subprocess.PIPE, encoding="utf-8")
+site = subprocess.Popen([str(ROOT / "target/debug/examples/torrent_site"), "0", str(tmp / "site"), "127.0.0.1", "2000"], stdout=subprocess.PIPE, encoding="utf-8")
 BASE = re.search(r"http://\S+", site.stdout.readline())[0]
 
 
@@ -83,7 +83,7 @@ class Ferrow:
 
     def click(self, name, k):
         """Presses button `k` of the panel row `name`."""
-        self.ui("dl-js " + f"[...document.querySelectorAll('.row')].find(r=>r.querySelector('.nm').textContent.startsWith({json.dumps(name)})).querySelector('[data-k={k}]').click()")
+        self.ui("dl-js " + f"[...document.querySelectorAll('.row')].find(r=>r.querySelector('.nm').textContent==={json.dumps(name)}).querySelector('[data-k={k}]').click()")
 
     def go(self, text):
         self.ui("ui " + json.dumps({"t": "nav", "url": text}))
@@ -107,7 +107,7 @@ class Ferrow:
 
 
 def row(f, name, *states):
-    return next((r for r in f.rows() if r[1].startswith(name) and any(s in r[0].split() for s in states)), None)
+    return next((r for r in f.rows() if r[1] == name and any(s in r[0].split() for s in states)), None)
 
 
 f = Ferrow()
@@ -154,14 +154,40 @@ try:
     check(wait(lambda: row(f, "Test film.mp4", "running")), "it runs", f.rows())
     time.sleep(2.5)
     f.pic("2-running")
+    # X asks; "Keep" goes on; "Delete" stops it for good and deletes what is there.
+    f.click("Test film.mp4", "cancel")
+    check(wait(lambda: "Cancel the download" in (row(f, "Test film.mp4", "asking") or [""] * 3)[2], 5), "X asks before it deletes", f.rows())
+    f.pic("2-asks")
+    f.click("Test film.mp4", "keep")
+    check(wait(lambda: row(f, "Test film.mp4", "running") and not row(f, "Test film.mp4", "asking"), 5), "Keep goes on", f.rows())
+    f.click("Test film.mp4", "cancel")
+    f.click("Test film.mp4", "cancel")
+    film = lambda: next((r for r in f.rows() if r[1] == "Test film.mp4" and "add" not in r[0].split()), None)
+    check(wait(lambda: not film(), 5), "Delete takes it out of the list", f.rows())
+    time.sleep(3)
+    check(not film() and not (got / "Test film.mp4").exists(), "it does not come back, and its file is deleted", [f.rows(), list(got.iterdir())])
+    # The downloaded .torrent file itself.
+    f.click("Test film.mp4.torrent", "delete")
+    check(wait(lambda: "from the disk" in (row(f, "Test film.mp4.torrent", "asking") or [""] * 3)[2], 5), "deleting a finished file asks", f.rows())
+    f.pic("2-delete")
+    f.click("Test film.mp4.torrent", "delete")
+    check(wait(lambda: not any(r[1] == "Test film.mp4.torrent" for r in f.rows()), 5) and not (got / "Test film.mp4.torrent").exists(), "a finished file can be deleted from the panel", f.rows())
+    f.tool("click", selector="#f0")
+    wait(lambda: any("add" in r[0] for r in f.rows()))
+    f.click("Test film.mp4", "start")
+    check(wait(lambda: row(f, "Test film.mp4", "running")), "the same torrent again", f.rows())
+    time.sleep(1.5)
     f.click("Test film.mp4", "pause")
     check(wait(lambda: row(f, "Test film.mp4", "paused")), "pause", f.rows())
     f.quit()
     f = Ferrow(str(got / "Test film.mp4.torrent"))
     f.ui("size 1180,760")
-    check(wait(lambda: row(f, "Test film.mp4", "running", "queued", "done")), "the same .torrent file from the command line continues it", f.rows())
+    time.sleep(1.5)
+    check(row(f, "Test film.mp4", "paused"), "the same .torrent file from the command line leaves it paused", f.rows())
+    f.click("Test film.mp4", "resume")
+    check(wait(lambda: row(f, "Test film.mp4", "running", "queued", "done")), "resume", f.rows())
     check(wait(lambda: row(f, "Test film.mp4", "done"), 60), "it finishes after the restart", f.rows())
-    check((got / "Test film.mp4").read_bytes() == (tmp / "site/data/Test film.mp4").read_bytes(), "its bytes are right")
+    check((got / "Test film.mp4").read_bytes() == (tmp / "site/data/Test film.mp4").read_bytes(), "its bytes are right after pause and restart")
     check(row(f, "Test album", "done"), "the finished one is still in the list", f.rows())
 
     f.ui("ui " + json.dumps({"t": "dl", "k": "fullView"}))

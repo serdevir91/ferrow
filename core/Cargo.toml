@@ -28,6 +28,10 @@ librqbit = { version = "9.1.0", default-features = false, optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"], optional = true }
 anyhow = { version = "1", optional = true }
 
+# Free disk space, for torrents.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
 # TLS and SHA-1 of the system (Security.framework, SChannel): nothing to compile for the Windows cross build.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"], optional = true }
@@ -46,7 +50,7 @@ sync = ["dep:flate2", "dep:aes-gcm", "dep:pbkdf2", "dep:getrandom"]
 # Google OAuth (PKCE + loopback) and Drive v3 client for sync (desktop only).
 sync-drive = ["sync", "dep:ureq"]
 # Magnet links and .torrent files. Off in the Mac App Store build.
-torrent = ["dep:librqbit", "dep:tokio", "dep:anyhow", "dep:reqwest", "dep:librqbit-core"]
+torrent = ["dep:librqbit", "dep:tokio", "dep:anyhow", "dep:reqwest", "dep:librqbit-core", "dep:libc"]
 
 [[bin]]
 # Command-line downloader used by the resume tests (tests/download_it.rs).

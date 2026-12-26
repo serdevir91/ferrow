@@ -519,18 +519,32 @@ impl Manager {
         }
     }
 
-    /// Removes a download from the list; `delete_file` also deletes a finished file.
-    pub fn remove(&self, id: u64, delete_file: bool) {
-        let Some(e) = self.get(id) else { return };
+    /// Removes a download from the list; `delete_file` also deletes a finished file. When that fails it stays
+    /// in the list.
+    pub fn remove(&self, id: u64, delete_file: bool) -> Result<(), String> {
+        let Some(e) = self.get(id) else { return Ok(()) };
         if self.running(id) {
             e.stop.store(STOP_CANCEL, Ordering::Release);
-            return;
+            return Ok(());
         }
         let m = e.meta.lock().unwrap().clone();
         if delete_file && m.status == Status::Done && !m.path.as_os_str().is_empty() {
-            let _ = std::fs::remove_file(&m.path);
+            // Windows refuses while a program (often the virus scanner) still reads the file.
+            let mut tries = 0;
+            while let Err(err) = std::fs::remove_file(&m.path) {
+                tries += 1;
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    break;
+                }
+                if tries == 4 {
+                    let busy = cfg!(windows) && err.raw_os_error() == Some(32);
+                    return Err(format!("Cannot delete {}: {}.", m.path.display(), if busy { "another program uses it".to_string() } else { err.to_string() }));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
         forget(&self.inner, &e, m.status != Status::Done);
+        Ok(())
     }
 
     /// Removes finished downloads from the list (the files stay).
