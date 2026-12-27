@@ -896,7 +896,8 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
 
     private fun shieldVisibility(): Int {
         val t = tabs.getOrNull(active) ?: return View.GONE
-        return if (p.shieldInAddress && t.url.startsWith("http") && adblock) View.VISIBLE else View.GONE
+        // Off on this site: always there, as the way to turn it on again.
+        return if (t.url.startsWith("http") && adblock && (p.shieldInAddress || Prefs.host(t.url) in allowSites)) View.VISIBLE else View.GONE
     }
 
     /** Address bar text when not editing: the search words on a results page, otherwise the site name. */
@@ -1142,7 +1143,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         val line = when {
             !adblock -> "Ad blocker is off"
             web && off -> "Ad blocker off on this site"
-            web -> "${Sheet.fmt(tab.blocked.get().toLong())} ads and trackers blocked on this page"
+            web -> tab.blocked.get().toLong().let { n -> if (n == 1L) "1 ad or tracker blocked" else "${Sheet.fmt(n)} ads and trackers blocked" }
             else -> "${Sheet.fmt(Stats.snapshot().today)} ads and trackers blocked today"
         }
         sh.body.addView(ui.row(
@@ -1150,10 +1151,18 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 layoutParams = LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)) },
             ui.text(line, 14f, if (off) pal.fg else pal.onAccent, bold = true).apply {
                 layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(12) } },
-            ui.text("Details", 13f, if (off) pal.accentText else pal.onAccent),
+            // On a site the switch for this site, one tap from the menu; elsewhere the way to the details.
+            if (web && adblock) ui.text(if (off) "Turn on" else "Turn off", 14f, pal.onAccent, bold = true).apply {
+                gravity = Gravity.CENTER
+                minHeight = ui.dp(44)
+                setPadding(ui.dp(16), 0, ui.dp(16), 0)
+                background = ui.ripple(ui.round(if (off) pal.accent else ui.tint(pal.onAccent, 0x24), 10), 10)
+                contentDescription = if (off) "Turn the ad blocker on for this site" else "Turn the ad blocker off on this site"
+                setOnClickListener { act { siteBlockingTapped(tab) } }
+            } else ui.text("Details", 13f, if (off) pal.accentText else pal.onAccent),
         ).apply {
             background = ui.ripple(ui.round(if (off) pal.pill else pal.accent, 18), 18)
-            setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14))
+            if (web && adblock) setPadding(ui.dp(16), ui.dp(7), ui.dp(7), ui.dp(7)) else setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14))
             setOnClickListener { act { shieldSheet() } }
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(14) })
         sh.show(anchor)
@@ -1244,7 +1253,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         sh.title("Ad blocker", if (web) host else "Ferrow page", R.drawable.ic_shield, pal.accent, if (web && adblock) sw else null).apply {
             if (web && adblock) {
                 background = ui.ripple(null, 12)
-                setOnClickListener { sh.dismiss(); toggleSiteBlocking(tab); snackText(if (siteOff) "Blocking on for $host" else "Blocking off for $host") }
+                setOnClickListener { sh.dismiss(); siteBlockingTapped(tab) }
             }
         }
         when {
@@ -1479,6 +1488,13 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         android.webkit.WebStorage.getInstance().deleteOrigin("${u.scheme}://$host")
     }
 
+    /** [toggleSiteBlocking] with a word about what happened. */
+    private fun siteBlockingTapped(tab: Tab) {
+        val host = Prefs.host(tab.url)
+        toggleSiteBlocking(tab)
+        snackText(if (host in allowSites) "Ad blocker off on $host" else "Ad blocker on for $host")
+    }
+
     private fun toggleSiteBlocking(tab: Tab) {
         val host = Prefs.host(tab.url)
         if (host.isEmpty()) return
@@ -1582,6 +1598,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         val tab = tabs.getOrNull(active) ?: return
         tab.desktop = !tab.desktop
         val v = tab.view ?: return
+        if (tab.desktop) DesktopSite.fitNext(v)
         applySettings(v, tab)
         // Past the cache: it may hold the other version of the page, or the redirect to the mobile address. Back to normal in onPageCommitVisible.
         v.settings.cacheMode = WebSettings.LOAD_NO_CACHE
@@ -2117,6 +2134,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
 
     /** Creates a WebView for a sleeping or new tab. */
     private fun wake(tab: Tab): WebView {
+        DesktopSite.storeStart(tab.url)?.let { tab.url = it; tab.state = null } // left there by an older Ferrow
         val v = makeWebView(tab)
         val st = tab.state
         if (st != null) tab.playerUrl = tab.url // a woken or restored video page does not jump into the player by itself
@@ -2587,7 +2605,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 pageUrl[view] = url
                 // Back and forward ask nobody before they load.
-                if (DesktopSite.follow(view, tab.desktop, url)) view.reload()
+                if (DesktopSite.follow(view, tab.desktop, url)) DesktopSite.storeStart(url)?.let { view.loadUrl(it) } ?: view.reload()
                 view.setBackgroundColor(pal.bg)
                 if (tabs.getOrNull(active) === tab) pwUi.hide()
                 pwUi.pageStarted(view)
@@ -2612,7 +2630,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 if (moved) { siteLeft(view); (view as? PageView)?.mayPlay = false }
                 tab.loading = true
                 // Scriptlets as early as WebView allows (no document-start API without androidx).
-                if (tab.desktop && (view as? PageView)?.desktopScript == null) view.evaluateJavascript(DesktopSite.SCRIPT, null) // very old WebViews
+                if (tab.desktop && (view as? PageView)?.desktopScript == null) view.evaluateJavascript(DesktopSite.script(true), null) // very old WebViews
                 injectCosmetics(view, url)
                 ExtRuntime.pageStarted(view)
                 ExtRuntime.inject(view, tab, url)
@@ -2631,6 +2649,7 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
 
             override fun onPageCommitVisible(view: WebView, url: String) {
                 view.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                DesktopSite.fitted(view)
                 if (tabs.getOrNull(active) === tab) refresher.done() // it can be read; the progress line shows the rest
                 if (showError(view, url)) { if (tabs.getOrNull(active) === tab) hideHome(); return }
                 injectCosmetics(view, url); injectExtensions(view, url)
@@ -2743,10 +2762,18 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
                 }
                 if (req.isForMainFrame && (scheme == "http" || scheme == "https")) {
                     if (req.isRedirect) { if (trust.redirected(tab, view, u.toString())) return true } else tab.mainUrl = u.toString()
-                    if (tab.desktop) {
-                        val page = DesktopSite.youtubePage(u.toString()) ?: u.toString()
-                        if (DesktopSite.follow(view, true, page) || page != u.toString()) { view.loadUrl(page); return true }
+                    val page = (if (tab.desktop) DesktopSite.youtubePage(u.toString()) else null) ?: u.toString()
+                    if (DesktopSite.lies(view, tab.desktop, page)) {
+                        // Not in here: a new user agent while the engine asks about the first load of a new window crashes it.
+                        // Not view.post: that waits until the window is shown, and it is shown for its first address.
+                        main.post {
+                            if (tab.view !== view) return@post
+                            DesktopSite.follow(view, tab.desktop, page)
+                            view.loadUrl(DesktopSite.storeStart(page) ?: page)
+                        }
+                        return true
                     }
+                    if (page != u.toString()) { view.loadUrl(page); return true }
                 }
                 if (scheme in setOf("http", "https", "file", "about", "data", "javascript")) return false
                 // intent:, market:, tel:, mailto: ... go to other apps.

@@ -45,7 +45,8 @@
       if (pill) { pill.remove(); pill = null; }
       return;
     }
-    if (mine && mine.isConnected && mine.previousElementSibling && mine.previousElementSibling.dataset.ferrowHidden) return;
+    // The store keeps the view the user left in the page, hidden: a button there does not count.
+    if (mine && mine.offsetParent !== null && mine.previousElementSibling && mine.previousElementSibling.dataset.ferrowHidden) return;
     const orig = storeButton();
     if (orig) {
       if (mine) mine.remove();

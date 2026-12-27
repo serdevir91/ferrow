@@ -97,7 +97,8 @@ pub fn attach(wv: &wry::WebView, page: Arc<Mutex<String>>, blocked: Arc<AtomicU3
         core.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
-                if !crate::blocking::enabled() {
+                let page_url = page.lock().map(|g| g.clone()).unwrap_or_default();
+                if !crate::blocking::active(&page_url, private) {
                     return Ok(());
                 }
                 let Some(engine) = crate::blocking::current() else { return Ok(()) };
@@ -108,7 +109,6 @@ pub fn attach(wv: &wry::WebView, page: Arc<Mutex<String>>, blocked: Arc<AtomicU3
                 if !url.starts_with("http") {
                     return Ok(());
                 }
-                let page_url = page.lock().map(|g| g.clone()).unwrap_or_default();
                 if url == page_url {
                     return Ok(()); // never block the page itself
                 }

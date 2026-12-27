@@ -89,7 +89,7 @@ use wry::http::{Request, Response};
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 #[cfg(not(feature = "mas"))]
-const VERSION: &str = "0.0.37-beta";
+const VERSION: &str = "0.0.38-beta";
 /// The App Store has its own version numbers (no "beta"): scripts/build_mas.sh sets it.
 #[cfg(feature = "mas")]
 const VERSION: &str = env!("FERROW_MAS_VERSION");
@@ -401,7 +401,7 @@ fn page_may(uri: &str, t: &str) -> bool {
     match page {
         "settings" => matches!(
             t,
-            "adblock" | "aiConnect" | "checkUpdate" | "dl" | "engineUpdate" | "engineRestart" | "engine" | "look" | "makeDefault" | "open" | "openDownloads" | "openExtensions" | "openImport" | "openPasswords" | "profile" | "profiles" | "settingsReady" | "sync"
+            "adblock" | "adblockSite" | "aiConnect" | "checkUpdate" | "dl" | "engineUpdate" | "engineRestart" | "engine" | "look" | "makeDefault" | "open" | "openDownloads" | "openExtensions" | "openImport" | "openPasswords" | "profile" | "profiles" | "settingsReady" | "sync"
                 | "updateLists" | "webPanelAdd" | "webPanelRemove" | "clearData"
         ),
         "stats" => matches!(t, "adblock" | "openExtensions" | "statsReady" | "statsReset" | "updateLists"),
@@ -601,7 +601,7 @@ impl App {
         #[cfg(target_os = "macos")]
         {
             mac::white_base(&view, false);
-            mac::attach_rules(&view);
+            mac::attach_rules(&view, &self.tabs[idx].url, private);
             ext::rt_mac::attach_tab(&view, id, private);
         }
         self.apply_dev_tools(&view);
@@ -754,7 +754,9 @@ impl App {
         if !self.tabs[idx].private && !self.sync_private_tab(self.tabs[idx].id) {
             self.home.remember_closed(&self.tabs[idx].url, &self.tabs[idx].title);
         }
-        self.tabs.remove(idx);
+        if self.tabs.remove(idx).private && !self.tabs.iter().any(|t| t.private) {
+            blocking::forget_private();
+        }
         if self.tabs.is_empty() {
             self.active = 0;
             self.new_tab(HOME);
@@ -804,7 +806,7 @@ impl App {
         let store = ext::store_page_id(&url).is_some();
         let mut state = serde_json::json!({
             "tabs": tabs, "url": url, "blocked": blocked, "private": self.active_private(), "store": store && !self.ext_busy && !self.active_private(),
-            "adblock": blocking::enabled(), "update": self.update.as_ref().map(|r| r.tag.clone()), "updating": self.updating,
+            "adblock": blocking::enabled(), "siteOff": blocking::off_on_site(&url, self.active_private()), "update": self.update.as_ref().map(|r| r.tag.clone()), "updating": self.updating,
             "downloads": downloads::badge(), "agent": agent::active(), "profile": self.profile_chip(), "noExt": !ext::ON,
             "failed": self.tabs.get(self.active).is_some_and(|t| t.failed),
         });
@@ -822,7 +824,7 @@ impl App {
     /// Sends fresh state to the settings window and every open stats and extensions page.
     fn render_settings(&self) {
         let settings = serde_json::json!({
-            "version": VERSION, "lists": blocking::info(), "adblock": blocking::enabled(), "status": self.status,
+            "version": VERSION, "lists": blocking::info(), "adblock": blocking::enabled(), "adOff": blocking::off_sites(), "status": self.status,
             "look": self.look.json(), "isDefault": system::is_default(), "mcp": agent::config_json(),
             "agentStatus": self.agent_status, "agents": agent::settings_json(), "profiles": self.profiles_state(), "sync": self.sync_state(), "dl": downloads::settings_state(), "web": web_engine::json(),
         });
@@ -895,6 +897,42 @@ impl App {
     fn eval_active(&self, js: &str) {
         if let Some(v) = self.active_view() {
             let _ = v.evaluate_script(js);
+        }
+    }
+
+    /// Ad blocking off, or on again, for the site of the active tab.
+    fn toggle_site(&mut self) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let (private, off) = (t.private, blocking::off_on_site(&t.url, t.private));
+        let Some(site) = blocking::site(&t.url) else { return };
+        blocking::set_site(&site, !off, private);
+        self.eval_active("location.reload()");
+        self.render();
+        self.render_settings();
+    }
+
+    /// Click on the shield: the switch for this site first, then the one for all and the statistics.
+    fn shield_menu(&mut self, rect: &str) {
+        let line = |id: &str, text: String| sync_ui::Line::Item(format!("shield:{id}"), text, true);
+        let mut lines = Vec::new();
+        if let Some(t) = self.tabs.get(self.active)
+            && let Some(site) = blocking::site(&t.url)
+            && blocking::enabled()
+        {
+            let off = blocking::off_on_site(&t.url, t.private);
+            lines.push(line("site", format!("Turn {} ad blocker on {site}", if off { "on" } else { "off" })));
+            lines.push(sync_ui::Line::Sep);
+        }
+        lines.push(line("all", if blocking::enabled() { "Turn off on all sites" } else { "Turn on ad blocker" }.into()));
+        lines.push(line("stats", "Blocking statistics".into()));
+        self.show_menu("shield", self.button_anchor(rect), lines, serde_json::Value::Null);
+    }
+
+    fn on_shield_menu(&mut self, id: &str) {
+        match id {
+            "site" => self.toggle_site(),
+            "all" => self.toggle_adblock(),
+            _ => self.open_page(STATS),
         }
     }
 
@@ -1018,6 +1056,7 @@ impl App {
             "home" => self.key("home"),
             "incognito" => self.open_tab(HOME, true),
             "stats" => self.open_page(STATS),
+            "shieldMenu" => self.shield_menu(&m.data),
             "extensions" => self.open_page(EXTENSIONS),
             "extMenu" => self.ext_menu(&m.data),
             "downloads" => self.toggle_downloads(),
@@ -1109,6 +1148,11 @@ impl App {
             "dl" => self.on_dl_msg(&m),
             "home" => self.on_home_msg(tab, &m, uri),
             "adblock" => self.toggle_adblock(),
+            "adblockSite" => {
+                blocking::set_site(&m.k, false, false);
+                self.render();
+                self.render_settings();
+            }
             "makeDefault" => {
                 system::make_default();
                 self.render_settings();
@@ -1375,6 +1419,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     mac::init(proxy.clone(), &data);
 
+    blocking::init_sites(&data);
     stats::init(data.join("stats.json"));
     downloads::init(&data);
     if smoke_url.is_some() {
@@ -1688,12 +1733,16 @@ fn main() {
                         #[cfg(target_os = "macos")]
                         if !finished {
                             app.tabs[i].blocked.store(0, Ordering::Relaxed);
+                            // A load that was given up (a download) may have changed the rules for a site that never came.
+                            if let Some(v) = &app.tabs[i].view {
+                                mac::follow_tab(v, &url);
+                            }
                         }
                         if finished {
                             app.home_reveal(Some(id));
                             downloads::page_loaded(id, &url);
                         }
-                        if finished && !is_internal(&url) && blocking::enabled() {
+                        if finished && !is_internal(&url) && blocking::active(&url, app.tabs[i].private) {
                             if let (Some(engine), Some(v)) = (blocking::current(), &app.tabs[i].view) {
                                 let js = engine.page_script(&url);
                                 if !js.is_empty() {

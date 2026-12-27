@@ -288,6 +288,10 @@ unsafe extern "C-unwind" fn policy(this: *mut AnyObject, cmd: Sel, v: *mut WKWeb
         let _ = proxy.send_event(Ev::Nav(NavEv::Upgrade(tab, u)));
         return refuse();
     }
+    // SAFETY: WebKit passes the live view.
+    if main && let Some(v) = unsafe { v.as_ref() } {
+        crate::mac::follow_site(v, &url);
+    }
     usual();
 }
 

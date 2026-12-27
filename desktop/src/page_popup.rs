@@ -37,7 +37,7 @@ pub fn request(proxy: &EventLoopProxy<Ev>, opener: u32, url: String, f: &NewWind
     let own = f.size.is_some() && web(&url) && FRONT.load(Ordering::Relaxed) == opener && !crate::agent::AUTOMATION.load(Ordering::Relaxed);
     if own {
         #[cfg(target_os = "macos")]
-        if let Some(webview) = mac::open(proxy, opener, f) {
+        if let Some(webview) = mac::open(proxy, opener, f, &url) {
             return NewWindowResponse::Create { webview };
         }
         #[cfg(not(target_os = "macos"))]
@@ -210,7 +210,7 @@ mod mac {
         w.setSubtitle(&title.unwrap_or_default());
     }
 
-    pub fn open(proxy: &EventLoopProxy<Ev>, opener: u32, f: &NewWindowFeatures) -> Option<Retained<WKWebView>> {
+    pub fn open(proxy: &EventLoopProxy<Ev>, opener: u32, f: &NewWindowFeatures, url: &str) -> Option<Retained<WKWebView>> {
         let mtm = MainThreadMarker::new()?;
         let from = f.opener.webview.window()?;
         let room = from.screen()?.visibleFrame();
@@ -234,7 +234,7 @@ mod mac {
             window.setReleasedWhenClosed(false);
             let config = &f.opener.target_configuration;
             let scripts = WKUserContentController::new(mtm);
-            crate::mac::add_rules(&scripts);
+            crate::mac::add_rules(&scripts, crate::blocking::active(url, !config.websiteDataStore().isPersistent()));
             if let Some(js) = crate::passkey::page_script(!config.websiteDataStore().isPersistent()) {
                 scripts.addScriptMessageHandler_name(ProtocolObject::from_ref(&*delegate), &NSString::from_str("ipc"));
                 scripts.addUserScript(&WKUserScript::initWithSource_injectionTime_forMainFrameOnly(

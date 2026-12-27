@@ -39,8 +39,10 @@ class PageView(ctx: Context, private val incognito: Boolean) : WebView(ctx) {
 
     /** The "Desktop site" script of this view while it is on ([DesktopSite]). */
     var desktopScript: DocStart.Added? = null
-    /** A desktop tab that says it is a tablet ([DesktopSite.asTablet]). */
-    var saysTablet = false
+    /** What this view tells sites it is. */
+    var says = DesktopSite.As.PHONE
+    /** The next page opens at the width of the screen, whatever zoom the page before had ([DesktopSite.fitNext]). */
+    var fitNext = false
 
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private var downX = 0f

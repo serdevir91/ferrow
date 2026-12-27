@@ -2,6 +2,7 @@
 //! Bundled lists live next to the exe in `lists/`; uBlock Origin lists are downloaded at runtime
 //! into the data dir and refreshed every `REFRESH_HOURS` (never shipped in the installer).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +28,83 @@ pub fn enabled() -> bool {
 
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// Sites the user turned ad blocking off for (`adblock-off.json`: a list of hosts). What an incognito tab
+/// changes stays in memory until the last such tab closes: the file would name the site.
+struct Sites {
+    off: BTreeSet<String>,
+    private: BTreeMap<String, bool>,
+    file: Option<PathBuf>,
+}
+
+static SITES: RwLock<Sites> = RwLock::new(Sites { off: BTreeSet::new(), private: BTreeMap::new(), file: None });
+
+pub fn init_sites(data: &Path) {
+    let file = data.join("adblock-off.json");
+    let off = fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    if let Ok(mut s) = SITES.write() {
+        *s = Sites { off, private: BTreeMap::new(), file: Some(file) };
+    }
+}
+
+/// The site of a web page as the list names it: host without `www.` and port; `None` for other pages.
+pub fn site(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let h = rest.split(['/', '?', '#']).next()?;
+    let h = h.rsplit_once('@').map_or(h, |(_, h)| h);
+    let h = match h.find(']') {
+        Some(end) => &h[..=end], // [::1]:80
+        None => h.split(':').next()?,
+    };
+    let h = h.to_ascii_lowercase();
+    let h = h.strip_prefix("www.").unwrap_or(&h);
+    (!h.is_empty()).then(|| h.to_string())
+}
+
+/// The user turned ad blocking off for the site of `url`.
+pub fn off_on_site(url: &str, private: bool) -> bool {
+    let Some(h) = site(url) else { return false };
+    SITES.read().is_ok_and(|s| s.private.get(&h).copied().filter(|_| private).unwrap_or_else(|| s.off.contains(&h)))
+}
+
+/// Whether the page `url` is filtered.
+pub fn active(url: &str, private: bool) -> bool {
+    enabled() && !off_on_site(url, private)
+}
+
+/// Turns ad blocking off or on again for `host` ([`site`]).
+pub fn set_site(host: &str, off: bool, private: bool) {
+    let Ok(mut s) = SITES.write() else { return };
+    if private {
+        s.private.insert(host.to_string(), off);
+        return;
+    }
+    if off {
+        s.off.insert(host.to_string());
+    } else {
+        s.off.remove(host);
+    }
+    if let Some(f) = &s.file {
+        let tmp = f.with_extension("tmp");
+        if serde_json::to_string(&s.off).is_ok_and(|j| fs::write(&tmp, j).is_ok()) {
+            let _ = fs::rename(&tmp, f);
+        }
+    }
+}
+
+/// The last incognito tab closed.
+pub fn forget_private() {
+    if let Ok(mut s) = SITES.write() {
+        s.private.clear();
+    }
+}
+
+pub fn off_sites() -> Vec<String> {
+    SITES.read().map(|s| s.off.iter().cloned().collect()).unwrap_or_default()
 }
 
 pub fn info() -> String {
@@ -155,7 +233,30 @@ pub fn is_newer(tag: &str, current: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::{is_newer, off_on_site, set_site, site};
+
+    #[test]
+    fn sites_with_blocking_off() {
+        assert_eq!(site("https://WWW.Example.com:8080/a?b#c").as_deref(), Some("example.com"));
+        assert_eq!(site("http://user:pw@news.example.com").as_deref(), Some("news.example.com"));
+        assert_eq!(site("http://[::1]:80/x").as_deref(), Some("[::1]"));
+        assert_eq!(site("https://evil.com/?u=https://example.com/").as_deref(), Some("evil.com"));
+        for u in ["ferrow://settings", "about:blank", "file:///a", "https:///x", ""] {
+            assert_eq!(site(u), None, "{u}");
+        }
+        set_site("example.com", true, false);
+        assert!(off_on_site("https://www.example.com/x", false) && off_on_site("https://example.com/", true));
+        assert!(!off_on_site("https://other.com/?https://example.com", false) && !off_on_site("https://sub.example.com/", false));
+        // Incognito: its own changes, unseen by the other tabs.
+        set_site("example.com", false, true);
+        set_site("secret.com", true, true);
+        assert!(!off_on_site("https://example.com/", true) && off_on_site("https://example.com/", false));
+        assert!(off_on_site("https://secret.com/", true) && !off_on_site("https://secret.com/", false));
+        super::forget_private();
+        assert!(!off_on_site("https://secret.com/", true) && off_on_site("https://example.com/", true));
+        set_site("example.com", false, false);
+        assert!(!off_on_site("https://example.com/", false));
+    }
 
     #[test]
     fn version_order() {

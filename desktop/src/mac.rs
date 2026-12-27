@@ -152,6 +152,8 @@ struct State {
     /// Menu bar "Account": this profile's Google account + the profiles; lines last shown.
     account: Option<Submenu>,
     account_lines: Option<Vec<crate::sync_ui::Line>>,
+    /// Webviews (by address) that carry the ad rules now.
+    filtered: HashMap<usize, bool>,
 }
 
 thread_local! {
@@ -469,20 +471,45 @@ pub fn dev_tools(view: &WebView, on: bool) {
     }
 }
 
-/// Puts the compiled rule lists on a webview (or takes them off while ad blocking is off).
-pub fn attach_rules(view: &WebView) {
-    let manager = view.manager();
-    unsafe { manager.removeAllContentRuleLists() };
-    add_rules(&manager);
+/// Puts the compiled rule lists on a webview that shows `url` (or takes them off while ad blocking is off
+/// for its site or everywhere).
+pub fn attach_rules(view: &WebView, url: &str, private: bool) {
+    put_rules(&view.webview(), blocking::active(url, private));
 }
 
-/// The compiled rule lists for a script controller without any.
-pub fn add_rules(manager: &objc2_web_kit::WKUserContentController) {
+fn put_rules(view: &objc2_web_kit::WKWebView, on: bool) {
+    // SAFETY: main thread, live view.
+    let manager = unsafe { view.configuration().userContentController() };
+    unsafe { manager.removeAllContentRuleLists() };
+    add_rules(&manager, on);
+    ST.with(|s| s.borrow_mut().filtered.insert(view as *const objc2_web_kit::WKWebView as usize, on));
+}
+
+/// `view` goes to `url`: the rules change when only one of the two sites is filtered.
+pub fn follow_site(view: &objc2_web_kit::WKWebView, url: &str) {
+    if blocking::site(url).is_none() {
+        return;
+    }
+    // SAFETY: main thread, live view.
+    let private = unsafe { !view.configuration().websiteDataStore().isPersistent() };
+    let on = blocking::active(url, private);
+    if ST.with(|s| s.borrow().filtered.get(&(view as *const objc2_web_kit::WKWebView as usize)).copied()) != Some(on) {
+        put_rules(view, on);
+    }
+}
+
+/// [`follow_site`] for a tab's view.
+pub fn follow_tab(view: &WebView, url: &str) {
+    follow_site(&view.webview(), url);
+}
+
+/// The compiled rule lists for a script controller without any; `on` = with Ferrow's ad rules.
+pub fn add_rules(manager: &objc2_web_kit::WKUserContentController, on: bool) {
     // Extensions' declarativeNetRequest rules apply whether Ferrow's ad blocking is on or not.
     for l in crate::ext::rt_mac::rule_lists() {
         unsafe { manager.addContentRuleList(&l) };
     }
-    if !blocking::enabled() {
+    if !on {
         return;
     }
     ST.with(|s| {
@@ -602,7 +629,8 @@ pub fn build_menu() {
             &item("zoom_in", "Zoom In", Some("Cmd+=")),
             &item("zoom_out", "Zoom Out", Some("Cmd+-")),
             &sep(),
-            &item("adblock", "Turn Ad Blocking On/Off", None),
+            &item("shield:site", "Turn Ad Blocking On/Off for This Site", None),
+            &item("adblock", "Turn Ad Blocking On/Off Everywhere", None),
             &item("stats", "Blocking Statistics", Some("Cmd+Shift+B")),
             &item("downloads", "Downloads", Some("Cmd+J")),
             &item("main:askai", "Ask AI About This Page", None),
@@ -783,7 +811,7 @@ impl App {
             MacEv::RulesReady => {
                 for t in &self.tabs {
                     if let Some(v) = &t.view {
-                        attach_rules(v);
+                        attach_rules(v, &t.url, t.private);
                     }
                 }
                 self.render_settings();
@@ -896,20 +924,20 @@ impl App {
     pub(crate) fn mac_apply_rules(&self) {
         for t in &self.tabs {
             if let Some(v) = &t.view {
-                attach_rules(v);
+                attach_rules(v, &t.url, t.private);
             }
         }
     }
 
     /// Failed element loads reported by a tab (see the module doc): counts the blocked ones.
     pub(crate) fn mac_requests(&mut self, tab: u32, data: &str) {
-        if !blocking::enabled() {
-            return;
-        }
         let Some(engine) = blocking::current() else { return };
         let Some(i) = self.index_of(tab) else { return };
         let page = self.tabs[i].url.clone();
         let private = self.tabs[i].private;
+        if !blocking::active(&page, private) {
+            return;
+        }
         let list: Vec<(String, String)> = serde_json::from_str(data).unwrap_or_default();
         for (url, kind) in list {
             if self.tabs[i].blocked.load(Ordering::Relaxed) >= MAX_COUNT_PER_PAGE {

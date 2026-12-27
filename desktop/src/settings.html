@@ -245,6 +245,8 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
   <button onclick="send('adblock')" id="toggle">Turn off</button>
   <button class="ghost" onclick="send('updateLists')">Update filter lists now</button>
   <div class="status" id="status"></div>
+  <div class="opt"><span>Sites with the ad blocker off<small id="adoffnote"></small></span></div>
+  <div id="adoff"></div>
 </section>
 <section data-page="privacy">
   <h2>Clear browsing data</h2>
@@ -480,6 +482,11 @@ byId('cgo').onclick = () => {
 };
 let aiOn = true;
 document.getElementById('ailist').onclick = e => { const b = e.target.closest('[data-ai]'); if (b) send('aiConnect', {k: b.dataset.ai}); };
+function renderAdOff(list) {
+  byId('adoffnote').textContent = list.length ? 'Pages of these sites load ads and trackers.' : 'None. Click the shield next to the address bar to turn it off on a site.';
+  Motion.keyed(byId('adoff'), list.map(h => [h, `<div class="opt"><span>${esc(h)}</span><button class="ghost small" data-adsite="${esc(h)}">Turn on</button></div>`]));
+}
+document.getElementById('adoff').addEventListener('click', e => { const b = e.target.closest('[data-adsite]'); if (b) send('adblockSite', {k: b.dataset.adsite}); });
 function renderAgents(list) {
   const note = {on: 'Connected', off: 'Not connected', none: 'Not found on this computer'};
   Motion.keyed(byId('ailist'), list.map(a => [a.id, `<div class="opt"><span>${esc(a.name)}<small>${note[a.state]}</small></span><button class="${a.state === 'off' ? '' : 'ghost '}small" data-ai="${a.id}"${a.state === 'none' && a.id !== 'code' ? ' disabled' : ''}>${a.state === 'on' ? 'Add again' : 'Add'}</button></div>`]));
@@ -733,6 +740,7 @@ window.F = {
       show(byId('makedef'), !s.isDefault);
     }
     if (s.mcp) Motion.text(byId('aicfg'), JSON.stringify(s.mcp, null, 2));
+    renderAdOff(s.adOff || []);
     if (s.agents) renderAgents(s.agents.list);
     if (s.agentStatus) document.getElementById('aistatus').textContent = s.agentStatus;
     web(s.web);

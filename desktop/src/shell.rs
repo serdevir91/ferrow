@@ -707,7 +707,7 @@ impl App {
         }
     }
 
-    /// Handles a menu pick with a `tab:`, `panel:`, `side:`, `profile:`, `pw:`, `sync:` or `main:` id;
+    /// Handles a menu pick with a `tab:`, `panel:`, `side:`, `profile:`, `pw:`, `sync:`, `shield:` or `main:` id;
     /// returns false for other ids.
     pub fn on_menu(&mut self, id: &str) -> bool {
         if let Some(rest) = id.strip_prefix("profile:") {
@@ -724,6 +724,10 @@ impl App {
         }
         if let Some(rest) = id.strip_prefix("main:") {
             self.on_main_menu(rest);
+            return true;
+        }
+        if let Some(rest) = id.strip_prefix("shield:") {
+            self.on_shield_menu(rest);
             return true;
         }
         if let Some(rest) = id.strip_prefix("ext:") {

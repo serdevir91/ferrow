@@ -271,7 +271,11 @@ object ExtInstall {
 
     // ------------------------------------------------------------ Web Store page button
 
-    /** Script for Chrome Web Store pages: an "Add to Ferrow" button (in the store's button spot, else a floating pill). */
+    /**
+     * Script for Chrome Web Store pages: an "Add to Ferrow" button (in the store's button spot, else a floating pill).
+     * The store keeps the views the user left in the page, hidden: only what can be seen counts. Google's "get Chrome"
+     * card and the line "switch to Chrome to install" are hidden: the first covers the page on a phone, the second is not true here.
+     */
     fun storeScript(url: String): String? {
         return if (isStore(url)) STORE_JS else null
     }
@@ -286,12 +290,18 @@ if(t){b.style.width=t.offsetWidth+'px';b.style.minHeight=t.offsetHeight+'px';b.s
 b.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();B.storeInstall()},true);return b}
 var hidden=[],last=null;
 function clear(){[].forEach.call(document.querySelectorAll('[data-ferrow]'),function(x){x.remove()});hidden.forEach(function(x){x.style.display=x.__fxd||''});hidden=[]}
-function place(){var id=cur();if(id!==last){clear();last=id}if(!id)return;
-if(document.querySelector('[data-ferrow]'))return;
-var h=document.querySelector('main h1')||document.querySelector('h1');
-var c=[].filter.call(document.querySelectorAll('button'),function(x){var t=(x.textContent||'').trim();if(!t||t.length>40||!x.getClientRects().length||x.closest('header'))return false;
+function seen(x){return x.getClientRects().length>0}
+function notice(){var h=[].filter.call(document.querySelectorAll('h1'),seen)[0];if(!h)return;
+[].forEach.call(document.querySelectorAll('main button'),function(x){if(!seen(x)||!/chrome/i.test(x.textContent)||!(h.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_PRECEDING))return;
+var e=x;while(e.parentElement&&!e.parentElement.contains(h)&&e.parentElement.textContent.length<200)e=e.parentElement;e.style.display='none'})}
+function place(){notice();var id=cur();if(id!==last){clear();last=id}if(!id)return;
+var old=document.querySelector('[data-ferrow]');if(old&&seen(old)&&!old.__pill)return;
+var h=[].filter.call(document.querySelectorAll('h1'),seen)[0];
+var c=[].filter.call(document.querySelectorAll('button'),function(x){var t=(x.textContent||'').trim();if(!t||t.length>40||!seen(x)||x.hasAttribute('data-ferrow')||x.closest('header'))return false;
 if(h&&!(h.compareDocumentPosition(x)&Node.DOCUMENT_POSITION_FOLLOWING))return false;return /chrome|desktop/i.test(t)||x.offsetWidth>innerWidth*0.45});
-if(c.length){var t=c[0];t.__fxd=t.style.display;t.parentNode.insertBefore(make(false,t),t);t.style.display='none';hidden.push(t);return}
-document.body&&document.body.appendChild(make(true))}
+if(c.length){clear();var t=c[0];t.__fxd=t.style.display;t.parentNode.insertBefore(make(false,t),t);t.style.display='none';hidden.push(t);return}
+if(old&&seen(old))return;clear();
+if(document.body){var n=make(true);n.__pill=1;document.body.appendChild(n)}}
+var st=document.createElement('style');st.textContent='div:has(>iframe[name=callout]){display:none!important}';document.documentElement.appendChild(st);
 place();setInterval(place,700)})();"""
 }

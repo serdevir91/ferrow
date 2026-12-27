@@ -11,8 +11,14 @@ import java.net.URI
  *
  * YouTube checks more than others: a video in a "Linux computer" that is a phone stopped after a minute in about half of
  * the runs. There a desktop tab says what is true, an Android tablet, and asks for the desktop page by its address.
+ *
+ * The Chrome Web Store sends phones to a page that only says "available on desktop". Ferrow runs its extensions, so the
+ * store is told "computer" in every tab; its pages fit a phone's screen by themselves and stay that wide.
  */
 object DesktopSite {
+    /** What a view tells a site it is; [STORE] = a computer, but the page keeps the width of the phone. */
+    enum class As { PHONE, COMPUTER, TABLET, STORE }
+
     /** Wide enough for the desktop step of common layouts (Bootstrap 1200, Tailwind 1280). */
     const val WIDTH = 1280
 
@@ -37,26 +43,56 @@ object DesktopSite {
         return "https://www.youtube.com${u.rawPath.orEmpty()}?${rest.joinToString("&")}"
     }
 
+    /** What a tab with "Desktop site" [on] or off tells the site of [url]. */
+    fun tells(on: Boolean, url: String): As = when {
+        !on -> if (ExtInstall.isStore(url)) As.STORE else As.PHONE
+        asTablet(url) -> As.TABLET
+        else -> As.COMPUTER
+    }
+
+    /** The store's start page for its "only available on desktop" page, or null when [url] is another one. */
+    fun storeStart(url: String): String? =
+        if (ExtInstall.isStore(url) && url.substringBefore('#').substringBefore('?').trimEnd('/').endsWith(".com/unsupported")) "https://chromewebstore.google.com/" else null
+
     /** Settings of a tab that opens [url]. */
     fun apply(v: WebView, on: Boolean, url: String) {
         val s = v.settings
-        val tablet = on && asTablet(url)
-        if (v is PageView) v.saysTablet = tablet
-        s.userAgentString = if (tablet) tabletAgent else if (on) userAgent else null
+        val says = tells(on, url)
+        if (v is PageView) v.says = says
+        s.userAgentString = when (says) { As.PHONE -> null; As.TABLET -> tabletAgent; else -> userAgent }
         s.useWideViewPort = true
         s.loadWithOverviewMode = on
-        DocStart.clientHints(v, if (tablet) ::tabletHints else if (on) ::hints else null)
+        DocStart.clientHints(v, when (says) { As.PHONE -> null; As.TABLET -> ::tabletHints; else -> ::hints })
         if (v !is PageView) return
-        if (on && v.desktopScript == null) v.desktopScript = DocStart.addScript(v, SCRIPT)
-        else if (!on) { v.desktopScript?.remove(); v.desktopScript = null }
+        if (on && v.desktopScript == null) v.desktopScript = DocStart.addScript(v, script(v.fitNext))
+        else if (!on) { v.desktopScript?.remove(); v.desktopScript = null; v.fitNext = false }
+    }
+
+    /** Call before [apply] when "Desktop site" was turned on: a reload brings back the zoom of the phone page. */
+    fun fitNext(v: WebView) {
+        if (v !is PageView) return
+        v.desktopScript?.remove(); v.desktopScript = null
+        v.fitNext = true
+    }
+
+    /** The page of [fitNext] is there: from now on the user's own zoom stays over a reload. */
+    fun fitted(v: WebView) {
+        if (v !is PageView || !v.fitNext) return
+        v.fitNext = false
+        if (v.desktopScript == null) return
+        v.desktopScript?.remove()
+        v.desktopScript = DocStart.addScript(v, script(false))
     }
 
     /** True when [v] tells the site of [url] the wrong thing; its settings are right after this, the page has to load again. */
     fun follow(v: WebView, on: Boolean, url: String): Boolean {
-        if (!on || v !is PageView || !WebRules.isWeb(url) || v.saysTablet == asTablet(url)) return false
-        apply(v, true, url)
+        if (!lies(v, on, url)) return false
+        apply(v, on, url)
         return true
     }
+
+    /** [follow]'s question alone. */
+    fun lies(v: WebView, on: Boolean, url: String): Boolean = v is PageView && WebRules.isWeb(url) && v.says != tells(on, url)
 
     /** The hints of this phone's web engine [phone], told as Chrome on a Linux computer. */
     fun hints(phone: Map<String, Any?>): Map<String, Any?> = told(phone, "Desktop") +
@@ -92,9 +128,12 @@ object DesktopSite {
     /**
      * Runs before the page's scripts. The page's viewport tag is rewritten the moment the parser adds it, so its first
      * layout is wide already. A page that sets the tag back again and again wins in the end (no endless loop).
+     * A page that was open before as a phone page comes back with that page's zoom (exactly 1, so only a corner of the
+     * wide page is on screen): it is brought back to the width of the screen until the user touches it. [fit]: from any zoom.
+     * One more pixel of width meanwhile: without a new layout the engine keeps the old zoom.
      * [youtubePage]'s words leave the address once they did their work: links that are shared or saved stay as they were.
      */
-    const val SCRIPT = """(function(){'use strict';
+    fun script(fit: Boolean) = """(function(){'use strict';
 if(!/^https?:/.test(location.protocol))return;
 var W=$WIDTH,D=document;
 var w=screen.width;
@@ -102,7 +141,7 @@ try{if(window.top!==window)return}catch(e){return}
 if(location.hostname==='www.youtube.com')D.addEventListener('yt-navigate-finish',function(){try{var s=location.search;if(!/[?&]persist_app=0/.test(s))return;
 var q=s.slice(1).split('&').filter(function(x){return x!=='app=desktop'&&x!=='persist_app=0'}).join('&');
 history.replaceState(history.state,'',location.pathname+(q?'?'+q:'')+location.hash)}catch(e){}});
-var C='width='+Math.max(W,w),left=60,seen=false,ob=null;
+var L=Math.max(W,w),B='width='+L,C=B,left=60,seen=false,ob=null;
 function fix(m){if(!m||m.nodeName!=='META'||!/^viewport$/i.test(m.getAttribute('name')||''))return;seen=true;
 if(m.getAttribute('content')!==C&&left-->0)m.setAttribute('content',C)}
 function none(){if(seen||!D.head||!/html/i.test(D.contentType))return;var m=D.createElement('meta');m.name='viewport';m.content=C;seen=true;D.head.appendChild(m)}
@@ -112,5 +151,14 @@ function scan(){var a=D.querySelectorAll('meta[name="viewport" i]');for(var i=0;
 ob=new MutationObserver(look);ob.observe(D,{childList:true,subtree:true,attributes:true,attributeFilter:['content','name']});
 D.addEventListener('DOMContentLoaded',function(){scan();none();ob.disconnect();
 if(D.head)ob.observe(D.head,{childList:true,subtree:true,attributes:true,attributeFilter:['content','name']})});
+var V=window.visualViewport,E=$fit,mine=false,end=Date.now()+20000;
+function touched(){mine=true}
+if(V&&w<L){['touchstart','pointerdown','wheel','keydown'].forEach(function(t){addEventListener(t,touched,{capture:true,once:true,passive:true})});
+addEventListener('load',function(){end=Math.min(end,Date.now()+2000)});
+(function look2(){if(mine||Date.now()>end)return;
+var f=V.width*V.scale/L;
+if(D.body&&innerWidth>L*.98&&V.scale>f*1.02&&(E||Math.abs(V.scale-1)<.005)){left+=8;
+C='width='+(L+1)+',minimum-scale='+f.toFixed(5)+',maximum-scale='+f.toFixed(5);scan();setTimeout(function(){C=B;scan()},120)}
+setTimeout(look2,200)})()}
 })();"""
 }
