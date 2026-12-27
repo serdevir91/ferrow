@@ -27,7 +27,7 @@
   "open source",
   "tracker blocker"
  ],
- "release_notes": "PDF, HTML, SVG and torrent files that open with Ferrow now have their own names and icons.\nOld http links open over https when the site has it, so links to servers without http work again.",
+ "release_notes": "Small fix for windows that scripts and AI agents drive: pages now get the answer of the pop-up windows they open.",
  "copyright": "© 2026 Erdevir Labs",
  "privacy_policy_url": "https://erdevirlabs.com/ferrow/privacy.html",
  "website": "https://erdevirlabs.com/ferrow/",

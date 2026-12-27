@@ -21,6 +21,17 @@ fn web(url: &str) -> bool {
     u.is_empty() || u.starts_with("about:blank") || ((u.starts_with("https://") || u.starts_with("http://")) && !crate::is_internal(&crate::logical_url(&u)))
 }
 
+/// `--automation` only, where popup windows become tabs a script can drive. `window.open` answered null for them,
+/// and pages (Google Ads' "confirm it is you") take that for a blocked popup and stop listening for its result,
+/// which often comes over a BroadcastChannel. The page gets an object that looks like an open window instead.
+pub fn page_script() -> Option<&'static str> {
+    crate::agent::AUTOMATION.load(Ordering::Relaxed).then_some(
+        r#"(function(){var open0=window.open;window.open=function open(u,n,f){var w=open0.apply(this,arguments);
+if(w||!/\b(popup|(inner)?(width|height))\b/i.test(String(f||'')))return w;
+return {closed:false,opener:window,location:{href:String(u||'')},close:function(){this.closed=true},focus:function(){},blur:function(){},postMessage:function(){}}}})();"#,
+    )
+}
+
 /// Answer to a page of tab `opener` that wants a new window.
 pub fn request(proxy: &EventLoopProxy<Ev>, opener: u32, url: String, f: &NewWindowFeatures) -> NewWindowResponse {
     let own = f.size.is_some() && web(&url) && FRONT.load(Ordering::Relaxed) == opener && !crate::agent::AUTOMATION.load(Ordering::Relaxed);

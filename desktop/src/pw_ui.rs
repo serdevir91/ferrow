@@ -107,6 +107,9 @@ pub enum PwEv {
     Form(crate::forms_ui::FormEv),
     /// Answer to a passkey request: (tab, origin, request, answer, the user refused).
     Passkey(u32, String, u32, Value, bool),
+    /// Passkeys of a phone (`hybrid_mac.rs`).
+    #[cfg(all(target_os = "macos", feature = "phone"))]
+    Phone(crate::hybrid_mac::PhoneEv),
 }
 
 impl std::fmt::Debug for PwEv {
@@ -628,6 +631,8 @@ impl App {
         match ev {
             PwEv::Form(e) => self.on_form_ev(e),
             PwEv::Passkey(tab, origin, id, out, said_no) => self.on_pk_done(tab, &origin, id, &out, said_no),
+            #[cfg(all(target_os = "macos", feature = "phone"))]
+            PwEv::Phone(e) => self.on_phone(e),
             PwEv::State(v) => {
                 with(|s| s.page = v);
                 self.pw_push();

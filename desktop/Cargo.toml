@@ -1,6 +1,6 @@
 [package]
 name = "ferrow-desktop"
-version = "0.0.36"
+version = "0.0.37"
 edition = "2024"
 license = "MIT"
 description = "Ferrow browser for Windows (WebView2) and macOS (WKWebView) with a Rust core"
@@ -10,9 +10,11 @@ name = "ferrow"
 path = "src/main.rs"
 
 [features]
-default = ["torrent"]
+default = ["torrent", "phone"]
 # Torrents and magnet links (torrents.rs). Off in the Mac App Store build: Apple does not accept them.
 torrent = ["ferrow-core/torrent"]
+# Passkeys of a phone (hybrid.rs, macOS). Off in the Mac App Store build: it uses a private call.
+phone = ["dep:snow", "dep:tungstenite", "dep:hkdf", "dep:qrcode", "dep:dispatch2", "dep:objc2-core-bluetooth", "dep:libc"]
 # Mac App Store build (scripts/build_mas.sh): sandboxed, no self-updater, public API only.
 mas = []
 
@@ -57,8 +59,16 @@ ferrow-core = { path = "../core", features = ["content-blocking"] }
 # Same versions as wry 0.58 uses; extra features for WKContentRuleList.
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSError", "NSArray", "NSData", "NSDictionary", "NSProcessInfo", "NSFileManager", "NSObject", "NSURLRequest", "NSGeometry", "NSRange", "NSNotification", "NSValue", "NSURLError", "NSURLAuthenticationChallenge", "NSURLProtectionSpace", "NSURLCredential", "NSURLSession", "NSDate", "NSSet"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSButton", "NSControl", "NSView", "NSVisualEffectView", "NSGraphics", "NSEvent", "NSWorkspace", "block2", "NSScreen", "NSPasteboard", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSTextField", "NSSecureTextField", "NSCell", "NSText"] }
+# Passkeys of a phone (hybrid.rs): Noise handshake, tunnel WebSocket (the system's TLS), Bluetooth, the QR code.
+snow = { version = "0.10", optional = true, features = ["use-p256"] }
+tungstenite = { version = "0.30", optional = true, default-features = false, features = ["handshake", "native-tls"] }
+hkdf = { version = "0.12", optional = true }
+libc = { version = "0.2", optional = true }
+qrcode = { version = "0.14", optional = true, default-features = false }
+dispatch2 = { version = "0.3", optional = true, features = ["objc2"] }
+objc2-core-bluetooth = { version = "0.3", optional = true, default-features = false, features = ["std", "dispatch2", "objc2-core-foundation", "CBCentral", "CBCentralManager", "CBManager", "CBPeer", "CBPeripheral", "CBUUID", "CBAdvertisementData", "CBCentralManagerConstants"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSError", "NSArray", "NSData", "NSDictionary", "NSProcessInfo", "NSFileManager", "NSObject", "NSURLRequest", "NSGeometry", "NSRange", "NSNotification", "NSValue", "NSURLError", "NSURLAuthenticationChallenge", "NSURLProtectionSpace", "NSURLCredential", "NSURLSession", "NSDate", "NSSet", "NSBundle"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageView", "NSAccessibilityProtocols", "NSImageRep", "NSBitmapImageRep", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSButton", "NSControl", "NSView", "NSVisualEffectView", "NSGraphics", "NSEvent", "NSWorkspace", "block2", "NSScreen", "NSPasteboard", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSTextField", "NSSecureTextField", "NSCell", "NSText"] }
 objc2-web-kit = { version = "0.3", features = ["block2", "objc2-app-kit", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebView", "WKSnapshotConfiguration", "WKContentWorld", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandler", "WKScriptMessageHandlerWithReply", "WKSecurityOrigin", "WKUserScript", "WKUIDelegate", "WKNavigationDelegate", "WKNavigationAction", "WKNavigation", "WKWebViewConfiguration", "WKWindowFeatures", "WKPreferences", "WKWebsiteDataStore", "WKWebsiteDataRecord"] }
 muda = { version = "0.22", default-features = false }
 

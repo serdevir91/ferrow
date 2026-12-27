@@ -5,7 +5,8 @@
 //!
 //! The page script only carries requests and answers. The origin comes from the webview, the client
 //! data is built here, and nothing is offered in incognito tabs, frames or plain-http pages.
-//! A request Ferrow has no passkey for goes on to WebKit unchanged.
+//! A sign-in Ferrow has no passkey for can use the one of a phone (`hybrid.rs`); every other request goes on
+//! to WebKit unchanged.
 
 use crate::pw_ui::PwEv;
 use crate::secure::{self, Check};
@@ -37,22 +38,27 @@ function u8(b){return b instanceof ArrayBuffer?new Uint8Array(b):new Uint8Array(
 function enc(b){var a=u8(b),s='',i;for(i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}
 function dec(t){var s=atob(t.replace(/-/g,'+').replace(/_/g,'/')),a=new Uint8Array(s.length),i;for(i=0;i<s.length;i++)a[i]=s.charCodeAt(i);return a.buffer}
 function ids(l){return Array.prototype.map.call(l||[],function(c){return enc(c.id)})}
+// Can a phone hold one of these, or is a key on the USB port meant?
+function phone(l){return !l||!l.length||Array.prototype.some.call(l,function(c){var t=c.transports;return !t||!t.length||t.indexOf('hybrid')>=0||t.indexOf('internal')>=0})}
 function err(name,text){return new DOMException(text||'The operation either timed out or was not allowed.',name)}
 function def(o,m){Object.keys(m).forEach(function(k){Object.defineProperty(o,k,{value:m[k],enumerable:true})});return o}
 function ask(kind,data,signal){return new Promise(function(ok,no){
  if(signal&&signal.aborted)return no(signal.reason||err('AbortError','Aborted'));
  var id=++n;wait[id]={ok:ok,no:no};
- if(signal)signal.addEventListener('abort',function(){if(wait[id]){delete wait[id];no(signal.reason||err('AbortError','Aborted'))}});
+ if(signal)signal.addEventListener('abort',function(){if(wait[id]){delete wait[id];post(JSON.stringify({t:'pk',k:'stop',id:id}));no(signal.reason||err('AbortError','Aborted'))}});
  post(JSON.stringify({t:'pk',k:kind,id:id,data:JSON.stringify(data)}))})}
 Object.defineProperty(window,'__ferrowPk',{value:function(origin,id,r){var w=wait[id];if(!w||origin!==location.origin)return;delete wait[id];w.ok(r)}});
 function cred(r,proto,resp,json){
- var raw=dec(r.id),x=Object.create(P.prototype),y=Object.create(proto);def(y,resp);
- def(x,{id:r.id,rawId:raw,type:'public-key',authenticatorAttachment:'platform',response:y,
+ var from=r.cross?'cross-platform':'platform',raw=dec(r.id),x=Object.create(P.prototype),y=Object.create(proto);def(y,resp);
+ def(x,{id:r.id,rawId:raw,type:'public-key',authenticatorAttachment:from,response:y,
   getClientExtensionResults:function(){return r.ext||{}},
-  toJSON:function(){return {id:r.id,rawId:r.id,type:'public-key',authenticatorAttachment:'platform',response:json,clientExtensionResults:r.ext||{}}}});return x}
+  toJSON:function(){return {id:r.id,rawId:r.id,type:'public-key',authenticatorAttachment:from,response:json,clientExtensionResults:r.ext||{}}}});return x}
 C.get=function get(o){var self=this,p=o&&o.publicKey;
- if(!p||o.mediation==='conditional')return get0.call(self,o);
- return ask('get',{rp:p.rpId||location.hostname,challenge:enc(p.challenge),allow:ids(p.allowCredentials)},o.signal).then(function(r){
+ if(!p)return get0.call(self,o);
+ // Autofill sign-in is not offered: like a browser without a matching passkey, wait until the page aborts.
+ if(o.mediation==='conditional')return new Promise(function(ok,no){var g=o.signal;if(!g)return;
+  function stop(){no(g.reason||err('AbortError','Aborted'))}if(g.aborted)stop();else g.addEventListener('abort',stop)});
+ return ask('get',{rp:p.rpId||location.hostname,challenge:enc(p.challenge),allow:ids(p.allowCredentials),phone:phone(p.allowCredentials)},o.signal).then(function(r){
   if(r.none)return get0.call(self,o);
   if(r.error)throw err(r.error,r.text);
   return cred(r,AuthenticatorAssertionResponse.prototype,{clientDataJSON:dec(r.client),authenticatorData:dec(r.auth),signature:dec(r.sig),userHandle:r.user?dec(r.user):null},
@@ -70,7 +76,8 @@ C.create=function create(o){var self=this,p=o&&o.publicKey;
    getAuthenticatorData:function(){return dec(r.auth)},getPublicKey:function(){return dec(r.spki)},getPublicKeyAlgorithm:function(){return -7}},
    {clientDataJSON:r.client,attestationObject:r.att,authenticatorData:r.auth,publicKey:r.spki,publicKeyAlgorithm:-7,transports:t})})};
 P.isUserVerifyingPlatformAuthenticatorAvailable=function(){return Promise.resolve(true)};
-P.isConditionalMediationAvailable=function(){return Promise.resolve(false)};
+// Google refuses to create passkeys in a Safari-like browser that answers false here.
+P.isConditionalMediationAvailable=function(){return Promise.resolve(true)};
 })();"#;
 
 /// Script for a new tab. The Windows engine has the system's passkeys already.
@@ -84,6 +91,10 @@ struct Get {
     challenge: String,
     #[serde(default)]
     allow: Vec<String>,
+    /// The site accepts passkeys of other devices.
+    #[serde(default)]
+    #[cfg_attr(not(all(target_os = "macos", feature = "phone")), allow(dead_code))]
+    phone: bool,
 }
 
 #[derive(Deserialize)]
@@ -115,7 +126,7 @@ fn no(name: &str, text: &str) -> Value {
     json!({"error": name, "text": text})
 }
 
-fn refused() -> Value {
+pub fn refused() -> Value {
     no("NotAllowedError", "The operation either timed out or was not allowed.")
 }
 
@@ -200,6 +211,36 @@ fn get(v: &mut Vault, origin: &str, r: Get, ask: &mut dyn FnMut(&str) -> bool) -
     out
 }
 
+/// Offer a phone for this request? `Some(true)` = this Mac has a passkey too, but the site names others as
+/// well: only the user knows which one works (Google accepts a new passkey for some steps only after days).
+#[cfg(all(target_os = "macos", feature = "phone"))]
+fn phone(v: Option<&mut Vault>, origin: &str, r: &Get) -> Option<bool> {
+    if !r.phone || !rp_ok(origin, &r.rp) || client_data("webauthn.get", &r.challenge, origin).is_none() {
+        return None;
+    }
+    let here = v.and_then(|v| v.passkeys(Some(&r.rp)).ok()).unwrap_or_default();
+    let has = |id: &String| here.iter().any(|p| p.cred == *id);
+    if r.allow.is_empty() {
+        return here.is_empty().then_some(false);
+    }
+    if r.allow.iter().any(has) { (!r.allow.iter().all(has)).then_some(true) } else { Some(false) }
+}
+
+#[cfg(all(target_os = "macos", feature = "phone"))]
+pub fn hash(b: &[u8]) -> [u8; 32] {
+    Sha256::digest(b).into()
+}
+
+/// A phone's answer for the page.
+#[cfg(all(target_os = "macos", feature = "phone"))]
+pub fn signed(client: &[u8], s: &crate::hybrid::Signed) -> Value {
+    let mut out = json!({"id": B64.encode(&s.id), "client": B64.encode(client), "auth": B64.encode(&s.auth), "sig": B64.encode(&s.sig), "cross": true});
+    if let Some(u) = &s.user {
+        out["user"] = json!(B64.encode(u));
+    }
+    out
+}
+
 fn create(v: &mut Vault, origin: &str, r: Create, ask: &mut dyn FnMut(&str) -> bool) -> Value {
     if !rp_ok(origin, &r.rp) {
         return no("SecurityError", "The relying party ID is not a registrable domain suffix of, nor equal to the current domain.");
@@ -239,13 +280,39 @@ impl App {
         if vault::origin(uri).as_deref() != Some(origin.as_str()) || data.len() > 64 * 1024 {
             return;
         }
+        if kind == "stop" {
+            #[cfg(all(target_os = "macos", feature = "phone"))]
+            self.phone_gone(tab, Some(id));
+            return;
+        }
         // One at a time, so a page cannot line up prompts.
         if self.pk_busy(tab, true) {
             return self.pk_answer(tab, &origin, id, &no("NotAllowedError", "Another passkey request is open."));
         }
-        let (kind, data) = (kind.to_string(), data.to_string());
+        #[cfg(not(all(target_os = "macos", feature = "phone")))]
+        let phone = false;
+        // Only for the page the user looks at.
+        #[cfg(all(target_os = "macos", feature = "phone"))]
+        let phone = crate::hybrid_mac::ready() && (crate::page_popup::view(tab).is_some() || crate::page_popup::FRONT.load(std::sync::atomic::Ordering::Relaxed) == tab);
+        self.pk_run(tab, origin, id, kind.to_string(), data.to_string(), phone);
+    }
+
+    /// Answers a request from the store; `phone` = or with a phone.
+    pub fn pk_run(&mut self, tab: u32, origin: String, id: u32, kind: String, data: String, phone: bool) {
         let blocked = self.pk_refused(tab, false) >= MAX_NO;
         self.pw_job(move |w| {
+            #[cfg(all(target_os = "macos", feature = "phone"))]
+            if let Some((r, choose)) = (phone && !blocked && kind == "get").then(|| serde_json::from_str::<Get>(&data).ok()).flatten().and_then(|r| {
+                let choose = self::phone(w.vault().ok(), &origin, &r)?;
+                Some((r, choose))
+            }) {
+                let client = client_data("webauthn.get", &r.challenge, &origin).unwrap_or_default();
+                let allow = r.allow.iter().filter_map(|a| B64.decode(a).ok()).collect();
+                let need = crate::hybrid_mac::Need { tab, id, data, host: vault::host(&origin).to_string(), rp: r.rp, client, allow, origin };
+                return w.send(PwEv::Phone(crate::hybrid_mac::PhoneEv::Need(Box::new(need), choose)));
+            }
+            #[cfg(not(all(target_os = "macos", feature = "phone")))]
+            let _ = phone;
             let mut said_no = false;
             let window = w.window;
             let mut ask = |why: &str| {
@@ -295,12 +362,22 @@ impl App {
     }
 
     /// The origin a tab or popup window shows now.
-    fn pk_origin(&self, tab: u32) -> Option<String> {
+    pub fn pk_origin(&self, tab: u32) -> Option<String> {
         #[cfg(target_os = "macos")]
         if let Some((_, url)) = crate::page_popup::view(tab) {
             return vault::origin(&url).filter(|o| !crate::is_internal(o));
         }
         self.pw_tab(tab).map(|(_, o)| o)
+    }
+
+    /// The window that shows a tab or popup.
+    #[cfg(all(target_os = "macos", feature = "phone"))]
+    pub fn pk_window(&self, tab: u32) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+        use wry::WebViewExtMacOS;
+        match crate::page_popup::view(tab) {
+            Some((v, _)) => v.window(),
+            None => self.pw_tab(tab)?.0.webview().window(),
+        }
     }
 
     /// Message of a popup window: passkeys only.
@@ -362,7 +439,7 @@ mod tests {
         assert!(B64.decode(c["att"].as_str().unwrap()).unwrap().ends_with(&auth));
         assert_eq!(c["ext"]["credProps"]["rk"], true);
 
-        let ask = |allow: Vec<String>| Get { rp: "example.com".into(), challenge: "_-8".into(), allow };
+        let ask = |allow: Vec<String>| Get { rp: "example.com".into(), challenge: "_-8".into(), allow, phone: true };
         let g = get(&mut w, "https://www.example.com", ask(vec![c["id"].as_str().unwrap().into()]), &mut yes);
         let client = B64.decode(g["client"].as_str().unwrap()).unwrap();
         let v: Value = serde_json::from_slice(&client).unwrap();
@@ -387,7 +464,7 @@ mod tests {
         assert_eq!(create(&mut w, "https://a.com", new("a.com", vec![]), &mut never)["error"], "NotAllowedError");
         assert!(w.passkeys(None).unwrap().is_empty());
         create(&mut w, "https://a.com", new("a.com", vec![]), &mut yes);
-        let g = get(&mut w, "https://a.com", Get { rp: "a.com".into(), challenge: "AA".into(), allow: vec![] }, &mut never);
+        let g = get(&mut w, "https://a.com", Get { rp: "a.com".into(), challenge: "AA".into(), allow: vec![], phone: true }, &mut never);
         assert_eq!((g["error"].as_str(), g.get("sig")), (Some("NotAllowedError"), None));
     }
 

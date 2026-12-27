@@ -23,6 +23,8 @@ jni (jni-rs contributors) - MIT / Apache-2.0
 librqbit (Igor Katson) - Apache-2.0, the BitTorrent engine
   https://github.com/ikatson/rqbit
 rustls-platform-verifier (rustls contributors) - MIT / Apache-2.0, in the Android app
+snow, tungstenite, hkdf, qrcode, dispatch2, objc2-core-bluetooth (their contributors) - MIT / Apache-2.0,
+  phone passkeys on macOS
 Material Design icons (Google) - Apache-2.0, used in the Android app
 
 Microsoft Edge WebView2 Loader (WebView2Loader.dll) - Microsoft, redistributed under the

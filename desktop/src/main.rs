@@ -14,6 +14,10 @@ mod connect;
 mod favicon;
 mod frames;
 mod home;
+#[cfg(all(target_os = "macos", feature = "phone"))]
+mod hybrid;
+#[cfg(all(target_os = "macos", feature = "phone"))]
+mod hybrid_mac;
 mod https_first;
 mod layout;
 mod loading;
@@ -85,7 +89,7 @@ use wry::http::{Request, Response};
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 #[cfg(not(feature = "mas"))]
-const VERSION: &str = "0.0.36-beta";
+const VERSION: &str = "0.0.37-beta";
 /// The App Store has its own version numbers (no "beta"): scripts/build_mas.sh sets it.
 #[cfg(feature = "mas")]
 const VERSION: &str = env!("FERROW_MAS_VERSION");
@@ -548,6 +552,10 @@ impl App {
             None => builder,
         };
         let builder = match passkey::page_script(private) {
+            Some(js) => builder.with_initialization_script_for_main_only(js, true),
+            None => builder,
+        };
+        let builder = match page_popup::page_script() {
             Some(js) => builder.with_initialization_script_for_main_only(js, true),
             None => builder,
         };
@@ -1274,6 +1282,10 @@ fn import_logins(data: &std::path::Path, file: &std::path::Path) -> Result<Strin
 }
 
 fn main() {
+    #[cfg(all(target_os = "macos", feature = "phone"))]
+    if std::env::args().nth(1).as_deref() == Some("--ble-scan") {
+        std::process::exit(hybrid_mac::helper());
+    }
     #[cfg_attr(not(feature = "mas"), allow(unused_mut))]
     let mut args: Vec<String> = std::env::args().collect();
     #[cfg(feature = "mas")]
@@ -1431,6 +1443,8 @@ fn main() {
     #[cfg(target_os = "macos")]
     mac::startup_marker(&args);
 
+    // Before the first tab: its page script depends on it (`page_popup::page_script`).
+    agent::AUTOMATION.store(automation, Ordering::Relaxed);
     let mut app = App {
         window,
         ui,
@@ -1516,7 +1530,6 @@ fn main() {
         app.sync_init();
         ui_script::start(proxy.clone());
         agent::ENABLED.store(app.look.ai_agents, Ordering::Relaxed);
-        agent::AUTOMATION.store(automation, Ordering::Relaxed);
         if automation {
             show_behind(&app.window);
         }
@@ -1667,6 +1680,10 @@ fn main() {
                             });
                         }
                         app.pw_load(id, finished);
+                        #[cfg(all(target_os = "macos", feature = "phone"))]
+                        if !finished {
+                            app.phone_gone(id, None);
+                        }
                         // Mac counts blocked requests per page (Windows resets at NavigationStarting).
                         #[cfg(target_os = "macos")]
                         if !finished {
@@ -1720,7 +1737,11 @@ fn main() {
                 Ev::Nav(ev) => {
                     app.on_nav_ev(ev);
                 }
-                Ev::PopupClosed => page_popup::sweep(),
+                Ev::PopupClosed => {
+                    #[cfg(all(target_os = "macos", feature = "phone"))]
+                    app.phone_sweep();
+                    page_popup::sweep();
+                }
                 #[cfg(target_os = "macos")]
                 Ev::PopupIpc(id, body, uri) => app.on_popup_ipc(id, &body, &uri),
                 Ev::Open(url, opener) => {

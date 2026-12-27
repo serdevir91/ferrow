@@ -2,7 +2,7 @@
 
 A fast, light browser with a Rust core and built-in ad and tracker blocking.
 
-> **Status: 0.0.36 beta.** Ferrow is early software. Expect bugs and missing features.
+> **Status: 0.0.37 beta.** Ferrow is early software. Expect bugs and missing features.
 > Download from [Releases](https://github.com/serdevir91/ferrow/releases).
 
 Ferrow uses the engine that is already on your device: Android System WebView on Android,
@@ -112,6 +112,8 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 - **Torrents**: magnet links and `.torrent` files, choose files and folder before anything is written,
   queue, pause, resume, speed limits. A finished torrent is shared until ratio 1; you can change that
   or turn it off.
+- **Passkeys**: on macOS Ferrow keeps its own, used only after Touch ID or your password, and signs you in
+  with a passkey that is on your phone (QR code). On Windows they are the system's.
 - **Passwords, payment cards and addresses**: saved encrypted on your computer, filled only after you
   pick one. A card also asks for Touch ID, Windows Hello or your password. The security code (CVC) is
   never saved.

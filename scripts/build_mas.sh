@@ -37,7 +37,7 @@ lipo -create -output $APP/Contents/MacOS/ferrow "${BINS[@]}"
 sed -e "s/__VERSION__/$B/g" -e "s/__NUMVER__/$V/g" packaging/macos/Info.plist > $APP/Contents/Info.plist
 P="plutil -replace"; I=$APP/Contents/Info.plist
 # No camera or microphone in the store build: its sandbox has no entitlement for them.
-plutil -remove NSCameraUsageDescription $I; plutil -remove NSMicrophoneUsageDescription $I
+plutil -remove NSBluetoothAlwaysUsageDescription $I; plutil -remove NSCameraUsageDescription $I; plutil -remove NSMicrophoneUsageDescription $I
 # No torrents in the store build either.
 plutil -remove CFBundleURLTypes.1 $I; plutil -remove CFBundleDocumentTypes.2 $I; plutil -remove UTImportedTypeDeclarations $I; plutil -remove NSLocalNetworkUsageDescription $I
 ! grep -qi "torrent\|magnet:" $I || { echo "torrent entry left in Info.plist"; exit 1; }

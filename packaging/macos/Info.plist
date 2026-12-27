@@ -92,6 +92,8 @@
 			</dict>
 		</dict>
 	</array>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Passkeys: finds your phone nearby when you sign in with a passkey that is on it.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Websites you allow can use the camera, for example for video calls.</string>
 	<key>NSMicrophoneUsageDescription</key>
