@@ -1,6 +1,6 @@
 # Play Data safety: what changes with Android sync
 
-Today the form says "no data collected or shared" (`console_manual.md`). Sync changes that, because data now leaves the device. The app sends it to the user's own Google Drive, never to an Erdevir Labs server.
+The form declares this since 0.0.20; payment cards, names, addresses and phone numbers were added for 0.0.35 (2026-12-27). Sync is the reason, because data now leaves the device. The app sends it to the user's own Google Drive, never to an Erdevir Labs server.
 
 ## What the sync feature does
 - It is optional and off by default. The user turns it on with Settings > Sync > "Sign in with Google", separately for each profile. Incognito never syncs.

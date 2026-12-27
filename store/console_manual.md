@@ -19,7 +19,7 @@ Bot: `~/Code/browser_bots/play_console.py` (config `store/play_content.json`), r
 - Ads: No. Advertising ID: No. Government / financial / health: none. Trader: yes (account declaration).
 - Target audience: 13-15, 16-17, 18+.
 - Content rating (IARC): All Other App Types; every answer No except "Is the app a web browser or search engine?" = Yes (`iarc --browser`). PEGI 3.
-- Data safety: no data collected or shared (`store_tools/templates/data_safety/no_data_collected.csv`). Everything stays on the device; search suggestions go to the user's chosen search engine at the user's direction.
+- Data safety: sync data declared as collected, optional, not shared, for app functionality: email, name, address, phone, other personal info (passwords), payment info, browsing history, user content (`sync_data_safety.md`; cards and addresses added 2026-12-27 for 0.0.35). Change it with `play_console.py ds-export` / `ds-import`.
 
 ## Testing
 - Closed test (alpha), Google Group testers-community@googlegroups.com, 178 countries. Sent for review 2026-12-18 (0.0.6-beta, versionCode 6).
