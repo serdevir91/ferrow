@@ -148,7 +148,7 @@ class SyncPrefsTest {
     @Test fun everyPrefIsClassified() {
         val root = File(System.getProperty("ferrow.root") ?: "../..")
         val src = File(root, "android/app/src/main/java/com/erdevirlabs/ferrow/Prefs.kt").readText()
-        val keys = Regex("""by (?:str|bool|int|long)\("(\w+)"""").findAll(src).map { it.groupValues[1] }.toSet() +
+        val keys = Regex("""\b(?:str|bool|int|long)\("(\w+)"""").findAll(src).map { it.groupValues[1] }.toSet() +
             Regex("""getStringSet\("(\w+)"""").findAll(src).map { it.groupValues[1] }
         assertTrue(keys.size > 30)
         val known = SyncPrefs.SYNCED.keys + SyncPrefs.COMMON.keys + SyncPrefs.AS_SITES + SyncPrefs.LOCAL

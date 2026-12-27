@@ -139,8 +139,19 @@ mod sys {
                         let (mut uri, mut nav) = (PWSTR::null(), 0u64);
                         a.Uri(&mut uri)?;
                         a.NavigationId(&mut nav)?;
+                        let uri = take_pwstr(uri);
+                        // A form that is sent has a content type; everything else is a GET.
+                        let form = a.RequestHeaders().is_ok_and(|h| {
+                            let mut has = BOOL(0);
+                            h.Contains(windows::core::w!("Content-Type"), &mut has).is_ok() && has.as_bool()
+                        });
+                        if !form && let Some(u) = crate::https_first::upgrade(id, &uri) {
+                            a.SetCancel(true)?;
+                            let _ = p1.send_event(Ev::Nav(NavEv::Upgrade(id, u)));
+                            return Ok(());
+                        }
                         now.set(nav);
-                        let _ = p1.send_event(Ev::Loading(id, true, own_page(&take_pwstr(uri))));
+                        let _ = p1.send_event(Ev::Loading(id, true, own_page(&uri)));
                     }
                     Ok(())
                 })),

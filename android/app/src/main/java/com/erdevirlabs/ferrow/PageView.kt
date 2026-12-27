@@ -37,6 +37,11 @@ class PageView(ctx: Context, private val incognito: Boolean) : WebView(ctx) {
         loadUrl("javascript:$PLAY_STREAMS_JS")
     }
 
+    /** The "Desktop site" script of this view while it is on ([DesktopSite]). */
+    var desktopScript: DocStart.Added? = null
+    /** A desktop tab that says it is a tablet ([DesktopSite.asTablet]). */
+    var saysTablet = false
+
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f

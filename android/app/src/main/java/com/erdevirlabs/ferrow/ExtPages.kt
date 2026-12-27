@@ -97,7 +97,7 @@ object ExtPages {
     }
 
     /** Main menu "Extensions": the enabled Chrome extensions (tap = popup), user scripts on this page, and manage. */
-    fun actions(pageUrl: String, incognito: Boolean) {
+    fun actions(pageUrl: String, incognito: Boolean, near: android.view.View? = null) {
         val ui = ui() ?: return
         val h = ExtRuntime.host ?: return
         val sh = Sheet(ui)
@@ -119,6 +119,6 @@ object ExtPages {
         sh.divider()
         sh.item(R.drawable.ic_globe, "Chrome Web Store", "Find extensions") { sh.dismiss(); h.extOpenTab("https://chromewebstore.google.com/", true) }
         sh.item(R.drawable.ic_settings, "Manage extensions", null) { sh.dismiss(); h.extManage() }
-        sh.show()
+        sh.show(near = near)
     }
 }

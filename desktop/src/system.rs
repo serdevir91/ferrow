@@ -189,11 +189,22 @@ pub fn serve_file(uri: &str) -> Option<(&'static str, Vec<u8>)> {
 mod win {
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ};
+    use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ};
     use windows::Win32::UI::Shell::{AssocQueryStringW, SHChangeNotify, ShellExecuteW, ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO, SW_SHOWNORMAL};
 
     const CLIENT: &str = r"Software\Clients\StartMenuInternet\Ferrow";
+    /// File types Ferrow opens: class, name in Explorer, number of the icon in ferrow.exe (`build.rs`), endings.
+    /// Each has its own class, because the class decides how the file looks. `packaging/windows/ferrow.nsi` writes the same.
+    const TYPES: [(&str, &str, u32, &[&str]); 4] = [
+        ("FerrowPDF", "PDF document", 102, &[".pdf"]),
+        ("FerrowWeb", "HTML document", 103, &[".htm", ".html", ".xhtml"]),
+        ("FerrowSVG", "SVG image", 104, &[".svg"]),
+        ("FerrowTorrent", "Torrent file", 105, &[".torrent"]),
+    ];
+    /// The one class of all types up to 0.0.35. A file type the user gave to Ferrow then still points to it (Windows
+    /// lets no app change that), so it stays. It can have only one icon: the PDF one when PDFs point to it.
+    const OLD: &str = r"Software\Classes\FerrowHTML";
 
     fn exe() -> String {
         std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
@@ -213,6 +224,14 @@ mod win {
         }
     }
 
+    /// Removes a value (None = the key's default value).
+    fn unset(key: &str, name: Option<&str>) {
+        let n = name.map(HSTRING::from);
+        unsafe {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), n.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null()));
+        }
+    }
+
     fn exists(key: &str) -> bool {
         unsafe {
             let mut k = HKEY::default();
@@ -227,7 +246,7 @@ mod win {
     /// Per-user browser registration (same keys the installer writes).
     pub fn register() {
         let exe = exe();
-        let icon = format!("\"{exe}\",0");
+        let icon = format!("\"{exe}\",-1"); // not ",0": Explorer remembers the blank icon it had under that name
         let open = format!("\"{exe}\" \"%1\"");
         set(CLIENT, None, "Ferrow");
         set(&format!(r"{CLIENT}\DefaultIcon"), None, &icon);
@@ -240,44 +259,52 @@ mod win {
         for p in ["http", "https", "magnet"] {
             set(&format!(r"{cap}\URLAssociations"), Some(p), "FerrowURL");
         }
-        for e in [".htm", ".html", ".xhtml", ".pdf", ".svg"] {
-            set(&format!(r"{cap}\FileAssociations"), Some(e), "FerrowHTML");
-            set(&format!(r"Software\Classes\{e}\OpenWithProgids"), Some("FerrowHTML"), "");
+        for (class, name, id, ends) in TYPES {
+            let icon = format!("\"{exe}\",-{id}");
+            let key = format!(r"Software\Classes\{class}");
+            set(&key, None, name);
+            set(&format!(r"{key}\DefaultIcon"), None, &icon);
+            set(&format!(r"{key}\shell\open\command"), None, &open);
+            for e in ends {
+                set(&format!(r"{cap}\FileAssociations"), Some(e), class);
+                set(&format!(r"Software\Classes\{e}\OpenWithProgids"), Some(class), "");
+            }
         }
-        set(&format!(r"{cap}\FileAssociations"), Some(".torrent"), "FerrowTorrent");
-        set(r"Software\Classes\.torrent\OpenWithProgids", Some("FerrowTorrent"), "");
-        set(r"Software\Classes\FerrowTorrent", None, "Torrent");
-        set(r"Software\Classes\FerrowTorrent\DefaultIcon", None, &icon);
-        set(r"Software\Classes\FerrowTorrent\shell\open\command", None, &open);
+        set(&format!(r"{OLD}\shell\open\command"), None, &open);
+        unset(OLD, None); // Explorer says "PDF File", "HTML File" by the ending
+        let pdf = get_value(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoice", Some("ProgId"));
+        set(&format!(r"{OLD}\DefaultIcon"), None, &format!("\"{exe}\",-{}", if pdf.is_none_or(|p| p == "FerrowHTML") { 102 } else { 103 }));
         set(r"Software\RegisteredApplications", Some("Ferrow"), &cap);
         set(r"Software\Classes\FerrowURL", None, "Ferrow URL");
         set(r"Software\Classes\FerrowURL", Some("URL Protocol"), "");
         set(r"Software\Classes\FerrowURL\DefaultIcon", None, &icon);
         set(r"Software\Classes\FerrowURL\shell\open\command", None, &open);
-        set(r"Software\Classes\FerrowHTML", None, "Ferrow document");
-        set(r"Software\Classes\FerrowHTML\DefaultIcon", None, &icon);
-        set(r"Software\Classes\FerrowHTML\shell\open\command", None, &open);
         unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
     }
 
     /// A key's default string value (None = missing).
     fn get(key: &str) -> Option<String> {
+        get_value(key, None)
+    }
+
+    fn get_value(key: &str, name: Option<&str>) -> Option<String> {
+        let n = name.map(HSTRING::from);
         unsafe {
             let mut buf = [0u16; 1024];
             let mut len = (buf.len() * 2) as u32;
-            RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), PCWSTR::null(), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)).ok().ok()?;
+            RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), n.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)).ok().ok()?;
             Some(String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]))
         }
     }
 
-    /// Re-registers only when Ferrow moved (another install folder): `SHChangeNotify` makes Explorer
+    /// Re-registers only when Ferrow moved (another install folder) or the file types are from an old version: `SHChangeNotify` makes Explorer
     /// rebuild its association caches, so it never runs on a plain start.
     pub fn refresh() {
         if crate::update::store_package() || !exists(CLIENT) {
             return;
         }
         let want = format!("\"{}\" \"%1\"", exe());
-        if get(r"Software\Classes\FerrowURL\shell\open\command").as_deref() != Some(want.as_str()) {
+        if get(r"Software\Classes\FerrowURL\shell\open\command").as_deref() != Some(want.as_str()) || !exists(r"Software\Classes\FerrowPDF") {
             register();
         }
     }

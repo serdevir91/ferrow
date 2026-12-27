@@ -14,6 +14,7 @@ mod connect;
 mod favicon;
 mod frames;
 mod home;
+mod https_first;
 mod layout;
 mod loading;
 mod keys;
@@ -84,7 +85,7 @@ use wry::http::{Request, Response};
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 #[cfg(not(feature = "mas"))]
-const VERSION: &str = "0.0.35-beta";
+const VERSION: &str = "0.0.36-beta";
 /// The App Store has its own version numbers (no "beta"): scripts/build_mas.sh sets it.
 #[cfg(feature = "mas")]
 const VERSION: &str = env!("FERROW_MAS_VERSION");
@@ -1394,6 +1395,12 @@ fn main() {
         .with_min_inner_size(LogicalSize::new(480.0, 320.0))
         .with_visible(!automation)
         .with_focused(!automation);
+    // Alt+Tab and the taskbar: the icon in ferrow.exe (`build.rs`).
+    #[cfg(windows)]
+    let window = {
+        use tao::platform::windows::IconExtWindows;
+        window.with_window_icon(tao::window::Icon::from_resource(1, None).ok())
+    };
     // Ferrow has its own tabs: no macOS window tabs ("Show Tab Bar").
     #[cfg(target_os = "macos")]
     let window = {
@@ -1642,6 +1649,8 @@ fn main() {
                         let failed;
                         (app.tabs[i].url, failed) = nav::shown(&url);
                         app.tabs[i].failed = failed;
+                        // Windows says "finished" for pages that failed too: there `NavEv::Loaded` ends it.
+                        https_first::arrived(id, finished && !cfg!(windows));
                         app.icon_leave(i);
                         #[cfg(target_os = "macos")]
                         if let Some(v) = app.tabs[i].view.as_ref().filter(|_| !finished) {

@@ -28,9 +28,9 @@ interface TabHost {
 
 /**
  * Tab strip: favicon + title capsules (current tab accent-tinted with a close button), "+" at the end. Tap = switch, long-press and drag = reorder, long-press without
- * moving = tab menu.
+ * moving = tab menu. [wide] (tablets): tabs share the width and shrink when there are many, "+" follows the last one, like on a computer.
  */
-class TabStrip(private val ui: Ui, private val host: TabHost) {
+class TabStrip(private val ui: Ui, private val host: TabHost, private val wide: Boolean = false) {
     private val pal = ui.pal
     private val chips = LinearLayout(ui.ctx).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -49,7 +49,7 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
         gravity = Gravity.CENTER_VERTICAL
         // No own fill: it sits on the chrome group's glass bar surface (MainActivity).
         setPadding(0, ui.dp(4), 0, 0)
-        addView(scroll, LinearLayout.LayoutParams(0, ui.dp(40), 1f))
+        addView(scroll, LinearLayout.LayoutParams(0, ui.dp(40), if (wide) 0f else 1f))
         // Ferrow look: "+" is a small accent disc, not a bare icon.
         addView(ui.icon(R.drawable.ic_add, 30, 6, pal.onAccent, "New tab") { host.openNewTab() }.apply {
             background = ui.ripple(ui.round(pal.accent, 15), 15)
@@ -67,7 +67,26 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
 
     init {
         chips.setOnDragListener { _, e -> onDrag(e) }
+        if (wide) view.addOnLayoutChangeListener { _, l, _, r, _, ol, _, or, _ -> if (r - l != or - ol) view.post { fit(); bindAll() } }
     }
+
+    /** Chips are wide enough for a close button on each, not only on the current one. */
+    private var allClose = false
+
+    /** Tablets: one width for all chips, so that they fill the strip up to a limit; the strip scrolls when they get too small. */
+    private fun fit() {
+        val n = chips.childCount
+        if (!wide || n == 0 || view.width == 0) return
+        val room = view.width - ui.dp(44) // "+"
+        val gap = ui.dp(6)
+        val w = ((room - ui.dp(8)) / n - gap).coerceIn(ui.dp(96), ui.dp(220))
+        allClose = w >= ui.dp(128)
+        for (i in 0 until n) chips.getChildAt(i).let { c -> if (c.layoutParams.width != w) { c.layoutParams.width = w; c.requestLayout() } }
+        val all = minOf(room, n * (w + gap) + ui.dp(8))
+        if (scroll.layoutParams.width != all) { scroll.layoutParams.width = all; scroll.requestLayout() }
+    }
+
+    private fun bindAll() = host.tabs.let { l -> l.forEach { views[it]?.bind(it === l.getOrNull(host.active)) } }
 
     /**
      * Brings the chips in line with the tabs. New chips grow in, closed ones shrink away, the others glide to their
@@ -84,8 +103,9 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
                 val v = (views.getOrPut(t) { Chip(t) }).root
                 if (chips.getChildAt(i) !== v) { chips.removeView(v); chips.addView(v, i) }
             }
+            fit()
         }
-        tabs.forEach { views[it]?.bind(it === now) }
+        bindAll()
         if (!same || now !== lastActive) scrollToActive()
         lastActive = now
     }
@@ -166,7 +186,7 @@ class TabStrip(private val ui: Ui, private val host: TabHost) {
                 fade?.cancel()
                 fade = Motion.color(tint, if (isActive) lit else quiet, Motion.MID) { tint = it; fill.setColor(it) }
             }
-            val e = if (t.locked) 2 else if (isActive) 1 else 0
+            val e = if (t.locked) 2 else if (isActive || allClose) 1 else 0
             if (end != e) {
                 end = e
                 if (e != 0) {

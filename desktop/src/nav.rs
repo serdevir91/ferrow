@@ -19,6 +19,10 @@ var on=f.type==='checkbox'||f.type==='radio';if((on?f.checked!==f.defaultChecked
 pub enum NavEv {
     /// A page did not load: tab, its address, the system's error code (`NSURLError…`, on Windows mapped to those).
     Failed(u32, String, i64),
+    /// An http page opens over https first (`https_first.rs`): tab, the https address.
+    Upgrade(u32, String),
+    /// https had its time in this tab.
+    Late(u32),
     /// Windows: a page is there, or the server's own error page.
     #[cfg_attr(not(windows), allow(dead_code))]
     Loaded(u32),
@@ -153,7 +157,21 @@ impl App {
     pub fn on_nav_ev(&mut self, ev: NavEv) {
         match ev {
             NavEv::Failed(id, url, code) => self.page_failed(id, url, code),
+            NavEv::Upgrade(id, url) => {
+                self.go_to(id, &url);
+                let p = self.proxy.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(crate::https_first::WAIT + Duration::from_millis(50));
+                    let _ = p.send_event(crate::Ev::Nav(NavEv::Late(id)));
+                });
+            }
+            NavEv::Late(id) => {
+                if let Some(u) = crate::https_first::late(id) {
+                    self.go_to(id, &u);
+                }
+            }
             NavEv::Loaded(id) => {
+                crate::https_first::arrived(id, true);
                 if let Some(i) = self.index_of(id).filter(|i| !self.tabs[*i].failed) {
                     self.tab_loaded(i);
                     self.render();
@@ -197,7 +215,20 @@ impl App {
         }
     }
 
+    /// Loads `url` in tab `id` in place of the page that was about to come.
+    fn go_to(&mut self, id: u32, url: &str) {
+        let Some(i) = self.index_of(id) else { return };
+        self.tabs[i].url = url.into();
+        if let Some(v) = &self.tabs[i].view {
+            let _ = v.load_url(&load_target(url));
+        }
+        self.render();
+    }
+
     fn page_failed(&mut self, id: u32, url: String, code: i64) {
+        if let Some(u) = crate::https_first::failed(id, &url) {
+            return self.go_to(id, &u);
+        }
         let Some(i) = self.index_of(id) else { return };
         let t = &mut self.tabs[i];
         t.loading = false;

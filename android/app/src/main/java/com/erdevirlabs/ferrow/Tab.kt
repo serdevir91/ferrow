@@ -19,6 +19,8 @@ class Tab(var url: String, val id: Long = nextId.incrementAndGet()) {
     var state: Bundle? = null
     var lastUsed = System.nanoTime()
     var desktop = false
+    /** Desktop address Ferrow made out of a mobile one, and that one: the way back when the first does not exist. */
+    var desktopTry: Pair<String, String>? = null
     /** Locked tabs cannot be closed (swipe, X, close all, back) until unlocked. */
     var locked = false
     var loading = false
@@ -28,7 +30,7 @@ class Tab(var url: String, val id: Long = nextId.incrementAndGet()) {
     @Volatile var mainUrl = ""
     /** http address a typed name may be retried with once (PageTrust). */
     var httpRetry = ""
-    /** http address "HTTPS only" sent to https (PageTrust). */
+    /** http address that was sent to https (PageTrust). */
     @Volatile var httpFrom = ""
     /** A certificate or sign-in question that waits until the tab is on screen. */
     var question: (() -> Sheet?)? = null

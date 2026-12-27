@@ -24,6 +24,9 @@ object SyncPrefs {
         "savePasswords" to true, "saveCards" to true, "saveAddresses" to true, "dlConnections" to 4, "suggestions" to true, "remoteSuggestions" to true,
         "incognitoScreenshots" to false, "incognitoClose" to 0, "privateDownloads" to true, "autoUpdate" to true,
         "customSearch" to "", "httpsOnly" to false,
+        // Tablets have their own bars (Prefs): these reach other tablets, phones only pass them on.
+        "tabletAddressTop" to true, "tabletTabStrip" to true, "tabletBottomBar" to false,
+        "tabletRowButtons" to Prefs.TABLET_ROW.joinToString(",") { it.name }, "tabletDesktopSites" to true,
     )
     /** Shared with the desktop as `common.<key>`. */
     val COMMON = mapOf("theme" to "dark", "accent" to "sky")
@@ -31,7 +34,7 @@ object SyncPrefs {
     val AS_SITES = setOf("allowSites", "neverSaveSites")
     /** Never synced: this device's memory, tabs, update state, one-time questions. */
     val LOCAL = setOf("maxLive", "gestureTipShown", "defaultAsked", "lastUpdateCheck", "laterUpdate", "laterUpdateAt", "engineCheckAt", "engineLatest", "engineSeen",
-        "session", "active", "tabs", "askedStorage", "askedNotify", "sitePlayers", "incognitoLock")
+        "session", "active", "tabs", "askedStorage", "askedNotify", "sitePlayers", "incognitoLock", "tabletTabs")
 
     fun hex(color: Int) = "#%06X".format(color and 0xFFFFFF)
 

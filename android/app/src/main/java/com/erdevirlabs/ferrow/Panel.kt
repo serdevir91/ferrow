@@ -32,7 +32,7 @@ class Panel(private val ui: Ui, private val host: PanelHost) {
     private val pal = ui.pal
     private val ctx: Context = ui.ctx
     private val main = Handler(Looper.getMainLooper())
-    private val sheet = Sheet(ui)
+    private val sheet = Sheet(ui, panel = true)
     private val content = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; minimumHeight = ui.dp(220) }
 
     fun show(section: Int = -1) {

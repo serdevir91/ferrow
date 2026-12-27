@@ -79,37 +79,51 @@ Section "Ferrow" SecMain
   ; Browser registration (Default apps list, "Open with"); Ferrow writes the same keys at start.
   !define CLIENT "Software\Clients\StartMenuInternet\Ferrow"
   WriteRegStr HKCU "${CLIENT}" "" "Ferrow"
-  WriteRegStr HKCU "${CLIENT}\DefaultIcon" "" '"$INSTDIR\ferrow.exe",0'
+  WriteRegStr HKCU "${CLIENT}\DefaultIcon" "" '"$INSTDIR\ferrow.exe",-1'
   WriteRegStr HKCU "${CLIENT}\shell\open\command" "" '"$INSTDIR\ferrow.exe"'
   WriteRegStr HKCU "${CLIENT}\Capabilities" "ApplicationName" "Ferrow"
   WriteRegStr HKCU "${CLIENT}\Capabilities" "ApplicationDescription" "Fast, private browser with built-in ad blocking."
-  WriteRegStr HKCU "${CLIENT}\Capabilities" "ApplicationIcon" '"$INSTDIR\ferrow.exe",0'
+  WriteRegStr HKCU "${CLIENT}\Capabilities" "ApplicationIcon" '"$INSTDIR\ferrow.exe",-1'
   WriteRegStr HKCU "${CLIENT}\Capabilities\StartMenu" "StartMenuInternet" "Ferrow"
   WriteRegStr HKCU "${CLIENT}\Capabilities\URLAssociations" "http" "FerrowURL"
   WriteRegStr HKCU "${CLIENT}\Capabilities\URLAssociations" "https" "FerrowURL"
   WriteRegStr HKCU "${CLIENT}\Capabilities\URLAssociations" "magnet" "FerrowURL"
-  WriteRegStr HKCU "${CLIENT}\Capabilities\FileAssociations" ".torrent" "FerrowTorrent"
-  WriteRegStr HKCU "Software\Classes\.torrent\OpenWithProgids" "FerrowTorrent" ""
-  WriteRegStr HKCU "Software\Classes\FerrowTorrent" "" "Torrent file"
-  WriteRegStr HKCU "Software\Classes\FerrowTorrent\DefaultIcon" "" '"$INSTDIR\ferrow.exe",0'
-  WriteRegStr HKCU "Software\Classes\FerrowTorrent\shell\open\command" "" '"$INSTDIR\ferrow.exe" "%1"'
-  !macro FERROW_EXT EXT
-    WriteRegStr HKCU "${CLIENT}\Capabilities\FileAssociations" "${EXT}" "FerrowHTML"
-    WriteRegStr HKCU "Software\Classes\${EXT}\OpenWithProgids" "FerrowHTML" ""
+  ; Each file type has its own class with its own name and icon (icon numbers: desktop/build.rs; same list: desktop/src/system.rs).
+  !macro FERROW_TYPE CLASS NAME ID
+    WriteRegStr HKCU "Software\Classes\${CLASS}" "" "${NAME}"
+    WriteRegStr HKCU "Software\Classes\${CLASS}\DefaultIcon" "" '"$INSTDIR\ferrow.exe",-${ID}'
+    WriteRegStr HKCU "Software\Classes\${CLASS}\shell\open\command" "" '"$INSTDIR\ferrow.exe" "%1"'
   !macroend
-  !insertmacro FERROW_EXT ".htm"
-  !insertmacro FERROW_EXT ".html"
-  !insertmacro FERROW_EXT ".xhtml"
-  !insertmacro FERROW_EXT ".pdf"
-  !insertmacro FERROW_EXT ".svg"
+  !macro FERROW_EXT EXT CLASS
+    WriteRegStr HKCU "${CLIENT}\Capabilities\FileAssociations" "${EXT}" "${CLASS}"
+    WriteRegStr HKCU "Software\Classes\${EXT}\OpenWithProgids" "${CLASS}" ""
+  !macroend
+  !insertmacro FERROW_TYPE "FerrowPDF" "PDF document" 102
+  !insertmacro FERROW_TYPE "FerrowWeb" "HTML document" 103
+  !insertmacro FERROW_TYPE "FerrowSVG" "SVG image" 104
+  !insertmacro FERROW_TYPE "FerrowTorrent" "Torrent file" 105
+  !insertmacro FERROW_EXT ".pdf" "FerrowPDF"
+  !insertmacro FERROW_EXT ".htm" "FerrowWeb"
+  !insertmacro FERROW_EXT ".html" "FerrowWeb"
+  !insertmacro FERROW_EXT ".xhtml" "FerrowWeb"
+  !insertmacro FERROW_EXT ".svg" "FerrowSVG"
+  !insertmacro FERROW_EXT ".torrent" "FerrowTorrent"
+  ; FerrowHTML was the one class of all types up to 0.0.35. Types the user gave to Ferrow then still point to it, so it
+  ; stays. It can have only one icon: the PDF one when PDFs point to it. Without a name Explorer goes by the ending.
+  WriteRegStr HKCU "Software\Classes\FerrowHTML\shell\open\command" "" '"$INSTDIR\ferrow.exe" "%1"'
+  DeleteRegValue HKCU "Software\Classes\FerrowHTML" ""
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoice" "ProgId"
+  ${If} $0 == ""
+  ${OrIf} $0 == "FerrowHTML"
+    WriteRegStr HKCU "Software\Classes\FerrowHTML\DefaultIcon" "" '"$INSTDIR\ferrow.exe",-102'
+  ${Else}
+    WriteRegStr HKCU "Software\Classes\FerrowHTML\DefaultIcon" "" '"$INSTDIR\ferrow.exe",-103'
+  ${EndIf}
   WriteRegStr HKCU "Software\RegisteredApplications" "Ferrow" "${CLIENT}\Capabilities"
   WriteRegStr HKCU "Software\Classes\FerrowURL" "" "Ferrow URL"
   WriteRegStr HKCU "Software\Classes\FerrowURL" "URL Protocol" ""
-  WriteRegStr HKCU "Software\Classes\FerrowURL\DefaultIcon" "" '"$INSTDIR\ferrow.exe",0'
+  WriteRegStr HKCU "Software\Classes\FerrowURL\DefaultIcon" "" '"$INSTDIR\ferrow.exe",-1'
   WriteRegStr HKCU "Software\Classes\FerrowURL\shell\open\command" "" '"$INSTDIR\ferrow.exe" "%1"'
-  WriteRegStr HKCU "Software\Classes\FerrowHTML" "" "Ferrow document"
-  WriteRegStr HKCU "Software\Classes\FerrowHTML\DefaultIcon" "" '"$INSTDIR\ferrow.exe",0'
-  WriteRegStr HKCU "Software\Classes\FerrowHTML\shell\open\command" "" '"$INSTDIR\ferrow.exe" "%1"'
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   ; In-app update (setup.exe /S /UPDATE): start Ferrow again. Plain /S does not.
@@ -142,13 +156,23 @@ Section "Uninstall"
   DeleteRegValue HKCU "Software\RegisteredApplications" "Ferrow"
   DeleteRegKey HKCU "Software\Classes\FerrowURL"
   DeleteRegKey HKCU "Software\Classes\FerrowHTML"
-  DeleteRegKey HKCU "Software\Classes\FerrowTorrent"
-  DeleteRegValue HKCU "Software\Classes\.torrent\OpenWithProgids" "FerrowTorrent"
-  DeleteRegValue HKCU "Software\Classes\.htm\OpenWithProgids" "FerrowHTML"
-  DeleteRegValue HKCU "Software\Classes\.html\OpenWithProgids" "FerrowHTML"
-  DeleteRegValue HKCU "Software\Classes\.xhtml\OpenWithProgids" "FerrowHTML"
-  DeleteRegValue HKCU "Software\Classes\.pdf\OpenWithProgids" "FerrowHTML"
-  DeleteRegValue HKCU "Software\Classes\.svg\OpenWithProgids" "FerrowHTML"
+  !macro FERROW_UNTYPE CLASS
+    DeleteRegKey HKCU "Software\Classes\${CLASS}"
+  !macroend
+  !macro FERROW_UNEXT EXT CLASS
+    DeleteRegValue HKCU "Software\Classes\${EXT}\OpenWithProgids" "${CLASS}"
+    DeleteRegValue HKCU "Software\Classes\${EXT}\OpenWithProgids" "FerrowHTML"
+  !macroend
+  !insertmacro FERROW_UNTYPE "FerrowPDF"
+  !insertmacro FERROW_UNTYPE "FerrowWeb"
+  !insertmacro FERROW_UNTYPE "FerrowSVG"
+  !insertmacro FERROW_UNTYPE "FerrowTorrent"
+  !insertmacro FERROW_UNEXT ".pdf" "FerrowPDF"
+  !insertmacro FERROW_UNEXT ".htm" "FerrowWeb"
+  !insertmacro FERROW_UNEXT ".html" "FerrowWeb"
+  !insertmacro FERROW_UNEXT ".xhtml" "FerrowWeb"
+  !insertmacro FERROW_UNEXT ".svg" "FerrowSVG"
+  !insertmacro FERROW_UNEXT ".torrent" "FerrowTorrent"
   ; MCP server entries other apps (Claude Code / Desktop) keep pointing at ferrow.exe: they fail cleanly.
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ; Browsing data, session and downloaded filter lists stay in %LOCALAPPDATA%\Ferrow.

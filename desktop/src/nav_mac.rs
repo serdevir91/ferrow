@@ -281,6 +281,13 @@ unsafe extern "C-unwind" fn policy(this: *mut AnyObject, cmd: Sel, v: *mut WKWeb
         let _ = proxy.send_event(Ev::Nav(NavEv::Behind(url, tab, flags.contains(NSEventModifierFlags::Shift))));
         return refuse();
     }
+    // SAFETY: as above.
+    let main = unsafe { act.targetFrame().is_some_and(|f| f.isMainFrame()) };
+    let get = unsafe { act.request() }.HTTPMethod().is_none_or(|m| m.to_string().eq_ignore_ascii_case("GET"));
+    if scheme == "http" && main && get && let Some(u) = crate::https_first::upgrade(tab, &url) {
+        let _ = proxy.send_event(Ev::Nav(NavEv::Upgrade(tab, u)));
+        return refuse();
+    }
     usual();
 }
 

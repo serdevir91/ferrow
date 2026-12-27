@@ -20,10 +20,11 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Trust in the connection of a page: the certificate question, the sign-in sheet of a server (HTTP authentication),
- * the one http retry of a typed address and the "HTTPS only" setting. Every exception lives in memory only.
+ * the one http retry of a typed address, https first for http links and the "HTTPS only" setting. Every exception lives in memory only.
  */
 class PageTrust(private val act: Activity, private val ui: Ui, private val notice: (String) -> Unit) {
     @Volatile var httpsOnly = false
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
     /** Hosts the user opened over http from the warning page (HTTPS only), until the app ends. */
     private val httpAllowed: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /** Hosts whose https did not answer, with the time; read on network threads. */
@@ -46,17 +47,45 @@ class PageTrust(private val act: Activity, private val ui: Ui, private val notic
         return httpsOnly && a.scheme == "http" && !WebRules.isLocal(a.host) && a.host !in httpAllowed
     }
 
-    // ------------------------------------------------------------ https only, http retry
+    /**
+     * http links try https first, as in Chrome: many sites no longer answer over http at all, and an old link hung until
+     * the time ran out. Without https (error, or no answer within [WAIT_MS]) the http address opens after all.
+     */
+    private fun httpsFirst(url: String): Boolean {
+        val a = WebRules.parse(url) ?: return false
+        return !httpsOnly && WebRules.httpsTwin(url) != null && a.host.contains('.') && a.host.any { it.isLetter() } && ':' !in a.host &&
+            !WebRules.isLocal(a.host) && !failed(a.host)
+    }
 
-    /** Main-frame request (network thread): with "HTTPS only", a page that goes to https, or the warning page; else null. */
+    /** The http address [url] goes elsewhere before anything loads: no visit for the history. */
+    fun detour(url: String) = holds(url) || httpsFirst(url)
+
+    /** Times a host was sent to https, and since when: a page that goes back to http by script would never end. */
+    private val sent = ConcurrentHashMap<String, Pair<Int, Long>>()
+
+    private fun circle(host: String): Boolean {
+        val now = System.currentTimeMillis()
+        val n = sent[host]?.takeIf { now - it.second < CIRCLE_MS } ?: (0 to now)
+        sent[host] = n.first + 1 to n.second
+        return (n.first >= 3).also { if (it) httpsFailed[host] = now }
+    }
+
+    // ------------------------------------------------------------ https first, https only, http retry
+
+    /** Main-frame request (network thread): a page that goes to https or, with "HTTPS only", the warning page; else null. */
     fun intercept(tab: Tab, req: WebResourceRequest): WebResourceResponse? {
         val url = req.url.toString()
         tab.mainUrl = url
         val a = WebRules.parse(url) ?: return null
-        if (!holds(url)) return null
+        val get = req.method.equals("GET", true)
+        if (!holds(url) && (!get || !httpsFirst(url) || circle(a.host))) return null
         val twin = WebRules.httpsTwin(url)
-        val html = if (twin != null && !failed(a.host) && req.method.equals("GET", true)) {
+        val html = if (twin != null && !failed(a.host) && get) {
             tab.httpFrom = url
+            if (!httpsOnly) main.postDelayed({
+                val v = tab.view
+                if (v != null && tab.httpFrom == url && !(WebRules.isHttps(tab.url) && host(tab.url) == a.host)) loadFailed(tab, v, twin, WebViewClient.ERROR_TIMEOUT)
+            }, WAIT_MS)
             "<!DOCTYPE html><meta name=\"referrer\" content=\"no-referrer\"><script nonce=\"$nonce\">location.replace(${JSONObject.quote(twin)})</script>"
         } else warningPage(a.host)
         return WebResourceResponse("text/html", "utf-8", 200, "OK",
@@ -93,7 +122,7 @@ a.first{background:${css(p.accent)};color:${css(p.onAccent)}}</style></head><bod
     fun redirected(tab: Tab, view: WebView, url: String): Boolean {
         tab.mainUrl = url
         val a = WebRules.parse(url) ?: return false
-        if (!holds(url)) return false
+        if (!detour(url)) return false
         // Sent back from https to http of the same host: it has no https of its own.
         if (host(tab.httpFrom) == a.host) httpsFailed[a.host] = System.currentTimeMillis()
         view.loadUrl(url)
@@ -110,13 +139,13 @@ a.first{background:${css(p.accent)};color:${css(p.onAccent)}}</style></head><bod
         val upgraded = tab.httpFrom
         tab.httpFrom = ""
         val http = when {
-            httpsOnly && host(upgraded) == h && (noConnection || error == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE) -> upgraded
+            host(upgraded) == h && (!httpsOnly || noConnection || error == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE) -> upgraded
             httpsOnly && host(typed) == h && noConnection -> typed
             !httpsOnly && host(typed) == h && noConnection -> typed
             else -> return false
         }
         httpsFailed[h] = System.currentTimeMillis()
-        if (!httpsOnly) notice("$h has no https. Opened over http, not secure")
+        if (!httpsOnly && http == typed) notice("$h has no https. Opened over http, not secure")
         view.post { if (tab.view === view) view.loadUrl(http) }
         return true
     }
@@ -143,8 +172,8 @@ a.first{background:${css(p.accent)};color:${css(p.onAccent)}}</style></head><bod
     fun certificate(tab: Tab, view: WebView, handler: SslErrorHandler, error: SslError, shown: Boolean, back: () -> Unit) {
         val h = host(error.url)
         if (h.isEmpty() || h != host(tab.mainUrl)) { handler.cancel(); return }
-        // HTTPS only: the address was http and its https is no use; the http warning page takes over.
-        if (httpsOnly && host(tab.httpFrom) == h) {
+        // The address was http and its https is no use: back to http (HTTPS only: to the warning page).
+        if (host(tab.httpFrom) == h) {
             handler.cancel()
             loadFailed(tab, view, error.url, WebViewClient.ERROR_FAILED_SSL_HANDSHAKE)
             return
@@ -250,6 +279,8 @@ a.first{background:${css(p.accent)};color:${css(p.onAccent)}}</style></head><bod
         const val SCHEME_BACK = "ferrow-back"
         const val SCHEME_HTTP = "ferrow-http"
         private const val FAILED_MS = 10 * 60_000L
+        private const val CIRCLE_MS = 10_000L
+        private const val WAIT_MS = 5_000L
         private const val RED = 0xFFFF4D5E.toInt()
     }
 }

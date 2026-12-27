@@ -223,7 +223,7 @@ function adopt(v) {
   box = boxOf(v);
   ui.r.className = '';
   if (!host.isConnected) D.documentElement.appendChild(host);
-  place(); if (!full) hideSite(); top(); cover();
+  place(); if (!full && !parked()) hideSite(); top(); cover();
   if (!tick) tick = every(beat, 400);
   paint(); icons(); show(); if (!v.paused) arm();
 }
@@ -253,6 +253,12 @@ function seen() {
   var b = box.getBoundingClientRect(), l = Math.max(r.left, b.left), t = Math.max(r.top, b.top), w = Math.min(r.right, b.right) - l, h2 = Math.min(r.bottom, b.bottom) - t;
   return w > 150 && h2 > 90 ? { left: l, top: t, right: l + w, bottom: t + h2, width: w, height: h2 } : r;
 }
+/** The site keeps the video outside its player until it starts (YouTube's desktop page): its own start picture and button stay. */
+function parked() {
+  if (!V || !box || box === V) return false;
+  var r = V.getBoundingClientRect(), b = box.getBoundingClientRect();
+  return b.width > 150 && b.height > 90 && (r.bottom <= b.top + 2 || r.top >= b.bottom - 2 || r.right <= b.left + 2 || r.left >= b.right - 2);
+}
 /** Parent element, also out of a shadow root. */
 function up(n) { return n.parentElement || (n.getRootNode && n.getRootNode().host) || null; }
 function boxOf(v) {
@@ -260,6 +266,7 @@ function boxOf(v) {
   for (;;) {
     var q = up(p); if (!q || q === D.body || q === D.documentElement) break;
     var b = q.getBoundingClientRect();
+    while (b.height < 2 && b.width && up(q) && up(q) !== D.body && up(q) !== D.documentElement) { q = up(q); b = q.getBoundingClientRect(); } // a wrapper without a height of its own (YouTube's desktop page)
     var tall = b.height >= r.height * 0.7 && b.height <= r.height + 90, wide = Math.abs(b.width - r.width) <= 12 || (b.width >= r.width * 0.7 && b.width < r.width) || (/player|video/i.test(q.id + ' ' + q.className) && b.width <= innerWidth + 2);
     if (!tall || !wide || q.querySelectorAll('video').length > 1) break;
     p = q;
@@ -323,7 +330,7 @@ function beat() {
   if (!host.isConnected) { (inside && inside.isConnected ? inside : D.documentElement).appendChild(host); top(); }
   var ads = cfg.ads !== false && !full && box && ((box.matches && box.matches(ADS)) || box.querySelector(ADS) || (box.closest && box.closest(ADS)));
   if (!!ads !== handsOff) { handsOff = !!ads; if (handsOff) { unhide(); V.removeAttribute('data-ferrow-player'); if (attrs.controls) V.setAttribute('controls', ''); } else { V.removeAttribute('controls'); hideEngine(V); } }
-  if (!full && !filled) { if (!usable(V)) { release(); look(); return; } place(); if (!handsOff) hideSite(); cover(); }
+  if (!full && !filled) { if (!usable(V)) { release(); look(); return; } box = boxOf(V); /* pages build and resize their player later */ place(); if (!handsOff && !parked()) hideSite(); cover(); }
 }
 var fixed = false;
 function place() {
@@ -332,7 +339,7 @@ function place() {
   var r = seen(); fixed = false;
   for (var p = V; p && p.nodeType === 1; p = p.parentElement || (p.getRootNode && p.getRootNode().host)) { var c = getComputedStyle(p).position; if (c === 'fixed' || c === 'sticky') { fixed = true; break; } }
   var x = fixed ? 0 : W.scrollX, y = fixed ? 0 : W.scrollY;
-  css(host, { position: fixed ? 'fixed' : 'absolute', left: r.left + x + 'px', top: r.top + y + 'px', right: 'auto', bottom: 'auto', width: r.width + 'px', height: r.height + 'px', display: handsOff ? 'none' : 'block', 'touch-action': 'pan-y' });
+  css(host, { position: fixed ? 'fixed' : 'absolute', left: r.left + x + 'px', top: r.top + y + 'px', right: 'auto', bottom: 'auto', width: r.width + 'px', height: r.height + 'px', display: handsOff || parked() ? 'none' : 'block', 'touch-action': 'pan-y' });
 }
 /** Above everything, also above a full-screen element: the browser's top layer. */
 var layer = typeof HTMLElement !== 'undefined' && HTMLElement.prototype.showPopover;

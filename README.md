@@ -2,7 +2,7 @@
 
 A fast, light browser with a Rust core and built-in ad and tracker blocking.
 
-> **Status: 0.0.35 beta.** Ferrow is early software. Expect bugs and missing features.
+> **Status: 0.0.36 beta.** Ferrow is early software. Expect bugs and missing features.
 > Download from [Releases](https://github.com/serdevir91/ferrow/releases).
 
 Ferrow uses the engine that is already on your device: Android System WebView on Android,
@@ -21,6 +21,7 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 - Lists update in the background every 4 days, or on demand. A copy of EasyList and
   EasyPrivacy ships with the app, so blocking works offline on first start.
 - Per-page blocked-request counter and an on/off switch.
+- **https first**: http links open over https when the site has it, and over http when it does not.
 - **Ad blocker statistics**: today, last 7 days (chart) and all time, what kind of requests
   were blocked, the most blocked sources and an estimate of the data saved.
 - Cosmetic filtering with uBO procedural filters (`:has-text`, `:upward`, `:matches-css`,
@@ -56,6 +57,8 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
   (Chrome/Edge/Brave History, Firefox places.sqlite, Google Takeout) from other browsers;
   export a full Ferrow backup (passwords encrypted with your passphrase), bookmarks HTML,
   passwords CSV and history CSV.
+- **Tablets**: the layout of a computer (tab strip, one toolbar, menus at their buttons, panel at the side)
+  and desktop sites from the start.
 - **Edge swipes** (Android 14+ gesture navigation): swipe in from the right edge to go back,
   from the left edge to go forward. Tab history survives a restart.
 - **Tab strip**: favicons and titles, close button on the active tab,

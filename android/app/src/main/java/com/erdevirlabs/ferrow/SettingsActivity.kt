@@ -323,7 +323,7 @@ open class SettingsActivity : Activity() {
                     if (it == Prefs.CUSTOM_ENGINE) editSearch() else { p.engineRaw = it; rebuild() } }
                 if (p.customEngine) rows.link("Your own search address", p.customSearch) { editSearch() }
                 rows.link("Home page", p.homeUrl.ifBlank { "Ferrow start page" }) { editHome() }
-                rows.toggle("Desktop site by default", null, p.desktopDefault) { p.desktopDefault = it }
+                rows.toggle("Desktop site by default", if (Tablet.device(this)) "Sites open like on a computer" else null, p.desktopDefault) { p.desktopDefault = it }
                 next("Suggestions")
                 rows.toggle("From history and bookmarks", "Suggestions while you type", p.suggestions) { p.suggestions = it }
                 if (!p.customEngine) rows.toggle("From ${p.engine.label}", "What you type is sent to the search engine. Never in incognito", p.remoteSuggestions) { p.remoteSuggestions = it }
@@ -468,7 +468,7 @@ open class SettingsActivity : Activity() {
                 rebuild()
             }
             .setNeutralButton("Reset") { _, _ ->
-                if (row) p.rowButtons = Prefs.DEFAULT_ROW else p.barButtons = Prefs.DEFAULT_BAR
+                if (row) p.rowButtons = p.defaultRow else p.barButtons = Prefs.DEFAULT_BAR
                 rebuild()
             }
             .setNegativeButton("Cancel", null).show()

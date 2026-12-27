@@ -34,8 +34,16 @@ import java.text.NumberFormat
  * screen (scrim behind the system bars too); the card keeps clear of the navigation bar and the keyboard.
  * [alone] = nothing of ours lies behind it that could blur, so the card is opaque.
  */
-class Sheet(val ui: Ui, alone: Boolean = false) {
+class Sheet(val ui: Ui, alone: Boolean = false, panel: Boolean = false) {
     private val pal = ui.pal
+    /**
+     * Tablets: no sheet from the bottom edge but what a computer shows. A menu hangs from the button that opened it, a
+     * question stands in the middle, and a panel fills the right edge.
+     */
+    private val wide = Tablet.window(ui.ctx)
+    private var hangs = false
+    private var hangsUp = false
+    private val side = wide && panel
     val body = LinearLayout(ui.ctx).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(ui.dp(20), 0, ui.dp(20), ui.dp(16))
@@ -46,6 +54,7 @@ class Sheet(val ui: Ui, alone: Boolean = false) {
     private val card = SheetCard()
     private val scrim = View(ui.ctx).apply {
         setBackgroundColor(when {
+            side -> Color.TRANSPARENT
             Glass.blurs -> if (pal.light) 0x38000000 else 0x5C000000
             else -> if (pal.light) 0x59000000 else 0x80000000.toInt()
         })
@@ -53,11 +62,12 @@ class Sheet(val ui: Ui, alone: Boolean = false) {
         setOnClickListener { dismiss() }
     }
     /** The card reaches this far below the screen, so the overshoot of its spring never shows a gap under it. */
-    private val below = ui.dp(32)
+    private val below get() = if (wide) 0 else ui.dp(32)
     /** What blurs behind the sheet: the activity's content (bars included). */
     private val backdrop: View? = ui.ctx.findViewById(android.R.id.content)
     private var blurHeld = false
     private var closing = false
+    private lateinit var holder: FrameLayout
     /** Menu-style entry: scale and fade from this screen x (the button that opened it) instead of sliding. */
     private var fromX = -1f
 
@@ -65,14 +75,15 @@ class Sheet(val ui: Ui, alone: Boolean = false) {
         card.apply {
             orientation = LinearLayout.VERTICAL
             val r = ui.dp(16).toFloat()
-            background = Glass.surface(ui, pal.card, opacity = if (alone) 0xFF else Glass.opacity(pal, Glass.blurs), radii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f))
+            background = Glass.surface(ui, pal.card, opacity = if (alone || side) 0xFF else Glass.opacity(pal, Glass.blurs), radii = if (wide) null else floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f))
+            if (wide) addView(View(ui.ctx), LinearLayout.LayoutParams(-1, ui.dp(16)))
             // Handle strip; the whole card (see SheetCard) can be dragged down to close.
-            addView(FrameLayout(ui.ctx).apply {
+            else addView(FrameLayout(ui.ctx).apply {
                 addView(View(ui.ctx).apply { background = ui.round(pal.stroke, 3) },
                     FrameLayout.LayoutParams(ui.dp(40), ui.dp(5), Gravity.CENTER))
             }, LinearLayout.LayoutParams(-1, ui.dp(28)))
             // List at most 78% of the screen (card about 85% with handle and insets): the dimmed strip above stays tappable to close.
-            val maxH = (ui.ctx.resources.displayMetrics.heightPixels * 0.78f).toInt()
+            val maxH = (ui.ctx.resources.displayMetrics.heightPixels * if (side) 1f else 0.78f).toInt()
             scroll = object : ScrollView(ui.ctx) {
                 override fun onMeasure(w: Int, h: Int) {
                     val cap = if (View.MeasureSpec.getMode(h) == View.MeasureSpec.UNSPECIFIED) maxH else minOf(maxH, View.MeasureSpec.getSize(h))
@@ -83,8 +94,13 @@ class Sheet(val ui: Ui, alone: Boolean = false) {
         }
         val w = ui.ctx.resources.displayMetrics.widthPixels
         // The card sits above the keyboard and below the status bar; its glass runs on behind the navigation bar.
-        val holder = FrameLayout(ui.ctx).apply {
-            addView(card, FrameLayout.LayoutParams(if (w > ui.dp(600)) ui.dp(600) else -1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = -below })
+        holder = FrameLayout(ui.ctx).apply {
+            if (wide) {
+                val m = ui.dp(8)
+                card.elevation = ui.dp(12).toFloat()
+                addView(card, if (side) FrameLayout.LayoutParams(ui.dp(400), -1, Gravity.END).apply { setMargins(m, m, m, m) }
+                    else FrameLayout.LayoutParams(minOf(ui.dp(520), w - 2 * m), -2, Gravity.CENTER).apply { setMargins(m, m, m, m) })
+            } else addView(card, FrameLayout.LayoutParams(if (w > ui.dp(600)) ui.dp(600) else -1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = -below })
             setOnApplyWindowInsetsListener { v, insets ->
                 val top: Int; val nav: Int; val ime: Int
                 if (Build.VERSION.SDK_INT >= 30) {
@@ -96,8 +112,11 @@ class Sheet(val ui: Ui, alone: Boolean = false) {
                     @Suppress("DEPRECATION") nav = insets.stableInsetBottom
                     @Suppress("DEPRECATION") ime = insets.systemWindowInsetBottom
                 }
-                v.setPadding(0, top, 0, maxOf(0, ime - nav))
-                card.setPadding(0, 0, 0, nav + below)
+                if (wide) v.setPadding(0, if (hangs) 0 else top, 0, if (hangsUp) 0 else maxOf(ime, nav))
+                else {
+                    v.setPadding(0, top, 0, maxOf(0, ime - nav))
+                    card.setPadding(0, 0, 0, nav + below)
+                }
                 insets
             }
         }
@@ -141,16 +160,52 @@ class Sheet(val ui: Ui, alone: Boolean = false) {
         }
     }
 
-    /** Shows the sheet; with [from] (the button that opened it) the card grows out of that spot like a menu. */
-    fun show(from: View? = null) {
+    /** Tablets: puts the card right under (or over) [v] like a menu; the page behind stays bright and sharp. */
+    private fun hang(v: View) {
+        val win = v.rootView
+        val at = IntArray(2); v.getLocationInWindow(at)
+        val m = ui.dp(8)
+        val w = minOf(ui.dp(400), win.width - 2 * m)
+        val up = at[1] > win.height / 2
+        val left = if (at[0] + v.width / 2 > win.width / 2) at[0] + v.width - w else at[0]
+        hangs = true
+        hangsUp = up
+        scrim.setBackgroundColor(Color.TRANSPARENT)
+        card.background = Glass.surface(ui, pal.card, opacity = 0xFF)
+        card.layoutParams = FrameLayout.LayoutParams(w, -2, (if (up) Gravity.BOTTOM else Gravity.TOP) or Gravity.LEFT).apply {
+            leftMargin = left.coerceIn(m, maxOf(m, win.width - w - m))
+            topMargin = if (up) m else at[1] + v.height + ui.dp(4)
+            bottomMargin = if (up) win.height - at[1] + ui.dp(4) else m
+        }
+        card.pivotX = (at[0] + v.width / 2f - (card.layoutParams as FrameLayout.LayoutParams).leftMargin).coerceIn(0f, w.toFloat())
+        holder.requestApplyInsets()
+    }
+
+    /** Where the card comes from and goes to on tablets. */
+    private fun away() = card.apply {
+        alpha = 0f
+        if (side) translationX = ui.dp(60).toFloat()
+        else {
+            pivotY = when { !hangs -> height / 2f; hangsUp -> height.toFloat(); else -> 0f }
+            if (!hangs) pivotX = width / 2f
+            scaleX = 0.94f; scaleY = 0.94f
+        }
+    }
+
+    /**
+     * Shows the sheet; with [from] (the button that opened it) the card grows out of that spot like a menu. [near] is the
+     * button for tablets only, where every sheet a button opens hangs from it.
+     */
+    fun show(from: View? = null, near: View? = from) {
         // A sheet over a screen that is hidden from screenshots is hidden too (a dialog window does not inherit that).
         val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
         if ((ui.ctx as? android.app.Activity)?.window?.attributes?.flags?.and(secure) == secure) dialog.window?.addFlags(secure)
         if (ui.ctx.isFinishing || dialog.isShowing) return
+        if (wide && !side && near != null && near.isShown && near.height in 1..ui.dp(80)) hang(near)
         fromX = from?.let { val xy = IntArray(2); it.getLocationOnScreen(xy); xy[0] + it.width / 2f } ?: -1f
         Motion.pressAll(body)
         closing = false
-        if (!blurHeld) { blurHeld = true; Glass.hold(backdrop, true) }
+        if (!blurHeld && !hangs && !side) { blurHeld = true; Glass.hold(backdrop, true) }
         if (Motion.on) {
             scrim.alpha = 0f
             card.alpha = 0f // until it has a size to start from
@@ -162,6 +217,11 @@ class Sheet(val ui: Ui, alone: Boolean = false) {
             override fun onPreDraw(): Boolean {
                 card.viewTreeObserver.removeOnPreDrawListener(this)
                 if (closing) return true
+                if (wide) {
+                    away()
+                    card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).setDuration(Motion.MID).setInterpolator(Motion.enter).start()
+                    return true
+                }
                 if (fromX >= 0f) {
                     // Menu: scale + fade from the button, a short rise.
                     val xy = IntArray(2); card.getLocationOnScreen(xy)
@@ -191,7 +251,7 @@ class Sheet(val ui: Ui, alone: Boolean = false) {
      * shrinking, [part] keeps the old height while the card slides down and gets its own height at the end.
      */
     fun resize(part: View, change: () -> Unit) {
-        if (!Motion.on || !dialog.isShowing || card.height == 0 || closing || drag.held) { release(); change(); return }
+        if (wide || !Motion.on || !dialog.isShowing || card.height == 0 || closing || drag.held) { release(); change(); return }
         val seen = card.height - card.translationY // what shows of the card now, also in the middle of a glide
         release()
         change()
@@ -226,8 +286,9 @@ class Sheet(val ui: Ui, alone: Boolean = false) {
         scrim.animate().cancel()
         scrim.animate().alpha(0f).setDuration(200).setInterpolator(Motion.standard).start()
         card.animate().cancel()
-        val a = card.animate().setDuration(220).setInterpolator(Motion.exit)
-        if (fromX >= 0f && card.translationY < card.height / 8f) a.alpha(0f).scaleX(0.9f).scaleY(0.9f).translationY(ui.dp(16).toFloat())
+        val a = card.animate().setDuration(if (wide) Motion.FAST else 220).setInterpolator(Motion.exit)
+        if (wide) { a.alpha(0f); if (side) a.translationX(ui.dp(60).toFloat()) else a.scaleX(0.96f).scaleY(0.96f) }
+        else if (fromX >= 0f && card.translationY < card.height / 8f) a.alpha(0f).scaleX(0.9f).scaleY(0.9f).translationY(ui.dp(16).toFloat())
         else a.translationY(card.height.toFloat())
         a.withEndAction { if (dialog.isShowing) dialog.dismiss() }.start()
     }
@@ -251,6 +312,7 @@ class Sheet(val ui: Ui, alone: Boolean = false) {
         private var y0 = 0f
 
         private fun pulled(e: MotionEvent): Boolean {
+            if (wide) return false
             val dy = e.rawY - y0
             return dy > slop && dy > kotlin.math.abs(e.rawX - x0) * 1.5f
         }

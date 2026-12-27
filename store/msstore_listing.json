@@ -27,7 +27,7 @@
   "open source",
   "tracker blocker"
  ],
- "release_notes": "Torrents: magnet links and .torrent files, choose files, pause and resume.\nSave payment cards and addresses and fill forms.\nSync at every start, now with passwords, cards and addresses, encrypted with your own passphrase.\nOn a new tab, just type: the text goes into the address bar.\nFinished downloads can be deleted from the list.",
+ "release_notes": "PDF, HTML, SVG and torrent files that open with Ferrow now have their own names and icons.\nOld http links open over https when the site has it, so links to servers without http work again.",
  "copyright": "© 2026 Erdevir Labs",
  "privacy_policy_url": "https://erdevirlabs.com/ferrow/privacy.html",
  "website": "https://erdevirlabs.com/ferrow/",

@@ -3,7 +3,7 @@ that leaves the globe (Ferrow), on a sky-to-blue gradient. Same 108-unit geometr
 android/app/src/main/res/drawable/ic_launcher_foreground.xml."""
 import sys
 from pathlib import Path
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "assets")
 TOP, BOTTOM = (56, 189, 248), (37, 99, 235)   # #38BDF8 -> #2563EB, top-left to bottom-right
@@ -59,6 +59,45 @@ def mac_icon(size: int = 1024) -> Image.Image:
     return im
 
 
+# File types Ferrow opens: Explorer shows what the file is, not which app opens it.
+DOCS = {"pdf": ("PDF", (220, 38, 38)), "html": ("HTML", (37, 99, 235)), "svg": ("SVG", (217, 119, 6)), "torrent": ("", (5, 150, 105))}
+FONT = "/System/Library/Fonts/Supplemental/Arial Bold.ttf"
+ICO = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+
+
+def doc(kind: str, size: int) -> Image.Image:
+    """A sheet of paper with a folded corner and a coloured label, drawn for this size (small ones get no letters)."""
+    label, color = DOCS[kind]
+    big = size * SS
+    u = big / 64
+    im = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    x0, y0, x1, y1, fold = 10 * u, 2 * u, 54 * u, 62 * u, 14 * u
+    sheet = [(x0, y0), (x1 - fold, y0), (x1, y0 + fold), (x1, y1), (x0, y1)]
+    edge = max(SS, round(1.2 * u))
+    d.polygon(sheet, fill=(255, 255, 255, 255))
+    d.line(sheet + [sheet[0], sheet[1]], fill=(148, 163, 184, 255), width=edge, joint="curve")
+    d.polygon([(x1 - fold, y0), (x1 - fold, y0 + fold), (x1, y0 + fold)], fill=(203, 213, 225, 255))
+    if kind == "torrent":  # a download arrow over a tray
+        w = max(5 * u, 1.5 * SS)
+        d.line([(32 * u, 20 * u), (32 * u, 38 * u)], fill=color, width=round(w))
+        d.polygon([(21 * u, 34 * u), (43 * u, 34 * u), (32 * u, 46 * u)], fill=color)
+        d.line([(20 * u, 52 * u), (44 * u, 52 * u)], fill=color, width=round(w))
+    elif size < 32:  # letters would be mush: a bold colour block
+        d.rectangle([x0 - 4 * u, 28 * u, x1 + 4 * u, 52 * u], fill=color)
+    else:
+        d.rounded_rectangle([4 * u, 29 * u, 60 * u, 52 * u], radius=3 * u, fill=color)
+        pt = 24 * u
+        while True:
+            f = ImageFont.truetype(FONT, round(pt))
+            l, t, r, b = d.textbbox((0, 0), label, font=f)
+            if r - l <= 48 * u and b - t <= 15 * u:
+                break
+            pt *= 0.96
+        d.text((32 * u - (l + r) / 2, 40.5 * u - (t + b) / 2), label, font=f, fill=WHITE)
+    return im.resize((size, size), Image.LANCZOS)
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     big = mark(512)
@@ -87,4 +126,11 @@ if __name__ == "__main__":
     for ts in (16, 24, 32, 48, 256):
         for alt in ("", "_altform-unplated"):
             tile(ts, ts, 1.0).save(msix / f"Square44x44Logo.targetsize-{ts}{alt}.png")
+    docs = OUT / "filetypes"
+    docs.mkdir(exist_ok=True)
+    for k in DOCS:
+        doc(k, 256).save(docs / f"{k}.ico", sizes=[(n, n) for n in ICO], append_images=[doc(k, n) for n in ICO[:-1]])
+        for n in (16, 24, 32, 48, 256):
+            doc(k, n).save(msix / f"File-{k}.targetsize-{n}.png")
+        doc(k, 44).save(msix / f"File-{k}.png")
     print("wrote", OUT / "ferrow.png", OUT / "ferrow.ico", OUT / "ferrow-square.png", iconset, msix)
