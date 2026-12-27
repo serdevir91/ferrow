@@ -27,6 +27,6 @@
  },
  "beta": {
   "description": "Ferrow is a fast web browser for the Mac with a built-in ad and tracker blocker. Help test it before the first App Store release: browse your usual sites and send feedback with a screenshot from the TestFlight app.",
-  "what_to_test": "First beta for the Mac.\n\n- Browse your usual sites: do pages, videos and sign-ins work?\n- New tab page: change the background and add or move widgets.\n- Downloads panel, profiles panel and settings.\n- Saved passwords: save one, restart Ferrow, sign in again.\n\nNo account is needed. Please tell us which site or screen had the problem."
+  "what_to_test": "New: payment cards and addresses, password sync, passkeys, sync at every start.\n\n- Saved cards and addresses: add one in Settings and fill a form.\n- Browse your usual sites: do pages, videos and sign-ins work?\n- New tab page: change the background and add or move widgets.\n- Downloads panel, profiles panel and settings.\n- Saved passwords: save one, restart Ferrow, sign in again.\n\nNo account is needed. Please tell us which site or screen had the problem."
  }
 }
