@@ -28,7 +28,7 @@ use crate::screen::{self, R, Screen};
 use crate::sync_ui::Line;
 use crate::{App, Ev, look};
 
-const MENU_HTML: &str = include_str!("menu.html");
+const MENU_HTML: &str = page!("menu.html");
 
 /// Transparent room around the menus for their shadow (CSS px, same as `--pad` in menu.html).
 const PAD: f64 = 36.0;

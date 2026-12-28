@@ -21,7 +21,7 @@ use wry::http::{Request, Response};
 use crate::sidebar::Entry;
 use crate::{App, Ev, HOME, Msg, downloads, is_internal, logical_url, look, stats};
 
-const HOME_HTML: &str = include_str!("home.html");
+const HOME_HTML: &str = page!("home.html");
 /// Layout version this build writes.
 pub const VERSION: u64 = 1;
 const WIDGETS: [&str; 10] = ["search", "shortcuts", "clock", "stats", "notes", "bookmarks", "closed", "downloads", "todo", "weather"];

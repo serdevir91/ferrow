@@ -568,6 +568,7 @@ pub fn build_menu() {
         true,
         &[
             &PredefinedMenuItem::about(Some("About Ferrow"), Some(about)),
+            #[cfg(not(feature = "mas"))]
             &item("check_update", "Check for Updates…", None),
             &sep(),
             &item("settings", "Settings…", Some("Cmd+,")),
@@ -677,7 +678,7 @@ pub fn build_menu() {
         let _ = w.append(&sep());
         let _ = w.append(&PredefinedMenuItem::bring_all_to_front(None));
     }
-    let help = Submenu::with_items("Help", true, &[&item("help", "Ferrow on GitHub", None)]);
+    let help = Submenu::with_items("Help", true, &[&item("help", "Ferrow Help", None)]);
     // Filled by `set_account_menu` (sign in to sync, account, profiles).
     let account = Submenu::new("Account", true);
     let (Ok(app), Ok(file), Ok(edit), Ok(view), Ok(history), Ok(window), Ok(help)) = (app, file, edit, view, history, window, help)
@@ -870,6 +871,7 @@ impl App {
             "find_prev" => self.eval_active("window.__ferrowFind?__ferrowFind.step(-1):0"),
             "zoom_in" | "zoom_out" | "zoom_reset" => self.zoom(id),
             "settings" => self.open_settings(),
+            #[cfg(not(feature = "mas"))]
             "check_update" => {
                 self.status = "Checking for updates…".into();
                 self.open_settings_at("about");
@@ -886,7 +888,7 @@ impl App {
             "import" => self.open_page(crate::pw_ui::IMPORT),
             "next_tab" | "next_tab2" => self.key("tab"),
             "prev_tab" | "prev_tab2" => self.key("stab"),
-            "help" => self.new_tab("https://github.com/serdevir91/ferrow"),
+            "help" => self.new_tab("https://erdevirlabs.com/ferrow/support.html"),
             // Native (fallback) popup menus (`tab:`, `panel:`, `profile:`) arrive here through muda's handler.
             t if self.on_menu(t) => {}
             t if t.starts_with("tab") => {

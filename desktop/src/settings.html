@@ -131,7 +131,7 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
 </section>
 <section id="profiles">
   <h2>Profiles</h2>
-  <p>Each profile has its own logins and cookies, history, bookmarks, notes, settings, open tabs<span class="nomas"> and extensions</span>, and opens in its own window. Switch with the profile button in the toolbar.</p>
+  <p>Each profile has its own logins and cookies, history, bookmarks, notes, settings, open tabs<!--nomas--> and extensions<!--/nomas-->, and opens in its own window. Switch with the profile button in the toolbar.</p>
   <p id="pnote" style="display:none"></p>
   <div id="plist"></div>
   <div class="add" id="padd"><input id="pname" placeholder="New profile name, e.g. Work" maxlength="40" spellcheck="false"><span id="pcolors" class="swatches"></span><button id="paddbtn">Add profile</button>
@@ -194,7 +194,7 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
 </section>
 <section data-page="passwords">
   <h2>Import</h2>
-  <p>Bring bookmarks, history and passwords<span class="nomas"> from another browser on this computer,</span> from exported files or from a Ferrow backup made on Android.</p>
+  <p>Bring bookmarks, history and passwords<!--nomas--> from another browser on this computer,<!--/nomas--> from exported files or from a Ferrow backup made on Android.</p>
   <button onclick="send('openImport')">Import data…</button>
 </section>
 <section data-page="downloads">
@@ -212,13 +212,13 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
   <p>Running and finished downloads, pause and resume.</p>
   <button class="ghost" onclick="send('openDownloads')">Open downloads</button>
 </section>
-<section data-page="extensions">
+<!--nomas--><section data-page="extensions">
   <h2>Chrome extensions</h2>
   <p>Add extensions from the Chrome Web Store with the "Add to Ferrow" button on their page, or from a .crx or .zip file. Turn them on or off and see what each one supports on its own page.</p>
   <button onclick="send('openExtensions')">Manage extensions</button>
   <button class="ghost" onclick="send('open',{url:'https://chromewebstore.google.com/category/extensions'})">Chrome Web Store</button>
 </section>
-<section data-page="appearance">
+<!--/nomas--><section data-page="appearance">
   <h2>Web panels</h2>
   <p>Sites shown in the sidebar, for example a chat or a music player.</p>
   <div id="webpanels"></div>
@@ -266,9 +266,9 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
 </section>
 <section data-page="about">
   <h2>Updates</h2>
-  <p id="uinfo">Ferrow checks GitHub releases at start and every 12 hours. An update downloads, is checked and installs from the toolbar button; Ferrow restarts with your tabs.</p>
-  <button class="ghost nomas" onclick="send('checkUpdate')">Check for updates</button>
-  <a class="nostore" href="https://github.com/serdevir91/ferrow/releases">All releases</a>
+  <p id="uinfo"><!--nomas-->Ferrow checks GitHub releases at start and every 12 hours. An update downloads, is checked and installs from the toolbar button; Ferrow restarts with your tabs.<!--/nomas--></p>
+  <!--nomas--><button class="ghost" onclick="send('checkUpdate')">Check for updates</button><!--/nomas-->
+  <!--nomas--><a class="nostore" href="https://github.com/serdevir91/ferrow/releases">All releases</a><!--/nomas-->
   <div class="status" id="ustatus"></div>
 </section>
 <section data-page="about">
@@ -279,7 +279,7 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
 <section data-page="about">
   <h2>Project</h2>
   <p>Free and open source (MIT). No ads, no paid features.</p>
-  <a href="https://github.com/serdevir91/ferrow">Ferrow on GitHub</a>
+  <a href="https://erdevirlabs.com/ferrow/">Website and source code</a> · <a href="https://erdevirlabs.com/ferrow/support.html">Support</a> · <a href="https://erdevirlabs.com/ferrow/privacy.html">Privacy policy</a> · <a href="https://erdevirlabs.com/ferrow/terms.html">Terms</a>
 </section>
 <section data-page="general">
   <h2>Search</h2>
@@ -323,7 +323,6 @@ if (WIN.store) {
 }
 if (WIN.mas) {
   document.querySelectorAll('.nomas').forEach(e => { e.style.display = 'none'; }); // the render code still writes into them
-  document.querySelector('section[data-page="extensions"]').remove();
 }
 /** Pages: id, name, icon, and the sections that carry no data-page (found by what is in them). */
 const PAGES = [
@@ -334,11 +333,10 @@ const PAGES = [
   ['sync-page', 'Sync', 'M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z', '#syncin'],
   ['profiles-page', 'Profiles', 'M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z', '#plist'],
   ['downloads', 'Downloads', 'M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z'],
-  ['extensions', 'Extensions', 'M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5a2.5 2.5 0 0 0-5 0V5H4c-1.1 0-2 .9-2 2v3.8h1.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7s2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5a2.5 2.5 0 0 0 0-5z'],
+/*nomas*/  ['extensions', 'Extensions', 'M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5a2.5 2.5 0 0 0-5 0V5H4c-1.1 0-2 .9-2 2v3.8h1.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7s2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5a2.5 2.5 0 0 0 0-5z'],/*/nomas*/
   ['ai', 'AI agents', 'M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z', '#aitoggle'],
   ['about', 'About', 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z'],
 ];
-if (WIN.mas) PAGES.splice(PAGES.findIndex(p => p[0] === 'extensions'), 1);
 const list = document.getElementById('list'), scroller = document.querySelector('main');
 list.innerHTML = '<i class="sel"></i>' + PAGES.map(([id, name, d]) => `<button role="tab" data-p="${id}" aria-controls="p-${id}"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${d}"/></svg><span>${name}</span></button>`).join('');
 PAGES.forEach(([id, name, , find]) => {

@@ -44,7 +44,7 @@ use crate::Ev;
 
 use super::ExtEv;
 
-const API_JS: &str = include_str!("api.js");
+const API_JS: &str = if super::ON { include_str!("api.js") } else { "" };
 const MARK: &str = "/*ferrow-ext:";
 
 // ---------------------------------------------------------------- loaded extensions (any thread)

@@ -27,7 +27,7 @@ use crate::sync_ui::Line;
 use crate::{App, Ev, Msg};
 
 /// Store page script (tabs, page world, main frame): the "Add to Ferrow" button.
-pub const STORE_JS: &str = include_str!("store.js");
+pub const STORE_JS: &str = if ON { include_str!("store.js") } else { "" };
 
 /// Extensions are offered in this build. Not in the Mac App Store version: App Review Guideline
 /// 2.5.2 does not allow code that is downloaded and adds features.

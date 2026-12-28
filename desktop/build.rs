@@ -2,8 +2,47 @@
 //! blank program icon for Ferrow and for every file it opens. Icon numbers: `system.rs` (`TYPES`), `packaging/windows/ferrow.nsi`.
 use std::{env, fs, path::PathBuf, process::Command};
 
+/// The pages (`src/*.html`) as this build ships them, in `OUT_DIR/pages`. The Mac App Store build leaves out what it
+/// does not offer: text between `nomas` marks (`<!--nomas-->`..`<!--/nomas-->`, `/*nomas*/`..`/*/nomas*/`) goes away,
+/// `/*mas:`..`:mas*/` becomes code, and the extensions page is empty.
+fn pages() {
+    let mas = env::var_os("CARGO_FEATURE_MAS").is_some();
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("pages");
+    fs::create_dir_all(&out).expect("pages");
+    println!("cargo:rerun-if-changed=src");
+    for e in fs::read_dir("src").expect("src").flatten() {
+        let (path, name) = (e.path(), e.file_name());
+        if path.extension().is_none_or(|x| x != "html") {
+            continue;
+        }
+        let mut s = fs::read_to_string(&path).expect("page");
+        if mas {
+            let ids = |s: &str| s.split(" id=\"").skip(1).filter_map(|t| t.split('"').next().map(String::from)).collect::<Vec<_>>();
+            let before = ids(&s);
+            for (a, b) in [("<!--nomas-->", "<!--/nomas-->"), ("/*nomas*/", "/*/nomas*/")] {
+                while let Some(i) = s.find(a) {
+                    let j = i + s[i..].find(b).unwrap_or_else(|| panic!("{name:?}: {a} is not closed"));
+                    s.replace_range(i..j + b.len(), "");
+                }
+                assert!(!s.contains(b), "{name:?}: {b} without a start");
+            }
+            // A script that still asks for an element that went away stops the whole page.
+            let after = ids(&s);
+            for id in before.iter().filter(|i| !after.contains(i)) {
+                assert!(!s.contains(&format!("('{id}')")), "{name:?}: a script still uses #{id}");
+            }
+            s = s.replace("/*mas:", "").replace(":mas*/", "");
+            if name == "extensions.html" {
+                s.clear();
+            }
+        }
+        fs::write(out.join(&name), s).expect("page");
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    pages();
     println!("cargo:rerun-if-changed=../assets/ferrow.ico");
     println!("cargo:rerun-if-changed=../assets/filetypes");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {

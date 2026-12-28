@@ -5,6 +5,13 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+/// A page of `src/` as this build ships it (`build.rs`: the Mac App Store build leaves some parts out).
+macro_rules! page {
+    ($name:literal) => {
+        include_str!(concat!(env!("OUT_DIR"), "/pages/", $name))
+    };
+}
+
 mod address;
 mod agent;
 mod ask_ai;
@@ -56,6 +63,10 @@ mod torrents;
 mod torrents;
 mod ui_script;
 mod ui_test;
+#[cfg(not(feature = "mas"))]
+mod update;
+#[cfg(feature = "mas")]
+#[path = "update_off.rs"]
 mod update;
 mod vault;
 mod secure;
@@ -103,13 +114,13 @@ const EXTENSIONS: &str = "ferrow://extensions/";
 const DOWNLOADS: &str = "ferrow://downloads/";
 const RELEASES: &str = "https://github.com/serdevir91/ferrow/releases";
 
-const UI_HTML: &str = include_str!("ui.html");
-const SETTINGS_HTML: &str = include_str!("settings.html");
-const STATS_HTML: &str = include_str!("stats.html");
-const EXTENSIONS_HTML: &str = include_str!("extensions.html");
-const DOWNLOADS_HTML: &str = include_str!("downloads.html");
-const PROFILES_HTML: &str = include_str!("profiles.html");
-const ERROR_HTML: &str = include_str!("error.html");
+const UI_HTML: &str = page!("ui.html");
+const SETTINGS_HTML: &str = page!("settings.html");
+const STATS_HTML: &str = page!("stats.html");
+const EXTENSIONS_HTML: &str = page!("extensions.html");
+const DOWNLOADS_HTML: &str = page!("downloads.html");
+const PROFILES_HTML: &str = page!("profiles.html");
+const ERROR_HTML: &str = page!("error.html");
 
 #[derive(Debug)]
 enum Ev {
