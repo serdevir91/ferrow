@@ -250,6 +250,8 @@ mod mac {
             {
                 let o: &objc2::runtime::AnyObject = (*delegate).as_ref();
                 crate::nav_mac::add_dialogs(o.class());
+                #[cfg(not(feature = "mas"))]
+                crate::page_keys::add(o.class());
             }
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));

@@ -14,6 +14,7 @@ Rust-core browser on the system web engine: Android System WebView (Kotlin, no a
 - Mac check: `scripts/build_mac.sh && scripts/mac_smoke.sh`. Updater test: `FERROW_DATA=<tmp> FERROW_UPDATE_API=<local releases JSON> <copy>/Ferrow.app/Contents/MacOS/ferrow --update-test 0.0.1-beta` (0 updated + started, 5 none, 6 failed; failed start rolls back).
 - AI agent tools: `FERROW_DATA=<tmp> python3 scripts/agent_test.py <ferrow binary>`.
 - Desktop passwords and import with made-up data: `python3 scripts/password_test.py <ferrow binary>`; Mac passkeys: `uv run --with webauthn scripts/passkey_test.py <ferrow binary>`; phone passkeys: `uv run --with webauthn --with websockets scripts/phone_passkey_test.py <ferrow binary>`.
+- Mac site keys (`page_keys.rs`: own WebCrypto master key per profile, so macOS never asks for the "Ferrow WebCrypto Master Key"): `python3 scripts/site_keys_test.py <Ferrow.app>`.
 - Cards/addresses, sync of two Ferrows, torrents (made-up data, local servers): `python3 scripts/{forms_test,sync_test,torrent_test}.py <ferrow binary>`.
 - Ad blocker off for one site: `python3 scripts/adblock_site_test.py <ferrow binary>` (needs the internet).
 - Errors, dialogs, shortcuts, tabs after a kill: `FERROW_DATA=<tmp> python3 scripts/nav_test.py <ferrow binary>`. Android page checks need `-PtestDebuggable`.

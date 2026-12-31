@@ -131,6 +131,7 @@ internal object DlNotify {
         val title = when (list.size) { 0 -> "Downloads"; 1 -> title(list[0]); else -> "Downloading ${list.size} files" }
         val text = when {
             list.isEmpty() -> "Starting…"
+            list.all { it.waiting } -> "${Stats.bytes(done)}${if (total > 0) " of ${Stats.bytes(total)}" else ""} · Reconnecting…"
             total > 0 -> "${Stats.bytes(done)} of ${Stats.bytes(total)} · ${Stats.bytes(speed)}/s"
             else -> "${Stats.bytes(done)} · ${Stats.bytes(speed)}/s"
         }

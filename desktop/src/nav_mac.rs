@@ -310,6 +310,8 @@ pub fn attach(view: &WebView, tab: u32, proxy: &EventLoopProxy<Ev>) {
             let o: &AnyObject = (*nav).as_ref();
             let class = o.class();
             class_addMethod(class as *const _ as *mut _, sel!(webView:didReceiveAuthenticationChallenge:completionHandler:), std::mem::transmute::<Auth, Imp>(auth), c"v@:@@@?".as_ptr());
+            #[cfg(not(feature = "mas"))]
+            crate::page_keys::add(class);
             if let Some(m) = class.instance_method(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)) {
                 let old = m.set_implementation(std::mem::transmute::<Policy, Imp>(policy));
                 let _ = WRY_POLICY.set(std::mem::transmute::<Imp, Policy>(old));

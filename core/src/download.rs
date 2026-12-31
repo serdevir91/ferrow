@@ -11,7 +11,9 @@
 //!
 //! Servers with range support and files of 2 MB or more are split into up to
 //! [`MAX_CONNECTIONS`] parallel segments written with positioned writes. Network errors, `408`,
-//! `429` and `5xx` are retried with backoff (`Retry-After` honoured, capped at 30 s). A finished
+//! `429` and `5xx` are retried with backoff (`Retry-After` honoured, capped at 30 s). A connection
+//! that goes silent for 10 s or drops to a crawl is replaced at the same byte. A planned download
+//! fails for the network only after 30 minutes without any byte (busy server: 5 minutes). A finished
 //! `.part` is renamed atomically to a unique final name.
 //!
 //! Cookies of incognito downloads stay in memory only: they are never written to the state file.
@@ -40,6 +42,16 @@ const BUF: usize = 64 * 1024;
 const MAX_TRIES: u32 = 6;
 const MAX_WAIT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: u32 = 8;
+/// A connection that sends nothing for this long is replaced; the new one continues at the same byte.
+const STALL: Duration = Duration::from_secs(10);
+/// The same while it is unknown whether the server has ranges, and for one without them, where a new
+/// connection means starting from byte 0.
+const STALL_NO_RANGES: Duration = Duration::from_secs(30);
+/// A planned download fails for a lost network or a busy server only after this long without any byte.
+const LOST_LIMIT: Duration = Duration::from_secs(30 * 60);
+const BUSY_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// Longest wait before the next try while the network is gone.
+const LOST_WAIT: Duration = Duration::from_secs(10);
 /// Restarts from byte 0 in one run before the download fails ("the file keeps changing").
 const MAX_RESTARTS: u32 = 3;
 const DEFAULT_UA: &str = "Mozilla/5.0 (compatible; Ferrow)";
@@ -129,6 +141,8 @@ pub struct Item {
     pub resumable: bool,
     /// Finished file still on disk.
     pub exists: bool,
+    /// Running, but nothing arrives at the moment: the engine is getting a new connection.
+    pub waiting: bool,
 }
 
 impl Item {
@@ -138,7 +152,7 @@ impl Item {
             "status": self.status.as_str(), "done": self.done, "total": self.total, "speed": self.speed,
             "eta": self.eta, "error": self.error, "path": self.path.to_string_lossy(), "created": self.created,
             "finished": self.finished, "sha256": self.sha256, "incognito": self.incognito,
-            "connections": self.connections, "resumable": self.resumable, "exists": self.exists,
+            "connections": self.connections, "resumable": self.resumable, "exists": self.exists, "waiting": self.waiting,
         })
     }
 }
@@ -255,6 +269,8 @@ struct Entry {
     file: Mutex<Option<Arc<File>>>,
     speed: AtomicU64,
     last: Mutex<(u64, Instant)>,
+    /// When the last byte arrived on any connection (or the worker started).
+    heard: Mutex<Instant>,
     save_lock: Mutex<()>,
     /// Removed from the list: no state file may be written any more.
     gone: AtomicBool,
@@ -274,12 +290,17 @@ impl Entry {
             file: Mutex::new(None),
             speed: AtomicU64::new(0),
             last: Mutex::new((0, Instant::now())),
+            heard: Mutex::new(Instant::now()),
             save_lock: Mutex::new(()),
             gone: AtomicBool::new(false),
         })
     }
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Acquire) != 0
+    }
+    /// How long no connection has received anything.
+    fn silence(&self) -> Duration {
+        self.heard.lock().unwrap().elapsed()
     }
     fn positions(&self) -> Vec<(u64, i64, u64)> {
         self.segs.lock().unwrap().iter().map(|s| s.triple()).collect()
@@ -316,6 +337,7 @@ impl Entry {
             incognito: m.incognito,
             connections,
             resumable: m.ranges,
+            waiting: m.status == Status::Running && done > 0 && self.silence() > Duration::from_secs(4),
         }
     }
 }
@@ -736,6 +758,7 @@ fn pump(inner: &Arc<Inner>) {
         e.requeue.store(false, Ordering::Release);
         e.speed.store(0, Ordering::Relaxed);
         *e.last.lock().unwrap() = (e.done_bytes(), Instant::now());
+        *e.heard.lock().unwrap() = Instant::now();
         e.meta.lock().unwrap().status = Status::Running;
         let inner2 = inner.clone();
         let spawned = std::thread::Builder::new().name(format!("dl-{id}")).spawn(move || run(inner2, e));
@@ -837,8 +860,10 @@ enum Step {
     Restart,
     Fallback,
     Fatal(String),
-    /// Retry after the given wait (None = backoff).
-    Retry(String, Option<Duration>),
+    /// The server is busy: retry after the given wait (None = backoff).
+    Busy(String, Option<Duration>),
+    /// The connection failed, went silent or slowed to a crawl: get a new one.
+    Lost(String),
 }
 
 type Resp = ureq::http::Response<ureq::Body>;
@@ -869,6 +894,11 @@ fn download(inner: &Inner, e: &Entry) -> Result<(), String> {
         let mut first = None;
         if !e.meta.lock().unwrap().planned {
             first = Some(probe(inner, e)?);
+            // With several parts the first one gets its own connection too: this one was opened with the
+            // long silence limit, and a stall on it would hold the download up.
+            if e.segs.lock().unwrap().len() > 1 {
+                first = None;
+            }
         }
         let path = e.meta.lock().unwrap().path.clone();
         let open = e.file.lock().unwrap().clone(); // not in the match: its guard would live through it
@@ -973,7 +1003,8 @@ fn referer_for(referer: &str, url: &str) -> Option<String> {
 }
 
 /// GET [`Meta::url`] with up to 8 redirects followed by hand (the cookie goes to the first host only).
-fn request(inner: &Inner, e: &Entry, range: Option<&str>, if_range: Option<&str>) -> Result<Resp, Step> {
+/// `stall` = how long the server may stay silent, before the answer and inside the body.
+fn request(inner: &Inner, e: &Entry, range: Option<&str>, if_range: Option<&str>, stall: Duration) -> Result<Resp, Step> {
     let (url0, ua, cookie, referer) = {
         let m = e.meta.lock().unwrap();
         (m.url.clone(), m.ua.clone(), m.cookie.clone(), m.referer.clone())
@@ -988,6 +1019,9 @@ fn request(inner: &Inner, e: &Entry, range: Option<&str>, if_range: Option<&str>
         let mut rb = inner
             .agent
             .get(&url)
+            .config()
+            .timeout_per_read(Some(stall))
+            .build()
             .header("Accept-Encoding", "identity")
             .header("User-Agent", if ua.is_empty() { DEFAULT_UA } else { ua.as_str() });
         // Never to another host, and never in clear text after an https start.
@@ -1003,7 +1037,7 @@ fn request(inner: &Inner, e: &Entry, range: Option<&str>, if_range: Option<&str>
         if let Some(v) = if_range {
             rb = rb.header("If-Range", v);
         }
-        let resp = rb.call().map_err(|x| Step::Retry(net_error(&x), None))?;
+        let resp = rb.call().map_err(|x| Step::Lost(net_error(&x)))?;
         let code = resp.status().as_u16();
         if (300..400).contains(&code) && code != 304 {
             let Some(loc) = header(&resp, "Location") else { return Ok(resp) };
@@ -1048,13 +1082,13 @@ fn backoff(attempt: u32) -> Duration {
 fn probe(inner: &Inner, e: &Entry) -> Result<Resp, String> {
     let mut attempt = 0;
     let resp = loop {
-        let wait = match request(inner, e, Some("bytes=0-"), None) {
+        let wait = match request(inner, e, Some("bytes=0-"), None, STALL_NO_RANGES) {
             Ok(r) if is_retryable(r.status().as_u16()) => {
                 let code = r.status().as_u16();
                 (format!("Server busy ({code})"), header(&r, "Retry-After").and_then(|h| retry_after(&h, SystemTime::now())))
             }
             Ok(r) => break r,
-            Err(Step::Retry(msg, w)) => (msg, w),
+            Err(Step::Lost(msg)) => (msg, None),
             Err(Step::Fatal(m)) => return Err(m),
             Err(_) => return Err("Download failed".into()),
         };
@@ -1158,7 +1192,9 @@ fn segment(inner: &Inner, e: &Entry, file: &File, s: &Seg, conn0: Option<Resp>, 
                 None => {
                     let end = s.end();
                     let range = if end >= 0 { format!("bytes={}-{}", s.pos(), end) } else { format!("bytes={}-", s.pos()) };
-                    request(inner, e, Some(&range), if_range(e).as_deref())?
+                    // A server that needs long for its answer gets more time with every try.
+                    let stall = if e.meta.lock().unwrap().ranges { (STALL * (attempts + 1)).min(STALL_NO_RANGES) } else { STALL_NO_RANGES };
+                    request(inner, e, Some(&range), if_range(e).as_deref(), stall)?
                 }
             };
             if !checked {
@@ -1176,7 +1212,7 @@ fn segment(inner: &Inner, e: &Entry, file: &File, s: &Seg, conn0: Option<Resp>, 
                     403 if extra => return Err(Step::Fallback),
                     c if is_retryable(c) => {
                         let wait = header(&resp, "Retry-After").and_then(|h| retry_after(&h, SystemTime::now()));
-                        return Err(Step::Retry(format!("Server busy ({c})"), wait));
+                        return Err(Step::Busy(format!("Server busy ({c})"), wait));
                     }
                     c => return Err(Step::Fatal(format!("Server error {c}"))),
                 }
@@ -1192,7 +1228,7 @@ fn segment(inner: &Inner, e: &Entry, file: &File, s: &Seg, conn0: Option<Resp>, 
                     s.end.store(p as i64 - 1, Ordering::Release);
                     e.meta.lock().unwrap().total = p as i64;
                 } else {
-                    return Err(Step::Retry("Connection closed early".into(), None));
+                    return Err(Step::Lost("Connection closed early".into()));
                 }
             }
             Ok(())
@@ -1202,18 +1238,23 @@ fn segment(inner: &Inner, e: &Entry, file: &File, s: &Seg, conn0: Option<Resp>, 
             Err(Step::Restart) => return round.signal(R_RESTART, ""),
             Err(Step::Fallback) => return round.signal(R_FALLBACK, ""),
             Err(Step::Fatal(m)) => return round.signal(R_FATAL, &m),
-            Err(Step::Retry(m, wait)) => {
+            Err(step @ (Step::Busy(..) | Step::Lost(_))) => {
                 if e.stopped() || !round.ok() {
                     return;
                 }
-                if s.pos() > before {
-                    attempts = 0;
+                let moved = s.pos() > before;
+                attempts = if moved { 0 } else { attempts + 1 };
+                // Other connections may still be fine, so the whole download decides, not this one.
+                let (msg, limit, wait) = match step {
+                    Step::Busy(m, wait) => (m, BUSY_LIMIT, wait.unwrap_or_else(|| backoff(attempts)).min(MAX_WAIT)),
+                    Step::Lost(m) if moved => (m, LOST_LIMIT, Duration::from_millis(250)),
+                    Step::Lost(m) => (m, LOST_LIMIT, backoff(attempts).min(LOST_WAIT)),
+                    _ => return,
+                };
+                if attempts >= MAX_TRIES && e.silence() > limit {
+                    return round.signal(R_FATAL, &msg);
                 }
-                attempts += 1;
-                if attempts >= MAX_TRIES {
-                    return round.signal(R_FATAL, &m);
-                }
-                if !nap(e, Some(round), wait.unwrap_or_else(|| backoff(attempts)).min(MAX_WAIT)) {
+                if !nap(e, Some(round), wait) {
                     return;
                 }
             }
@@ -1223,6 +1264,8 @@ fn segment(inner: &Inner, e: &Entry, file: &File, s: &Seg, conn0: Option<Resp>, 
 
 fn pump_body(r: &mut impl Read, file: &File, s: &Seg, e: &Entry, round: &Round) -> Result<(), Step> {
     let mut buf = vec![0u8; BUF];
+    let ranges = e.meta.lock().unwrap().ranges;
+    let mut pace = Pace::new(Instant::now());
     loop {
         if e.stopped() || !round.ok() {
             return Ok(());
@@ -1236,13 +1279,54 @@ fn pump_body(r: &mut impl Read, file: &File, s: &Seg, e: &Entry, round: &Round) 
         let n = match r.read(&mut buf[..want]) {
             Ok(n) => n,
             Err(x) if x.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(x) => return Err(Step::Retry(format!("Network error: {x}"), None)),
+            Err(x) => return Err(Step::Lost(format!("Network error: {x}"))),
         };
         if n == 0 {
             return Ok(());
         }
         write_all_at(file, &buf[..n], pos).map_err(|x| Step::Fatal(format!("Cannot write the file: {x}")))?;
         s.pos.fetch_add(n as u64, Ordering::AcqRel);
+        let now = Instant::now();
+        *e.heard.lock().unwrap() = now;
+        if pace.crawls(now, n as u64) && ranges {
+            return Err(Step::Lost("The connection became too slow".into()));
+        }
+    }
+}
+
+/// Speed of one connection. A connection that was fast and then drops to almost nothing is replaced; one
+/// that was slow from its start is left alone, so a slow network causes no reconnects.
+struct Pace {
+    since: Instant,
+    bytes: u64,
+    best: u64,
+    slow: u32,
+}
+
+impl Pace {
+    const WINDOW: Duration = Duration::from_secs(4);
+    const WINDOWS: u32 = 3;
+    /// Bytes per second: "was fast" and "almost nothing".
+    const FAST: u64 = 64 * 1024;
+    const CRAWL: u64 = 8 * 1024;
+
+    fn new(now: Instant) -> Pace {
+        Pace { since: now, bytes: 0, best: 0, slow: 0 }
+    }
+
+    /// Counts `n` more bytes; true when the connection crawls.
+    fn crawls(&mut self, now: Instant, n: u64) -> bool {
+        self.bytes += n;
+        let dt = now.duration_since(self.since);
+        if dt < Self::WINDOW {
+            return false;
+        }
+        let speed = self.bytes * 1000 / dt.as_millis().max(1) as u64;
+        self.best = self.best.max(speed);
+        self.slow = if speed < Self::CRAWL && self.best >= Self::FAST { self.slow + 1 } else { 0 };
+        self.since = now;
+        self.bytes = 0;
+        self.slow >= Self::WINDOWS
     }
 }
 
@@ -1623,6 +1707,24 @@ pub fn cookie_header(cookies: &[CookieInfo], url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_connection_that_was_fast_can_crawl() {
+        let t = Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
+        // Fast for 4 s, then 1 KB/s: replaced after three slow windows.
+        let mut p = Pace::new(t);
+        assert!(!p.crawls(at(4), 4 << 20));
+        assert!(!p.crawls(at(8), 4096) && !p.crawls(at(12), 4096));
+        assert!(p.crawls(at(16), 4096));
+        // One better window in between starts the count again.
+        let mut p = Pace::new(t);
+        p.crawls(at(4), 4 << 20);
+        assert!(!p.crawls(at(8), 0) && !p.crawls(at(12), 1 << 20) && !p.crawls(at(16), 0) && !p.crawls(at(20), 0));
+        // Always slow = a slow network, not a broken connection.
+        let mut p = Pace::new(t);
+        assert!((1..50).all(|i| !p.crawls(at(i * 4), 4096)));
+    }
 
     #[test]
     fn referer_policy() {

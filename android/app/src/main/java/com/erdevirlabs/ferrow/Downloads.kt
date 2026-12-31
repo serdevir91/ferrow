@@ -127,11 +127,15 @@ object Downloads {
         @Volatile var insecure = false
         @Volatile var restarts = 0
         @Volatile var speed = 0L
+        /** Uptime when the last byte arrived (or the worker started); 0 = no worker in this process. */
+        @Volatile var heard = 0L
+        /** Running, but nothing arrives: the engine is getting a new connection. */
+        val waiting: Boolean get() = status == RUNNING && heard > 0 && SystemClock.uptimeMillis() - heard > 4_000 && done() > 0
         val segs = ArrayList<Seg>()
 
         fun done(): Long = if (status == DONE) total.coerceAtLeast(0) else synchronized(segs) { segs.sumOf { it.pos - it.start } }
 
-        fun item() = Item(id, name, if (incognito) "" else url, status, done(), total, created, finished, speed, error, mime, uri, path, insecure, incognito, hidden)
+        fun item() = Item(id, name, if (incognito) "" else url, status, done(), total, created, finished, speed, error, mime, uri, path, insecure, incognito, hidden, note = if (waiting) "Reconnecting…" else "")
 
         fun toJson(positions: LongArray? = null): JSONObject = JSONObject().apply {
             put("id", id); put("url", if (incognito) "" else url); put("ua", ua); put("jar", jar); put("cookie", if (incognito) "" else cookie); put("incognito", incognito); put("hidden", hidden); put("referer", if (incognito) "" else referer)
@@ -282,13 +286,7 @@ object Downloads {
             io.execute {
                 ensure(c)
                 if (items.values.none { it.status == QUEUED } && !Torrents.busy(c)) return@execute
-                if (Build.VERSION.SDK_INT >= 34 && Engine.job == null) {
-                    val js = c.getSystemService(JobScheduler::class.java)
-                    val pending = js.getPendingJob(JOB_ID)
-                    // Upgrade a plain job left from the background to a user-initiated one.
-                    if (pending != null && !pending.isUserInitiated) js.cancel(JOB_ID)
-                }
-                schedule(c)
+                schedule(c, now = true)
             }
         }, 1500)
     }
@@ -388,13 +386,13 @@ object Downloads {
     }
 
     fun resume(ctx: Context, id: Long) = io.execute {
-        if (Torrents.act(ctx, id, "resume")) { Engine.suppressSchedule = false; schedule(ctx.applicationContext); return@execute }
+        if (Torrents.act(ctx, id, "resume")) { Engine.suppressSchedule = false; schedule(ctx.applicationContext, now = true); return@execute }
         val d = get(ctx, id) ?: return@execute
         if (d.status != PAUSED && d.status != FAILED) return@execute
         d.status = QUEUED; d.error = ""; d.restarts = 0
         save(ctx, d)
         Engine.suppressSchedule = false
-        schedule(ctx.applicationContext)
+        schedule(ctx.applicationContext, now = true)
     }
 
     /** Stops the download and deletes the partial file. */
@@ -439,7 +437,7 @@ object Downloads {
         items.values.firstOrNull { it.url == url && (it.status == QUEUED || it.status == RUNNING || it.status == PAUSED) }?.let { old ->
             if (old.status == PAUSED) { old.status = QUEUED; old.error = ""; save(ctx, old) }
             Engine.suppressSchedule = false
-            schedule(ctx)
+            schedule(ctx, now = true)
             return@execute
         }
         val d = Dl(newId(), url).apply {
@@ -449,7 +447,7 @@ object Downloads {
         items[d.id] = d
         save(ctx, d)
         Engine.suppressSchedule = false
-        schedule(ctx)
+        schedule(ctx, now = true)
     }
 
     /** Files of a finished incognito torrent become private downloads. */
@@ -468,22 +466,27 @@ object Downloads {
         }
     }
 
-    /** Starts the job, or feeds the running one. */
-    internal fun schedule(ctx: Context) {
+    /**
+     * Starts the job, or feeds the running one. [now] = the user asked or looks at Ferrow: a job the system stopped
+     * and holds back for its retry delay is replaced by a new one, which starts as soon as there is a network.
+     */
+    internal fun schedule(ctx: Context, now: Boolean = false) {
         val c = ctx.applicationContext
         if (Engine.job != null) { Engine.pump(c); return }
         val js = c.getSystemService(JobScheduler::class.java) ?: return
-        if (js.getPendingJob(JOB_ID) != null) return
+        if (js.getPendingJob(JOB_ID) != null) { if (now) js.cancel(JOB_ID) else return }
         val remaining = items.values.filter { it.status == QUEUED }.sumOf { if (it.total > 0) it.total - it.done() else 0L } + Torrents.left(c)
         fun builder() = JobInfo.Builder(JOB_ID, ComponentName(c, DownloadJob::class.java))
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).apply {
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            // The default doubles from 30 s after every stop by the system (a change from Wi-Fi to mobile data is one).
+            .setBackoffCriteria(10_000, JobInfo.BACKOFF_POLICY_LINEAR).apply {
                 if (Build.VERSION.SDK_INT >= 28) setEstimatedNetworkBytes(if (remaining > 0) remaining else JobInfo.NETWORK_BYTES_UNKNOWN.toLong(), 0L)
             }
         if (Build.VERSION.SDK_INT >= 34) {
             try { if (js.schedule(builder().setUserInitiated(true).build()) == JobScheduler.RESULT_SUCCESS) return }
             catch (e: Exception) { Log.i(TAG, "user-initiated job not allowed now: $e") }
         }
-        try { js.schedule(builder().setBackoffCriteria(10_000, JobInfo.BACKOFF_POLICY_LINEAR).build()) }
+        try { js.schedule(builder().build()) }
         catch (e: Exception) { Log.w(TAG, "schedule: $e") }
     }
 
@@ -558,7 +561,7 @@ object Downloads {
 
         private fun tick() {
             val list = synchronized(workers) { workers.values.toList() }
-            list.forEach { it.checkpoint(); it.measure() }
+            list.forEach { it.checkpoint(); it.measure(); it.watch() }
             val torrents = Torrents.tick(app)
             val j = job ?: return
             if (list.isEmpty() && !Torrents.busy(app)) { io.execute { pump(app) }; return }
@@ -577,16 +580,29 @@ object Downloads {
             private const val RESTART = 1
             private const val FALLBACK = 2
             private const val FATAL = 3
+            private const val TRIES = 6
+            /** A connection that sends nothing for this long is replaced; the new one continues at the same byte. */
+            private const val STALL = 10_000L
+            /** A planned download fails for a lost network or a busy server only after this long without any byte. */
+            private const val LOST_LIMIT = 30 * 60_000L
+            private const val BUSY_LIMIT = 5 * 60_000L
+            /** 1, 2, 4, 8, then 10 s. */
+            private fun backoff(attempt: Int) = (1000L shl (attempt - 1).coerceIn(0, 4)).coerceAtMost(10_000L)
         }
 
         @Volatile var stopReason = 0
         @Volatile private var channel: FileChannel? = null
         private val conns = Collections.synchronizedSet(HashSet<HttpURLConnection>())
+        /** Connections whose body is being read, with the uptime of their last byte. */
+        private val live = ConcurrentHashMap<HttpURLConnection, Long>()
         private var lastBytes = d.done()
         private var lastAt = SystemClock.elapsedRealtime()
 
         private class Halt : Exception()
         private class HttpError(val code: Int) : IOException("Server error $code")
+        private class Busy(code: Int) : IOException("Server busy ($code)")
+        /** Trying again cannot help: the disk is full, or the redirects make no sense. */
+        private class Final(msg: String) : IOException(msg)
         private class Round { val state = AtomicInteger(OK); @Volatile var error: Exception? = null }
 
         fun halt(reason: Int) {
@@ -612,8 +628,30 @@ object Downloads {
             lastBytes = b; lastAt = now
         }
 
+        /**
+         * Closes connections that went silent; their thread then asks for the rest on a new one. Without ranges that
+         * would mean byte 0 again, so there only the read timeout counts.
+         */
+        fun watch() {
+            if (!d.ranges) return
+            val now = SystemClock.uptimeMillis()
+            for ((c, at) in live) if (now - at > STALL && live.remove(c) != null) try { c.disconnect() } catch (e: Exception) {}
+        }
+
+        /** Waits; false when the download or the round [r] was stopped meanwhile. */
+        private fun nap(ms: Long, r: Round? = null): Boolean {
+            val end = SystemClock.uptimeMillis() + ms
+            while (stopReason == 0 && (r == null || r.state.get() == OK)) {
+                val left = end - SystemClock.uptimeMillis()
+                if (left <= 0) return true
+                try { sleep(left.coerceAtMost(100)) } catch (e: InterruptedException) { return false }
+            }
+            return false
+        }
+
         override fun run() {
             d.error = ""
+            d.heard = SystemClock.uptimeMillis()
             try {
                 download()
                 if (stopReason == 0) {
@@ -687,16 +725,25 @@ object Downloads {
 
         /** First request: learns length, range support, validators and the file name. */
         private fun probe(): HttpURLConnection {
-            var c = connect("bytes=0-", null)
+            var lost = 0
+            fun ask(): HttpURLConnection {
+                while (true) {
+                    try { return connect("bytes=0-", null) }
+                    catch (e: IOException) {
+                        if (e is Final || stopReason != 0 || ++lost >= TRIES || !nap(backoff(lost))) throw e
+                    }
+                }
+            }
+            var c = ask()
             var code = c.responseCode
             // Rate limited or busy: wait (Retry-After, at most 30 s) and ask again, up to 4 times.
             var tries = 0
             while ((code == 429 || code == 503) && tries < 4 && stopReason == 0) {
                 val wait = (c.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: (2L shl tries)).coerceIn(1, 30)
                 c.disconnect()
-                try { Thread.sleep(wait * 1000) } catch (e: InterruptedException) { throw IOException("stopped") }
+                if (!nap(wait * 1000)) throw IOException("stopped")
                 tries++
-                c = connect("bytes=0-", null)
+                c = ask()
                 code = c.responseCode
             }
             when (code) {
@@ -782,37 +829,40 @@ object Downloads {
                                 code == 416 -> { signal(r, RESTART); return }
                                 extra && (code == 403 || code == 429 || code == 503) -> { signal(r, FALLBACK); return }
                                 // Busy or flaky server: retried with backoff below, not a hard failure.
-                                code == 429 || code >= 500 -> throw IOException("Server busy ($code)")
+                                code == 408 || code == 429 || code >= 500 -> throw Busy(code)
                                 else -> throw HttpError(code)
                             }
                         }
-                        pump(c.inputStream, s, r)
+                        live[c] = SystemClock.uptimeMillis()
+                        pump(c, s, r)
                         if (stopReason != 0 || r.state.get() != OK) return
                         if (!s.done) {
                             if (s.end < 0) { s.end = s.pos - 1; d.total = s.pos }
                             else throw IOException("Connection closed early")
                         }
                     } finally {
+                        live.remove(c)
                         conns.remove(c)
                         try { c.disconnect() } catch (e: Exception) {}
                     }
-                } catch (e: HttpError) {
-                    if (stopReason == 0) signal(r, FATAL, e)
-                    return
                 } catch (e: Exception) {
                     if (stopReason != 0 || r.state.get() != OK) return
-                    if (s.pos > before) attempts = 0
-                    attempts++
-                    if (attempts > 3) { signal(r, FATAL, e); return }
-                    try { Thread.sleep(longArrayOf(1000, 3000, 8000)[attempts - 1]) } catch (x: InterruptedException) { return }
+                    if (e is HttpError || e is Final) { signal(r, FATAL, e); return }
+                    val moved = s.pos > before
+                    attempts = if (moved) 0 else attempts + 1
+                    // Other connections may still be fine, so the whole download decides, not this one.
+                    val silent = SystemClock.uptimeMillis() - d.heard
+                    if (attempts >= TRIES && silent > (if (e is Busy) BUSY_LIMIT else LOST_LIMIT)) { signal(r, FATAL, e); return }
+                    if (!nap(if (moved && e !is Busy) 250L else backoff(attempts), r)) return
                 }
             }
         }
 
-        private fun pump(input: InputStream, s: Seg, r: Round) {
+        private fun pump(c: HttpURLConnection, s: Seg, r: Round) {
             val ch = channel ?: throw IOException("closed")
             val buf = ByteArray(64 * 1024)
-            input.use { ins ->
+            val pace = Pace(SystemClock.uptimeMillis())
+            c.inputStream.use { ins ->
                 while (stopReason == 0 && r.state.get() == OK) {
                     val want = if (s.end >= 0) minOf(buf.size.toLong(), s.end - s.pos + 1).toInt() else buf.size
                     if (want <= 0) return
@@ -820,8 +870,13 @@ object Downloads {
                     if (n < 0) return
                     val bb = ByteBuffer.wrap(buf, 0, n)
                     var p = s.pos
-                    while (bb.hasRemaining()) p += ch.write(bb, p)
+                    try { while (bb.hasRemaining()) p += ch.write(bb, p) }
+                    catch (e: IOException) { throw Final("Cannot write the file: ${e.message}") }
                     s.pos += n
+                    val now = SystemClock.uptimeMillis()
+                    d.heard = now
+                    live.computeIfPresent(c) { _, _ -> now }
+                    if (pace.crawls(now, n) && d.ranges) throw IOException("The connection became too slow")
                 }
             }
         }
@@ -861,9 +916,9 @@ object Downloads {
                 if (code in 300..399 && code != 304) {
                     val loc = c.getHeaderField("Location") ?: return c
                     c.disconnect()
-                    if (++hops > 8) throw IOException("Too many redirects")
+                    if (++hops > 8) throw Final("Too many redirects")
                     u = URL(u, loc)
-                    if (u.protocol != "http" && u.protocol != "https") throw IOException("Bad redirect")
+                    if (u.protocol != "http" && u.protocol != "https") throw Final("Bad redirect")
                     if (stopReason != 0) throw Halt()
                     continue
                 }
@@ -1096,4 +1151,28 @@ next();}).catch(function(e){B.fail(t,String(e))});})(${q(url)},${q(token)},${q(n
     }
 
     fun sanitize(raw: String): String = WebRules.fileName(raw)
+}
+
+/**
+ * Speed of one download connection (same rule as `Pace` in `core/src/download.rs`). A connection that was fast and
+ * then drops to almost nothing is replaced; one that was slow from its start is left alone, so a slow network causes
+ * no reconnects.
+ */
+internal class Pace(private var since: Long) {
+    private var bytes = 0L
+    private var best = 0L
+    private var slow = 0
+
+    /** Counts [n] more bytes at [now] (ms); true when the connection crawls. */
+    fun crawls(now: Long, n: Int): Boolean {
+        bytes += n
+        val dt = now - since
+        if (dt < 4_000) return false
+        val speed = bytes * 1000 / dt
+        best = maxOf(best, speed)
+        slow = if (speed < 8 * 1024 && best >= 64 * 1024) slow + 1 else 0
+        since = now
+        bytes = 0
+        return slow >= 3
+    }
 }

@@ -27,7 +27,7 @@
   "open source",
   "tracker blocker"
  ],
- "release_notes": "Small fix for windows that scripts and AI agents drive: pages now get the answer of the pop-up windows they open.",
+ "release_notes": "Downloads that stop getting data now reconnect by themselves instead of waiting for a pause and resume.",
  "copyright": "© 2026 Erdevir Labs",
  "privacy_policy_url": "https://erdevirlabs.com/ferrow/privacy.html",
  "website": "https://erdevirlabs.com/ferrow/",

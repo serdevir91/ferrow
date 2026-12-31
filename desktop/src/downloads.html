@@ -294,7 +294,7 @@ function meta(d) {
       if (!d.done && !d.speed) return 'Starting…';
       const pct = d.total > 0 ? `<b>${Math.floor(d.done * 100 / d.total)}%</b>` : '';
       // [text, class]: a classed part (with its separator) can be hidden in a narrow panel.
-      const segs = [[pct, ''], [of, pct ? 'of' : ''], [d.speed > 0 ? `<span class="live">${size(d.speed)}/s</span>` : '', ''], [left(d.eta), ''], [d.parts > 1 ? `${d.parts} parts` : '', 'pt']]
+      const segs = [[pct, ''], [of, pct ? 'of' : ''], [d.waiting ? 'Reconnecting…' : d.speed > 0 ? `<span class="live">${size(d.speed)}/s</span>` : '', ''], [d.waiting ? '' : left(d.eta), ''], [d.parts > 1 ? `${d.parts} parts` : '', 'pt']]
         .filter(x => x[0]);
       return segs.map(([t, c], i) => c ? `<span class="${c}">${i ? sep : ''}${t}</span>` : (i ? sep : '') + t).join('');
     }

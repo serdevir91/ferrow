@@ -4,6 +4,10 @@ usage: dl_server.py <root dir> <port file> <log file> <mode> <bytes per second p
 mode: range   = Range + If-Range support, strong ETag
       norange = ignores Range, always 200 with the whole file
       429     = like range, but the first 2 requests get 429 with Retry-After: 1
+      stall   = like range, but every connection goes silent after 400 KB and stays open
+      crawl   = like range, but the first 4 connections send only 1 KB per second after 400 KB
+      outage  = like range, but 1 s after the first request every connection breaks for 45 s
+      few     = like range, but only 2 connections are served at a time, the others get no answer
 ?cd=1 adds a Content-Disposition with an RFC 5987 file name; ?attach=1 a plain attachment;
 /page.html sets a cookie and navigates to /big.bin?attach=1 (manual WebView check).
 Every request is logged as one JSON line: t, path, range, if_range, cookie, ua, status.
@@ -20,6 +24,13 @@ from urllib.parse import urlsplit
 ROOT, PORT_FILE, LOG_FILE, MODE, RATE = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
 LOCK = threading.Lock()
 COUNT = [0]
+FIRST = [0.0]
+SLOTS = threading.Semaphore(2)
+STALL_AT = 400 * 1024
+
+
+def broken():
+    return MODE == "outage" and 1 <= time.time() - FIRST[0] < 46
 
 
 def log(entry):
@@ -36,6 +47,13 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if MODE != "few":
+            return self.answer()
+        with SLOTS:
+            self.close_connection = True
+            self.answer()
+
+    def answer(self):
         u = urlsplit(self.path)
         rng = self.headers.get("Range")
         ifr = self.headers.get("If-Range")
@@ -44,6 +62,10 @@ class H(BaseHTTPRequestHandler):
         with LOCK:
             COUNT[0] += 1
             n = COUNT[0]
+            FIRST[0] = FIRST[0] or time.time()
+        if broken():
+            self.close_connection = True
+            return
         if u.path == "/page.html":
             body = (b"<!doctype html><title>dl test</title><p>Downloading...</p>"
                     b"<a id=a href='/big.bin?attach=1'>file</a>"
@@ -112,6 +134,14 @@ class H(BaseHTTPRequestHandler):
                 f.seek(start)
                 left = end - start + 1
                 while left > 0:
+                    if broken():
+                        self.close_connection = True
+                        return
+                    if MODE == "stall" and sent >= STALL_AT:
+                        time.sleep(600)
+                    if MODE == "crawl" and n <= 4 and sent >= STALL_AT:
+                        chunk = 1024
+                        time.sleep(1)
                     data = f.read(min(chunk, left))
                     if not data:
                         break

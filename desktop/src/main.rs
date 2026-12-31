@@ -33,6 +33,8 @@ mod look;
 mod nav;
 #[cfg(target_os = "macos")]
 mod nav_mac;
+#[cfg(all(target_os = "macos", not(feature = "mas")))]
+mod page_keys;
 mod photo;
 mod popup;
 mod profiles;
@@ -100,7 +102,7 @@ use wry::http::{Request, Response};
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 #[cfg(not(feature = "mas"))]
-const VERSION: &str = "0.0.38-beta";
+const VERSION: &str = "0.0.39-beta";
 /// The App Store has its own version numbers (no "beta"): scripts/build_mas.sh sets it.
 #[cfg(feature = "mas")]
 const VERSION: &str = env!("FERROW_MAS_VERSION");
@@ -1495,6 +1497,8 @@ fn main() {
     ext::shield_all(&data.join("extensions"));
     let mut ctx = WebContext::new(Some(data.join("WebView2")));
     look::set_current(&look);
+    #[cfg(all(target_os = "macos", not(feature = "mas")))]
+    page_keys::init(&data);
     let ui = shell::chrome_view(&window, &mut ctx, &proxy, "bar", shell::to_rect(layout::Px { x: 0, y: 0, w: 1, h: 1 })).expect("ui webview");
     #[cfg(target_os = "macos")]
     mac::startup_marker(&args);

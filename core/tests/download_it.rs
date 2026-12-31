@@ -228,6 +228,49 @@ fn rate_limited_then_ok() {
     let _ = std::fs::remove_dir_all(&w);
 }
 
+/// Downloads 4 MB in 4 parts from a server in `mode`; returns how long it took.
+fn survives(mode: &str, limit: u64) -> Duration {
+    let w = temp(mode);
+    let (root, out, state) = (w.join("root"), w.join("out"), w.join("state"));
+    std::fs::create_dir_all(&root).unwrap();
+    let src = source(&root, "s.bin", 4 * 1024 * 1024 + 11);
+    let srv = server(&w, &root, mode, 300 * 1024);
+    let url = format!("http://127.0.0.1:{}/s.bin", srv.port);
+    let t = Instant::now();
+    let (_, sha) = finish(dl(&state, &out, &url, 4), Duration::from_secs(limit));
+    let took = t.elapsed();
+    println!("{mode}: {took:?}");
+    assert_eq!(sha, sha256_file(&src).unwrap());
+    let restarts = log_lines(&srv.log).iter().filter(|e| e["range"] == "bytes=0-").count();
+    assert_eq!(restarts, 1, "never from byte 0 again");
+    let _ = std::fs::remove_dir_all(&w);
+    took
+}
+
+/// Connections that go silent without closing are replaced without a pause and resume by hand.
+#[test]
+fn silent_connections_are_replaced() {
+    survives("stall", 45);
+}
+
+/// The same for connections that drop to almost nothing.
+#[test]
+fn crawling_connections_are_replaced() {
+    survives("crawl", 60);
+}
+
+/// The network is gone for 45 s: the download waits and continues by itself.
+#[test]
+fn outage_does_not_fail_the_download() {
+    survives("outage", 90);
+}
+
+/// A server that leaves extra connections without an answer must not fail or stop the download.
+#[test]
+fn unanswered_extra_connections() {
+    survives("few", 60);
+}
+
 /// Pause, resume, cancel, a vanished `.part`, and a failed (404) download retried, all through
 /// the in-process [`Manager`] API the desktop app uses.
 #[test]
