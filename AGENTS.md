@@ -20,6 +20,7 @@ Rust-core browser on the system web engine: Android System WebView (Kotlin, no a
 - Ad blocker off for one site: `python3 scripts/adblock_site_test.py <ferrow binary>` (needs the internet).
 - Errors, dialogs, shortcuts, tabs after a kill: `FERROW_DATA=<tmp> python3 scripts/nav_test.py <ferrow binary>`. Android page checks need `-PtestDebuggable`.
 - Chrome Web Store install (Dark Reader from the real store, content script): `FERROW_DATA=<tmp> python3 scripts/ext_store_test.py <ferrow binary>` (exit 11 no Add to Ferrow button, 12 not installed, 13 content script did not run, 14 no start); a `windows-smoke` step too (input `webstore`, off for releases up to 0.0.20-beta). Extensions file map: docs/ARCHITECTURE.md "Chrome extensions".
+- Ferrow next to Chrome and Edge (memory, load time, ad connections): workflow `bench` with a release tag; store images from it: `python3 store/compare/make.py`, rules in `store/msstore.md` "Comparison image".
 - RAM test on booted emulator: `AD=<agent-device> [RECYCLE=8] scripts/ram_test.sh ferrow <maxLive>` or `... chrome`; uses `scripts/urls30.txt`.
 
 ## Rules

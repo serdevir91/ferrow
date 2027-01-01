@@ -1,0 +1,839 @@
+{
+ "date": "2027-01-01",
+ "cpus": 4,
+ "ram_gb": 16,
+ "pages": [
+  "https://www.cnn.com",
+  "https://www.theguardian.com/international",
+  "https://www.dailymail.co.uk",
+  "https://www.forbes.com",
+  "https://www.cnet.com",
+  "https://www.theverge.com",
+  "https://www.techradar.com",
+  "https://www.espn.com",
+  "https://www.weather.com",
+  "https://www.independent.co.uk",
+  "https://www.hurriyet.com.tr",
+  "https://www.sozcu.com.tr",
+  "https://en.wikipedia.org/wiki/Web_browser",
+  "https://github.com/trending",
+  "https://www.imdb.com"
+ ],
+ "summary": {
+  "Ferrow": {
+   "version": "0.0.40-beta",
+   "memory_mb": 2970,
+   "data_mb": 116.2,
+   "connections": 592,
+   "ad_connections": 54,
+   "ad_hosts": 36,
+   "load_s": 1.71,
+   "load_pages": 15
+  },
+  "Chrome": {
+   "version": "Chrome/159.0.8154.59",
+   "memory_mb": 4150,
+   "data_mb": 259.9,
+   "connections": 3815,
+   "ad_connections": 2865,
+   "ad_hosts": 615,
+   "load_s": 4.22,
+   "load_pages": 15
+  },
+  "Edge": {
+   "version": "Edg/159.0.4402.55",
+   "memory_mb": 3801,
+   "data_mb": 219.8,
+   "connections": 3386,
+   "ad_connections": 2481,
+   "ad_hosts": 494,
+   "load_s": 3.16,
+   "load_pages": 15
+  }
+ },
+ "runs": [
+  {
+   "browser": "Ferrow",
+   "version": "0.0.40-beta",
+   "memory_mb": 2445,
+   "processes": 42,
+   "data_mb": 340.3,
+   "connections": 823,
+   "ad_connections": 49,
+   "ad_hosts": 34,
+   "loads": {
+    "https://www.cnn.com": [
+     1110.0999999999767,
+     1985.0999999999767,
+     "Breaking News, Latest News and Videos | CNN"
+    ],
+    "https://www.theguardian.com/international": [
+     568.0999999999767,
+     1001.5999999999767,
+     "Latest news, sport and opinion from the Guardian"
+    ],
+    "https://www.dailymail.co.uk": [
+     4713.699999999953,
+     5394.699999999953,
+     "US Home | Daily Mail Online"
+    ],
+    "https://www.forbes.com": [
+     730.1000000000931,
+     2373.70000000007,
+     "Forbes"
+    ],
+    "https://www.cnet.com": [
+     571.4000000000233,
+     999.8000000000466,
+     "CNET: Product reviews, advice, how-tos and the latest news - CNET"
+    ],
+    "https://www.theverge.com": [
+     3981,
+     3983.5,
+     "The Verge"
+    ],
+    "https://www.techradar.com": [
+     1206,
+     2625.5,
+     "TechRadar | the technology experts"
+    ],
+    "https://www.espn.com": [
+     887.6999999999534,
+     1389.0999999999767,
+     "ESPN - Serving Sports Fans. Anytime. Anywhere."
+    ],
+    "https://www.weather.com": [
+     511,
+     848.5,
+     "National and Local Weather Radar, Daily Forecast, Hurricane and information from The Weather Channel and weather.com"
+    ],
+    "https://www.independent.co.uk": [
+     611.5,
+     1480.3000000000466,
+     "The Independent | Latest news and features from US, UK and worldwide"
+    ],
+    "https://www.hurriyet.com.tr": [
+     1386,
+     2774.100000000093,
+     "H\u00fcrriyet - Haber, Son Dakika Haberler, G\u00fcncel Gazete Haberleri"
+    ],
+    "https://www.sozcu.com.tr": [
+     528.7999999999302,
+     707.0999999999767,
+     "S\u00f6zc\u00fc Gazetesi - Haberler, son dakika haberleri, g\u00fcncel haber, k\u00f6\u015fe yaz\u0131lar\u0131"
+    ],
+    "https://en.wikipedia.org/wiki/Web_browser": [
+     315.0999999999767,
+     383.69999999995343,
+     "Web browser - Wikipedia"
+    ],
+    "https://github.com/trending": [
+     1592.2000000000698,
+     1789.6000000000931,
+     "Trending repositories on GitHub today \u00b7 GitHub"
+    ],
+    "https://www.imdb.com": [
+     1228.3999999999069,
+     1236.6999999999534,
+     "IMDb: Ratings, Reviews, and Where to Watch the Best Movies & TV Shows"
+    ]
+   }
+  },
+  {
+   "browser": "Chrome",
+   "version": "Chrome/159.0.8154.59",
+   "memory_mb": 4109,
+   "processes": 104,
+   "data_mb": 251.2,
+   "connections": 3796,
+   "ad_connections": 2813,
+   "ad_hosts": 615,
+   "loads": {
+    "https://www.cnn.com": [
+     1128,
+     1924.0999999999767,
+     "Breaking News, Latest News and Videos | CNN"
+    ],
+    "https://www.theguardian.com/international": [
+     402.9000000000233,
+     4375.20000000007,
+     "Latest news, sport and opinion from the Guardian"
+    ],
+    "https://www.dailymail.co.uk": [
+     3161.3000000000466,
+     3750.5999999999767,
+     "US Home | Daily Mail Online"
+    ],
+    "https://www.forbes.com": [
+     424.29999999993015,
+     3024.0999999999767,
+     "Forbes"
+    ],
+    "https://www.cnet.com": [
+     572.7000000000698,
+     685.7000000000698,
+     "CNET: Product reviews, advice, how-tos and the latest news - CNET"
+    ],
+    "https://www.theverge.com": [
+     827.0999999999767,
+     5095.5,
+     "The Verge"
+    ],
+    "https://www.techradar.com": [
+     953.0999999999767,
+     3680.5999999999767,
+     "TechRadar | the technology experts"
+    ],
+    "https://www.espn.com": [
+     497.20000000006985,
+     2103.9000000000233,
+     "ESPN - Serving Sports Fans. Anytime. Anywhere."
+    ],
+    "https://www.weather.com": [
+     507.69999999995343,
+     18821.699999999953,
+     "National and Local Weather Radar, Daily Forecast, Hurricane and information from The Weather Channel and weather.com"
+    ],
+    "https://www.independent.co.uk": [
+     622.8000000000466,
+     7515.699999999953,
+     "The Independent | Latest news and features from US, UK and worldwide"
+    ],
+    "https://www.hurriyet.com.tr": [
+     1659.8000000000466,
+     4021.4000000000233,
+     "H\u00fcrriyet - Haber, Son Dakika Haberler, G\u00fcncel Gazete Haberleri"
+    ],
+    "https://www.sozcu.com.tr": [
+     381.30000000004657,
+     4283.800000000047,
+     "S\u00f6zc\u00fc Gazetesi - Haberler, son dakika haberleri, g\u00fcncel haber, k\u00f6\u015fe yaz\u0131lar\u0131"
+    ],
+    "https://en.wikipedia.org/wiki/Web_browser": [
+     245.40000000002328,
+     297,
+     "Web browser - Wikipedia"
+    ],
+    "https://github.com/trending": [
+     427.19999999995343,
+     680.5,
+     "Trending repositories on GitHub today \u00b7 GitHub"
+    ],
+    "https://www.imdb.com": [
+     1386.1000000000931,
+     2984,
+     "IMDb: Ratings, Reviews, and Where to Watch the Best Movies & TV Shows"
+    ]
+   }
+  },
+  {
+   "browser": "Edge",
+   "version": "Edg/159.0.4402.55",
+   "memory_mb": 3886,
+   "processes": 84,
+   "data_mb": 234.9,
+   "connections": 3386,
+   "ad_connections": 2481,
+   "ad_hosts": 494,
+   "loads": {
+    "https://www.cnn.com": [
+     1203.4000000000233,
+     2046.3000000000466,
+     "Breaking News, Latest News and Videos | CNN"
+    ],
+    "https://www.theguardian.com/international": [
+     339.89999999990687,
+     2579.1999999999534,
+     "Latest news, sport and opinion from the Guardian"
+    ],
+    "https://www.dailymail.co.uk": [
+     2959,
+     6051.59999999986,
+     "US Home | Daily Mail Online"
+    ],
+    "https://www.forbes.com": [
+     513.3000000000466,
+     4854.199999999953,
+     "Forbes"
+    ],
+    "https://www.cnet.com": [
+     488.30000000004657,
+     664.8000000000466,
+     "CNET: Product reviews, advice, how-tos and the latest news - CNET"
+    ],
+    "https://www.theverge.com": [
+     793.8000000000466,
+     3375.7000000001863,
+     "The Verge"
+    ],
+    "https://www.techradar.com": [
+     847.1000000000931,
+     5423.600000000093,
+     "TechRadar | the technology experts"
+    ],
+    "https://www.espn.com": [
+     523.5,
+     1587.5999999998603,
+     "ESPN - Serving Sports Fans. Anytime. Anywhere."
+    ],
+    "https://www.weather.com": [
+     595.8000000000466,
+     3102.6999999999534,
+     "National and Local Weather Radar, Daily Forecast, Hurricane and information from The Weather Channel and weather.com"
+    ],
+    "https://www.independent.co.uk": [
+     581.1000000000931,
+     2922.600000000093,
+     "The Independent | Latest news and features from US, UK and worldwide"
+    ],
+    "https://www.hurriyet.com.tr": [
+     1542.6000000000931,
+     4011.1999999999534,
+     "H\u00fcrriyet - Haber, Son Dakika Haberler, G\u00fcncel Gazete Haberleri"
+    ],
+    "https://www.sozcu.com.tr": [
+     434,
+     3209.399999999907,
+     "S\u00f6zc\u00fc Gazetesi - Haberler, son dakika haberleri, g\u00fcncel haber, k\u00f6\u015fe yaz\u0131lar\u0131"
+    ],
+    "https://en.wikipedia.org/wiki/Web_browser": [
+     270.69999999995343,
+     475.5,
+     "Web browser - Wikipedia"
+    ],
+    "https://github.com/trending": [
+     2106.4000000001397,
+     2272.8000000000466,
+     "Trending repositories on GitHub today \u00b7 GitHub"
+    ],
+    "https://www.imdb.com": [
+     1139.4000000001397,
+     4769.90000000014,
+     "IMDb: Ratings, Reviews, and Where to Watch the Best Movies & TV Shows"
+    ]
+   }
+  },
+  {
+   "browser": "Chrome",
+   "version": "Chrome/159.0.8154.59",
+   "memory_mb": 4150,
+   "processes": 103,
+   "data_mb": 259.9,
+   "connections": 3815,
+   "ad_connections": 2865,
+   "ad_hosts": 614,
+   "loads": {
+    "https://www.cnn.com": [
+     1076.3999999999069,
+     1925.2999999998137,
+     "Breaking News, Latest News and Videos | CNN"
+    ],
+    "https://www.theguardian.com/international": [
+     516.4000000001397,
+     734.3000000000466,
+     "Latest news, sport and opinion from the Guardian"
+    ],
+    "https://www.dailymail.co.uk": [
+     3022.600000000093,
+     3496.100000000093,
+     "US Home | Daily Mail Online"
+    ],
+    "https://www.forbes.com": [
+     393.29999999981374,
+     6390.899999999907,
+     "Forbes"
+    ],
+    "https://www.cnet.com": [
+     548.8000000000466,
+     623.8000000000466,
+     "CNET: Product reviews, advice, how-tos and the latest news - CNET"
+    ],
+    "https://www.theverge.com": [
+     776.3000000000466,
+     4713.5,
+     "The Verge"
+    ],
+    "https://www.techradar.com": [
+     765.9000000001397,
+     3714.3000000000466,
+     "TechRadar | the technology experts"
+    ],
+    "https://www.espn.com": [
+     395.39999999990687,
+     2286.6999999999534,
+     "ESPN - Serving Sports Fans. Anytime. Anywhere."
+    ],
+    "https://www.weather.com": [
+     600.7999999998137,
+     18379,
+     "National and Local Weather Radar, Daily Forecast, Hurricane and information from The Weather Channel and weather.com"
+    ],
+    "https://www.independent.co.uk": [
+     735.6000000000931,
+     8542.899999999907,
+     "The Independent | Latest news and features from US, UK and worldwide"
+    ],
+    "https://www.hurriyet.com.tr": [
+     1315.3000000000466,
+     3952.8000000000466,
+     "H\u00fcrriyet - Haber, Son Dakika Haberler, G\u00fcncel Gazete Haberleri"
+    ],
+    "https://www.sozcu.com.tr": [
+     582.1999999999534,
+     4782.5,
+     "S\u00f6zc\u00fc Gazetesi - Haberler, son dakika haberleri, g\u00fcncel haber, k\u00f6\u015fe yaz\u0131lar\u0131"
+    ],
+    "https://en.wikipedia.org/wiki/Web_browser": [
+     240.0999999998603,
+     241.5999999998603,
+     "Web browser - Wikipedia"
+    ],
+    "https://github.com/trending": [
+     380.19999999995343,
+     646,
+     "Trending repositories on GitHub today \u00b7 GitHub"
+    ],
+    "https://www.imdb.com": [
+     1168.3999999999069,
+     2628.899999999907,
+     "IMDb: Ratings, Reviews, and Where to Watch the Best Movies & TV Shows"
+    ]
+   }
+  },
+  {
+   "browser": "Edge",
+   "version": "Edg/159.0.4402.55",
+   "memory_mb": 3782,
+   "processes": 80,
+   "data_mb": 168.1,
+   "connections": 3239,
+   "ad_connections": 2357,
+   "ad_hosts": 483,
+   "loads": {
+    "https://www.cnn.com": [
+     1149.5,
+     1975,
+     "Breaking News, Latest News and Videos | CNN"
+    ],
+    "https://www.theguardian.com/international": [
+     357.70000000018626,
+     2038.3000000000466,
+     "Latest news, sport and opinion from the Guardian"
+    ],
+    "https://www.dailymail.co.uk": [
+     3382.8000000000466,
+     4010.100000000093,
+     "US Home | Daily Mail Online"
+    ],
+    "https://www.forbes.com": [
+     388.10000000009313,
+     3379,
+     "Forbes"
+    ],
+    "https://www.cnet.com": [
+     565.5999999998603,
+     678.1999999999534,
+     "CNET: Product reviews, advice, how-tos and the latest news - CNET"
+    ],
+    "https://www.theverge.com": [
+     819.8000000000466,
+     2998.4000000001397,
+     "The Verge"
+    ],
+    "https://www.techradar.com": [
+     906.5,
+     5511.699999999953,
+     "TechRadar | the technology experts"
+    ],
+    "https://www.espn.com": [
+     586.3999999999069,
+     1580.0999999998603,
+     "ESPN - Serving Sports Fans. Anytime. Anywhere."
+    ],
+    "https://www.weather.com": [
+     822.5,
+     5203.699999999953,
+     "National and Local Weather Radar, Daily Forecast, Hurricane and information from The Weather Channel and weather.com"
+    ],
+    "https://www.independent.co.uk": [
+     533.5,
+     2414.3000000000466,
+     "The Independent | Latest news and features from US, UK and worldwide"
+    ],
+    "https://www.hurriyet.com.tr": [
+     1432,
+     5941.5,
+     "H\u00fcrriyet - Haber, Son Dakika Haberler, G\u00fcncel Gazete Haberleri"
+    ],
+    "https://www.sozcu.com.tr": [
+     715.7999999998137,
+     8284.699999999953,
+     "S\u00f6zc\u00fc Gazetesi - Haberler, son dakika haberleri, g\u00fcncel haber, k\u00f6\u015fe yaz\u0131lar\u0131"
+    ],
+    "https://en.wikipedia.org/wiki/Web_browser": [
+     224.5,
+     287.9000000001397,
+     "Web browser - Wikipedia"
+    ],
+    "https://github.com/trending": [
+     1702.1000000000931,
+     1888.9000000001397,
+     "Trending repositories on GitHub today \u00b7 GitHub"
+    ],
+    "https://www.imdb.com": [
+     1091.5,
+     5324.100000000093,
+     "IMDb: Ratings, Reviews, and Where to Watch the Best Movies & TV Shows"
+    ]
+   }
+  },
+  {
+   "browser": "Ferrow",
+   "version": "0.0.40-beta",
+   "memory_mb": 3035,
+   "processes": 44,
+   "data_mb": 112.1,
+   "connections": 591,
+   "ad_connections": 54,
+   "ad_hosts": 36,
+   "loads": {
+    "https://www.cnn.com": [
+     1042.1999999999534,
+     1946.9000000001397,
+     "Breaking News, Latest News and Videos | CNN"
+    ],
+    "https://www.theguardian.com/international": [
+     998.3999999999069,
+     1450.5999999998603,
+     "Latest news, sport and opinion from the Guardian"
+    ],
+    "https://www.dailymail.co.uk": [
+     3782.1999999999534,
+     4681.300000000047,
+     "US Home | Daily Mail Online"
+    ],
+    "https://www.forbes.com": [
+     538.4000000001397,
+     2258.8000000000466,
+     "Forbes"
+    ],
+    "https://www.cnet.com": [
+     477.20000000018626,
+     786.6000000000931,
+     "CNET: Product reviews, advice, how-tos and the latest news - CNET"
+    ],
+    "https://www.theverge.com": [
+     1118.2000000001863,
+     2119.9000000001397,
+     "The Verge"
+    ],
+    "https://www.techradar.com": [
+     1041.3000000000466,
+     2479.600000000093,
+     "TechRadar | the technology experts"
+    ],
+    "https://www.espn.com": [
+     822.1999999999534,
+     1396.6999999999534,
+     "ESPN - Serving Sports Fans. Anytime. Anywhere."
+    ],
+    "https://www.weather.com": [
+     484.69999999995343,
+     848.8999999999069,
+     "National and Local Weather Radar, Daily Forecast, Hurricane and information from The Weather Channel and weather.com"
+    ],
+    "https://www.independent.co.uk": [
+     917.2999999998137,
+     1661.5,
+     "The Independent | Latest news and features from US, UK and worldwide"
+    ],
+    "https://www.hurriyet.com.tr": [
+     1245.1999999999534,
+     1938,
+     "H\u00fcrriyet - Haber, Son Dakika Haberler, G\u00fcncel Gazete Haberleri"
+    ],
+    "https://www.sozcu.com.tr": [
+     435.80000000004657,
+     761.6999999999534,
+     "S\u00f6zc\u00fc Gazetesi - Haberler, son dakika haberleri, g\u00fcncel haber, k\u00f6\u015fe yaz\u0131lar\u0131"
+    ],
+    "https://en.wikipedia.org/wiki/Web_browser": [
+     233,
+     437.5,
+     "Web browser - Wikipedia"
+    ],
+    "https://github.com/trending": [
+     1656.8000000000466,
+     1717.1999999999534,
+     "Trending repositories on GitHub today \u00b7 GitHub"
+    ],
+    "https://www.imdb.com": [
+     1204.1000000000931,
+     1212.3999999999069,
+     "IMDb: Ratings, Reviews, and Where to Watch the Best Movies & TV Shows"
+    ]
+   }
+  },
+  {
+   "browser": "Edge",
+   "version": "Edg/159.0.4402.55",
+   "memory_mb": 3801,
+   "processes": 81,
+   "data_mb": 219.8,
+   "connections": 3572,
+   "ad_connections": 2653,
+   "ad_hosts": 512,
+   "loads": {
+    "https://www.cnn.com": [
+     1127.3999999999069,
+     1854.5,
+     "Breaking News, Latest News and Videos | CNN"
+    ],
+    "https://www.theguardian.com/international": [
+     479.69999999995343,
+     1996.5999999998603,
+     "Latest news, sport and opinion from the Guardian"
+    ],
+    "https://www.dailymail.co.uk": [
+     2964.5,
+     6215.40000000014,
+     "US Home | Daily Mail Online"
+    ],
+    "https://www.forbes.com": [
+     426.0999999998603,
+     3249.6999999999534,
+     "Forbes"
+    ],
+    "https://www.cnet.com": [
+     513.2000000001863,
+     608.2000000001863,
+     "CNET: Product reviews, advice, how-tos and the latest news - CNET"
+    ],
+    "https://www.theverge.com": [
+     782,
+     2843.5,
+     "The Verge"
+    ],
+    "https://www.techradar.com": [
+     747.5,
+     5040.699999999953,
+     "TechRadar | the technology experts"
+    ],
+    "https://www.espn.com": [
+     521.7999999998137,
+     1592.5999999998603,
+     "ESPN - Serving Sports Fans. Anytime. Anywhere."
+    ],
+    "https://www.weather.com": [
+     977.3000000000466,
+     3735.0999999998603,
+     "National and Local Weather Radar, Daily Forecast, Hurricane and information from The Weather Channel and weather.com"
+    ],
+    "https://www.independent.co.uk": [
+     755.3999999999069,
+     3295.2999999998137,
+     "The Independent | Latest news and features from US, UK and worldwide"
+    ],
+    "https://www.hurriyet.com.tr": [
+     1663.3999999999069,
+     3931.100000000093,
+     "H\u00fcrriyet - Haber, Son Dakika Haberler, G\u00fcncel Gazete Haberleri"
+    ],
+    "https://www.sozcu.com.tr": [
+     710.8999999999069,
+     4505.699999999953,
+     "S\u00f6zc\u00fc Gazetesi - Haberler, son dakika haberleri, g\u00fcncel haber, k\u00f6\u015fe yaz\u0131lar\u0131"
+    ],
+    "https://en.wikipedia.org/wiki/Web_browser": [
+     236.1999999997206,
+     296.60000000009313,
+     "Web browser - Wikipedia"
+    ],
+    "https://github.com/trending": [
+     722.2000000001863,
+     753.2000000001863,
+     "Trending repositories on GitHub today \u00b7 GitHub"
+    ],
+    "https://www.imdb.com": [
+     1142,
+     4651.300000000279,
+     "IMDb: Ratings, Reviews, and Where to Watch the Best Movies & TV Shows"
+    ]
+   }
+  },
+  {
+   "browser": "Ferrow",
+   "version": "0.0.40-beta",
+   "memory_mb": 2970,
+   "processes": 44,
+   "data_mb": 116.2,
+   "connections": 592,
+   "ad_connections": 55,
+   "ad_hosts": 36,
+   "loads": {
+    "https://www.cnn.com": [
+     1035.2999999998137,
+     1917.1000000000931,
+     "Breaking News, Latest News and Videos | CNN"
+    ],
+    "https://www.theguardian.com/international": [
+     557.6000000000931,
+     927,
+     "Latest news, sport and opinion from the Guardian"
+    ],
+    "https://www.dailymail.co.uk": [
+     3682.600000000093,
+     4591.299999999814,
+     "US Home | Daily Mail Online"
+    ],
+    "https://www.forbes.com": [
+     566.2999999998137,
+     2437,
+     "Forbes"
+    ],
+    "https://www.cnet.com": [
+     502.10000000009313,
+     797.1000000000931,
+     "CNET: Product reviews, advice, how-tos and the latest news - CNET"
+    ],
+    "https://www.theverge.com": [
+     1183.3000000002794,
+     1187.3000000002794,
+     "The Verge"
+    ],
+    "https://www.techradar.com": [
+     1047.6000000000931,
+     2407.7999999998137,
+     "TechRadar | the technology experts"
+    ],
+    "https://www.espn.com": [
+     582.6999999997206,
+     955,
+     "ESPN - Serving Sports Fans. Anytime. Anywhere."
+    ],
+    "https://www.weather.com": [
+     514.6999999997206,
+     882.7999999998137,
+     "National and Local Weather Radar, Daily Forecast, Hurricane and information from The Weather Channel and weather.com"
+    ],
+    "https://www.independent.co.uk": [
+     683,
+     1481.6000000000931,
+     "The Independent | Latest news and features from US, UK and worldwide"
+    ],
+    "https://www.hurriyet.com.tr": [
+     1272.6000000000931,
+     2078.5,
+     "H\u00fcrriyet - Haber, Son Dakika Haberler, G\u00fcncel Gazete Haberleri"
+    ],
+    "https://www.sozcu.com.tr": [
+     675.2999999998137,
+     896.6999999997206,
+     "S\u00f6zc\u00fc Gazetesi - Haberler, son dakika haberleri, g\u00fcncel haber, k\u00f6\u015fe yaz\u0131lar\u0131"
+    ],
+    "https://en.wikipedia.org/wiki/Web_browser": [
+     223.60000000009313,
+     314.90000000037253,
+     "Web browser - Wikipedia"
+    ],
+    "https://github.com/trending": [
+     1448.8000000002794,
+     1698.7000000001863,
+     "Trending repositories on GitHub today \u00b7 GitHub"
+    ],
+    "https://www.imdb.com": [
+     1228.8999999999069,
+     1237.6000000000931,
+     "IMDb: Ratings, Reviews, and Where to Watch the Best Movies & TV Shows"
+    ]
+   }
+  },
+  {
+   "browser": "Chrome",
+   "version": "Chrome/159.0.8154.59",
+   "memory_mb": 4166,
+   "processes": 106,
+   "data_mb": 286.3,
+   "connections": 4058,
+   "ad_connections": 3065,
+   "ad_hosts": 643,
+   "loads": {
+    "https://www.cnn.com": [
+     1276.8999999999069,
+     2087.399999999907,
+     "Breaking News, Latest News and Videos | CNN"
+    ],
+    "https://www.theguardian.com/international": [
+     445,
+     669.7999999998137,
+     "Latest news, sport and opinion from the Guardian"
+    ],
+    "https://www.dailymail.co.uk": [
+     2444.0999999996275,
+     7659.399999999907,
+     "US Home | Daily Mail Online"
+    ],
+    "https://www.forbes.com": [
+     492.10000000009313,
+     6215.100000000093,
+     "Forbes"
+    ],
+    "https://www.cnet.com": [
+     533.1000000000931,
+     603.3000000002794,
+     "CNET: Product reviews, advice, how-tos and the latest news - CNET"
+    ],
+    "https://www.theverge.com": [
+     772.4000000003725,
+     6040.700000000186,
+     "The Verge"
+    ],
+    "https://www.techradar.com": [
+     818.6000000000931,
+     3556.600000000093,
+     "TechRadar | the technology experts"
+    ],
+    "https://www.espn.com": [
+     437.79999999981374,
+     1398.7999999998137,
+     "ESPN - Serving Sports Fans. Anytime. Anywhere."
+    ],
+    "https://www.weather.com": [
+     857.7999999998137,
+     18140,
+     "National and Local Weather Radar, Daily Forecast, Hurricane and information from The Weather Channel and weather.com"
+    ],
+    "https://www.independent.co.uk": [
+     498.6999999997206,
+     6073.199999999721,
+     "The Independent | Latest news and features from US, UK and worldwide"
+    ],
+    "https://www.hurriyet.com.tr": [
+     1291.1000000000931,
+     32062.69999999972,
+     "H\u00fcrriyet - Haber, Son Dakika Haberler, G\u00fcncel Gazete Haberleri"
+    ],
+    "https://www.sozcu.com.tr": [
+     665.7999999998137,
+     5316,
+     "S\u00f6zc\u00fc Gazetesi - Haberler, son dakika haberleri, g\u00fcncel haber, k\u00f6\u015fe yaz\u0131lar\u0131"
+    ],
+    "https://en.wikipedia.org/wiki/Web_browser": [
+     231.79999999981374,
+     296.60000000009313,
+     "Web browser - Wikipedia"
+    ],
+    "https://github.com/trending": [
+     1408.8000000002794,
+     1577.8999999999069,
+     "Trending repositories on GitHub today \u00b7 GitHub"
+    ],
+    "https://www.imdb.com": [
+     1094.2999999998137,
+     2636.2000000001863,
+     "IMDb: Ratings, Reviews, and Where to Watch the Best Movies & TV Shows"
+    ]
+   }
+  }
+ ]
+}

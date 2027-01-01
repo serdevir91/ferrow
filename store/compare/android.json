@@ -1,0 +1,49 @@
+{
+ "date": "2027-01-01",
+ "android": 16,
+ "pages": 15,
+ "rounds": 3,
+ "note": "scripts: same pages as scripts/bench_windows.py, 12 s each, Ferrow 0.0.40 with its blocker on and off; runs in which another app came to the front and not all pages opened were repeated",
+ "on": {
+  "data_mb": 82,
+  "pss_mb": 1147,
+  "blocked": 277
+ },
+ "off": {
+  "data_mb": 115,
+  "pss_mb": 1871
+ },
+ "runs": {
+  "on": [
+   [
+    81,
+    1147,
+    276
+   ],
+   [
+    82,
+    1185,
+    278
+   ],
+   [
+    90,
+    1147,
+    277
+   ]
+  ],
+  "off": [
+   [
+    121,
+    1847
+   ],
+   [
+    114,
+    1871
+   ],
+   [
+    115,
+    1897
+   ]
+  ]
+ }
+}
