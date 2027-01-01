@@ -10,7 +10,7 @@ Writes bench.json. Needs psutil and websocket-client. Workflow: bench.yml.
 """
 import json, os, re, shutil, socket, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 from pathlib import Path
-import psutil, websocket
+import psutil, websocket, winreg, ctypes
 
 FERROW, LISTS = sys.argv[1], Path(sys.argv[2])
 ROUNDS = int(sys.argv[3]) if len(sys.argv) > 3 else 3
@@ -128,7 +128,7 @@ LOAD = "(()=>{const n=performance.getEntriesByType('navigation')[0];return n?JSO
 class Chromium:
     def __init__(self, exe, prof, proxy):
         self.port = free_port()
-        self.p = subprocess.Popen([exe, f"--user-data-dir={prof}", f"--proxy-server=127.0.0.1:{proxy}", f"--remote-debugging-port={self.port}", "--remote-allow-origins=*",
+        self.p = subprocess.Popen([exe, f"--user-data-dir={prof}", f"--remote-debugging-port={self.port}", "--remote-allow-origins=*",
                                    "--no-first-run", "--no-default-browser-check", "--window-size=1280,900", "about:blank"])
         self.pid = self.p.pid
         for _ in range(60):
@@ -159,7 +159,7 @@ class Chromium:
 
 class Ferrow:
     def __init__(self, exe, prof, proxy):
-        env = {**os.environ, "FERROW_DATA": str(prof), "CI": "1", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--proxy-server=127.0.0.1:{proxy}"}
+        env = {**os.environ, "FERROW_DATA": str(prof), "CI": "1"}
         self.p = subprocess.Popen([exe], env=env)
         self.pid = self.p.pid
         bridge = Path(prof) / "bridge.json"
@@ -196,9 +196,20 @@ class Ferrow:
         self.mcp.kill()
 
 
+def system_proxy(port):
+    """The same way for all of them: the proxy of the Windows settings."""
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Internet Settings", 0, winreg.KEY_SET_VALUE) as k:
+        winreg.SetValueEx(k, "ProxyServer", 0, winreg.REG_SZ, f"127.0.0.1:{port}")
+        winreg.SetValueEx(k, "ProxyOverride", 0, winreg.REG_SZ, "127.0.0.1;localhost;<local>")
+        winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, 1)
+    for option in (39, 37):  # settings changed, refresh
+        ctypes.windll.wininet.InternetSetOptionW(0, option, 0, 0)
+
+
 def run(name, make):
     prof = tempfile.mkdtemp(prefix="bench-")
     proxy = Proxy()
+    system_proxy(proxy.port)
     b = make(prof, proxy.port)
     time.sleep(12)  # first-start work of the browser itself is not counted
     with proxy.lock:
@@ -230,6 +241,8 @@ def run(name, make):
     time.sleep(3)
     shutil.rmtree(prof, ignore_errors=True)
     ads = [h for h in hosts if is_ad(h)]
+    if not hosts:
+        sys.exit(f"{name} did not use the proxy")
     r = {"browser": name, "version": b.version, "memory_mb": round(mem / 2**20), "processes": procs, "data_mb": round(down / 1e6, 1), "connections": len(hosts),
          "ad_connections": len(ads), "ad_hosts": len(set(ads)), "loads": loads}
     print(json.dumps({k: v for k, v in r.items() if k != "loads"}), "loaded", sum(bool(v and v[1]) for v in loads.values()), "of", len(PAGES), flush=True)
