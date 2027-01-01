@@ -2513,6 +2513,10 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
         if (!inPip && video.active) { video.onFocus(true); if (!inBackground && fullW > 0) video.orient(fullW, fullH) }
     }
 
+    /** The page a download came from. [pageUrl] is no help: onPageStarted runs for the address of the download too. */
+    private fun downloadPage(tab: Tab, v: WebView, url: String): String? =
+        sequenceOf(v.copyBackForwardList().currentItem?.url, tabs.firstOrNull { tab.opener != 0L && it.id == tab.opener }?.view?.copyBackForwardList()?.currentItem?.url, pageUrl[v]).firstOrNull { WebRules.isWeb(it) && it != url }
+
     /**
      * A download does not change the page, but the tab was pointed at the file's URL. Never leave it
      * there: a restored or woken tab would start the download again. A tab opened only for the file closes.
@@ -2567,11 +2571,11 @@ open class MainActivity : Activity(), TabHost, PanelHost, HomeHost, ExtRuntime.H
             }
             if (p.pdfViewer && (url.startsWith("http://") || url.startsWith("https://")) && PdfActivity.isPdf(url, mime, disposition)) {
                 if (waitUntilShown(tab, this)) return@setDownloadListener
-                openPdf(url, ua, disposition, pageUrl[this])
+                openPdf(url, ua, disposition, downloadPage(tab, this, url))
                 afterDownload(tab, this, url)
                 return@setDownloadListener
             }
-            val page = pageUrl[this]
+            val page = downloadPage(tab, this, url)
             val save = {
                 if (Torrents.isFile(url, Downloads.fileName(url, disposition, mime), mime)) Torrents.fetch(this@MainActivity, url, ua, page) { Downloads.start(this@MainActivity, this, url, ua, disposition, mime, page) }
                 else Downloads.start(this@MainActivity, this, url, ua, disposition, mime, page)
