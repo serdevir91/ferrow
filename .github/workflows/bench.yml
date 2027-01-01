@@ -1,0 +1,46 @@
+name: bench
+# Memory, data, ad connections and load time of Ferrow next to the browsers of a clean Windows runner
+# (scripts/bench_windows.py). Source of the numbers in the store images.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (drafts work too)
+        required: true
+      rounds:
+        description: Rounds per browser
+        default: "3"
+permissions:
+  contents: write  # needed to see draft releases
+jobs:
+  bench:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download portable zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        shell: pwsh
+        run: |
+          $rels = gh api "repos/${{ github.repository }}/releases?per_page=30" | ConvertFrom-Json
+          $rel = $rels | Where-Object { $_.tag_name -eq $env:TAG } | Select-Object -First 1
+          if (-not $rel) { throw "release not found" }
+          $asset = $rel.assets | Where-Object { $_.name -like '*-windows-x64.zip' } | Select-Object -First 1
+          New-Item -ItemType Directory dl | Out-Null
+          Invoke-WebRequest -Uri $asset.url -OutFile dl\portable.zip -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/octet-stream' }
+          Expand-Archive dl\portable.zip dl\x
+      - name: Compare
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+        shell: pwsh
+        run: |
+          pip install -q psutil websocket-client
+          $d = (Get-ChildItem dl\x -Directory | Select-Object -First 1).FullName
+          python scripts/bench_windows.py "$d\ferrow.exe" "$d\lists" $env:ROUNDS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench
+          path: bench.json

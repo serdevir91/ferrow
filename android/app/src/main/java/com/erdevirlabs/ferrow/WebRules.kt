@@ -215,6 +215,29 @@ object WebRules {
         return n
     }
 
+    private val PAGES = setOf("html", "htm", "xhtml", "xht", "shtml", "mht", "mhtml", "php", "asp", "aspx", "jsp", "jspx", "do", "cgi", "pl", "cfm")
+
+    /** Is an answer of this type suspicious for a download of this name? Endings of scripts tell nothing. Same rules as core `names_a_file`. */
+    fun pageInsteadOfFile(contentType: String?, name: String): Boolean {
+        val type = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+        if (type != "text/html" && type != "application/xhtml+xml") return false
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return name.lastIndexOf('.') > 0 && ext.length in 1..8 && ext.all { it in 'a'..'z' || it in '0'..'9' } && ext !in PAGES
+    }
+
+    /** Do these first bytes of a body start a web page? */
+    fun startsPage(head: ByteArray): Boolean {
+        val s = String(head, Charsets.ISO_8859_1).removePrefix("\u00EF\u00BB\u00BF").trimStart().lowercase(Locale.ROOT)
+        return listOf("<!doctype html", "<html", "<head", "<body", "<title", "<meta", "<script", "<!--").any { s.startsWith(it) }
+    }
+
+    /** Reads a page to its end (at most 2 MB): some servers forget the visit when the connection closes early. */
+    fun drain(s: java.io.InputStream) {
+        val b = ByteArray(16 * 1024)
+        var left = 2 shl 20
+        while (left > 0) { val n = s.read(b); if (n < 0) return; left -= n }
+    }
+
     private val PACKAGES = setOf("apk", "apks", "xapk", "apkm", "aab")
 
     /** Files that install software when opened. */

@@ -209,13 +209,20 @@ object Torrents {
         val app = act.applicationContext
         Downloads.toast(app, "Opening torrent…")
         thread(name = "torrent-file", isDaemon = true) {
-            val f = try { get(url, ua, referer)?.let { put(app, it) } } catch (e: Exception) { null }
             // The first byte of every torrent file: a dictionary.
-            val ok = f != null && f.inputStream().use { it.read() } == 'd'.code
+            fun load(): File? {
+                val f = try { get(url, ua, referer)?.let { put(app, it) } } catch (e: Exception) { null } ?: return null
+                return if (f.inputStream().use { it.read() } == 'd'.code) f else { f.delete(); null }
+            }
+            // One-time links: the WebView used the first one, a new visit of the page allows the file again.
+            val f = load() ?: referer?.takeIf { it.startsWith("http") && WebRules.parse(it)?.origin == WebRules.parse(url)?.origin }?.let { page ->
+                try { get(page, ua, null)?.use { WebRules.drain(it) } } catch (e: Exception) {}
+                load()
+            }
             act.runOnUiThread {
                 if (act.isFinishing) { f?.delete(); return@runOnUiThread }
-                if (ok) open(act, Intent(act, TorrentActivity::class.java).putExtra(EXTRA_FILE, f!!.name), Profile.incognitoProcess)
-                else { f?.delete(); plain() }
+                if (f != null) open(act, Intent(act, TorrentActivity::class.java).putExtra(EXTRA_FILE, f.name), Profile.incognitoProcess)
+                else plain()
             }
         }
     }

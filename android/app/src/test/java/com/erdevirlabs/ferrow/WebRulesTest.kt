@@ -119,6 +119,18 @@ class WebRulesTest {
         assertFalse(WebRules.isAppPackage("apk.pdf", "application/pdf"))
     }
 
+    @Test fun pagesInsteadOfFiles() {
+        assertTrue(WebRules.pageInsteadOfFile("text/html; charset=utf-8", "a b.torrent"))
+        assertTrue(WebRules.pageInsteadOfFile("application/xhtml+xml", "x.ZIP"))
+        assertFalse(WebRules.pageInsteadOfFile("application/force-download", "a.torrent"))
+        assertFalse(WebRules.pageInsteadOfFile(null, "a.torrent"))
+        for (n in listOf("page.html", "download.php", "download", ".zip", "Mr. Long title here")) assertFalse(n, WebRules.pageInsteadOfFile("text/html", n))
+        assertTrue(WebRules.startsPage("\u00EF\u00BB\u00BF \n<!DOCTYPE HTML>".toByteArray(Charsets.ISO_8859_1)))
+        assertTrue(WebRules.startsPage("<Html lang=en>".toByteArray()))
+        assertFalse(WebRules.startsPage("d8:announce30:".toByteArray()))
+        assertFalse(WebRules.startsPage(ByteArray(0)))
+    }
+
     @Test fun scriptSources() {
         assertEquals("greasyfork.org/scripts/12", WebRules.scriptSource("https://update.greasyfork.org/scripts/12/Name%20A.user.js"))
         assertEquals("greasyfork.org/scripts/12", WebRules.scriptSource("https://greasyfork.org/scripts/12-name/code/x.user.js?v=2"))

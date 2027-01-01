@@ -27,7 +27,7 @@
   "open source",
   "tracker blocker"
  ],
- "release_notes": "Downloads that stop getting data now reconnect by themselves instead of waiting for a pause and resume.",
+ "release_notes": "Torrent files and other downloads from sites with one-time links are now saved correctly. Before, Ferrow could save a web page under the name of the file.",
  "copyright": "© 2026 Erdevir Labs",
  "privacy_policy_url": "https://erdevirlabs.com/ferrow/privacy.html",
  "website": "https://erdevirlabs.com/ferrow/",

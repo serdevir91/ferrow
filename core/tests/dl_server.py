@@ -8,6 +8,10 @@ mode: range   = Range + If-Range support, strong ETag
       crawl   = like range, but the first 4 connections send only 1 KB per second after 400 KB
       outage  = like range, but 1 s after the first request every connection breaks for 45 s
       few     = like range, but only 2 connections are served at a time, the others get no answer
+      once    = like norange, but the file is sent once per visit of /page.html, else a redirect to
+                /again.html, which does not count as a visit ("oncer": it does)
+      page    = every file is answered with a web page
+      label   = like norange, but the file is labelled text/html
 ?cd=1 adds a Content-Disposition with an RFC 5987 file name; ?attach=1 a plain attachment;
 /page.html sets a cookie and navigates to /big.bin?attach=1 (manual WebView check).
 Every request is logged as one JSON line: t, path, range, if_range, cookie, ua, status.
@@ -25,6 +29,8 @@ ROOT, PORT_FILE, LOG_FILE, MODE, RATE = sys.argv[1], sys.argv[2], sys.argv[3], s
 LOCK = threading.Lock()
 COUNT = [0]
 FIRST = [0.0]
+VISITS = [0]
+WHOLE = ("norange", "once", "oncer", "label")
 SLOTS = threading.Semaphore(2)
 STALL_AT = 400 * 1024
 
@@ -70,6 +76,7 @@ class H(BaseHTTPRequestHandler):
             body = (b"<!doctype html><title>dl test</title><p>Downloading...</p>"
                     b"<a id=a href='/big.bin?attach=1'>file</a>"
                     b"<script>setTimeout(()=>{location.href='/big.bin?attach=1'},800)</script>")
+            VISITS[0] = 1
             entry["status"] = 200
             log(entry)
             self.send_response(200)
@@ -79,6 +86,27 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if u.path == "/again.html" or MODE == "page":
+            VISITS[0] = int(MODE == "oncer")
+            body = b"<!DOCTYPE html>\n<html lang=en><title>Click download again</title></html>"
+            entry["status"] = 200
+            log(entry)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if MODE in ("once", "oncer"):
+            if not VISITS[0]:
+                entry["status"] = 302
+                log(entry)
+                self.send_response(302)
+                self.send_header("Location", "../again.html")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            VISITS[0] = 0
         if MODE == "429" and n <= 2:
             entry["status"] = 429
             log(entry)
@@ -98,7 +126,7 @@ class H(BaseHTTPRequestHandler):
         size = os.path.getsize(path)
         etag = '"v1-%d"' % size
         start, end, status = 0, size - 1, 200
-        if MODE != "norange" and rng and rng.startswith("bytes=") and (ifr is None or ifr == etag):
+        if MODE not in WHOLE and rng and rng.startswith("bytes=") and (ifr is None or ifr == etag):
             a, _, b = rng[6:].partition("-")
             start = int(a)
             end = min(int(b), size - 1) if b else size - 1
@@ -114,9 +142,9 @@ class H(BaseHTTPRequestHandler):
         entry["status"] = status
         log(entry)
         self.send_response(status)
-        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Type", "text/html" if MODE == "label" else "application/octet-stream")
         self.send_header("Content-Length", str(end - start + 1))
-        if MODE != "norange":
+        if MODE not in WHOLE:
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("ETag", etag)
         if status == 206:

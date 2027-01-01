@@ -746,6 +746,21 @@ object Downloads {
                 c = ask()
                 code = c.responseCode
             }
+            // A used one-time link (the WebView's own request was the first) or an ended session: a page instead of
+            // the file. Its page is opened once more, as on a reload; a page is never saved as the file.
+            var reopened = false
+            while (isPage(c)) {
+                val head = ByteArray(1024)
+                var n = 0
+                try { c.inputStream.let { s -> while (n < head.size) { val k = s.read(head, n, head.size - n); if (k < 0) break; n += k } } }
+                finally { conns.remove(c); c.disconnect() }
+                if (!WebRules.startsPage(head.copyOf(n))) labelled = true // a file with the wrong label
+                else if (reopened) throw Final("The site sent a web page instead of the file")
+                else { reopened = true; openPageAgain() }
+                if (stopReason != 0) throw Halt()
+                c = ask()
+                code = c.responseCode
+            }
             when (code) {
                 206 -> {
                     d.ranges = true
@@ -825,7 +840,7 @@ object Downloads {
                                     val cr = contentRange(c)
                                     if (cr == null || cr.first != s.pos || (d.total >= 0 && cr.third >= 0 && cr.third != d.total)) { signal(r, RESTART); return }
                                 }
-                                code == 200 -> if (!(s.pos == 0L && synchronized(d.segs) { d.segs.size } == 1)) { signal(r, RESTART); return }
+                                code == 200 -> if (!(s.pos == 0L && synchronized(d.segs) { d.segs.size } == 1) || isPage(c)) { signal(r, RESTART); return }
                                 code == 416 -> { signal(r, RESTART); return }
                                 extra && (code == 403 || code == 429 || code == 503) -> { signal(r, FALLBACK); return }
                                 // Busy or flaky server: retried with backoff below, not a hard failure.
@@ -881,6 +896,22 @@ object Downloads {
             }
         }
 
+        /** The server calls this file a web page, but it is none. */
+        @Volatile private var labelled = false
+
+        private fun isPage(c: HttpURLConnection) = !labelled && c.responseCode == 200 && dispositionName(c.getHeaderField("Content-Disposition")) == null &&
+            WebRules.pageInsteadOfFile(c.contentType, d.name)
+
+        private fun openPageAgain() {
+            val at = WebRules.parse(d.referer) ?: return
+            if (at.origin != WebRules.parse(d.url)?.origin) return
+            try {
+                val c = connect(null, null, d.referer)
+                conns.add(c)
+                try { c.inputStream.use { WebRules.drain(it) } } finally { conns.remove(c); c.disconnect() }
+            } catch (e: IOException) { if (stopReason != 0) throw e }
+        }
+
         private fun ifRange(): String? = when {
             d.etag.isNotEmpty() && !d.etag.startsWith("W/") -> d.etag
             d.lastMod.isNotEmpty() -> d.lastMod
@@ -891,8 +922,8 @@ object Downloads {
          * Opens [d.url] following up to 8 redirects (also between http and https). The cookie taken from the tab only goes to
          * the first address (or its https twin); other hops get what the cookie store has for them, when it is the right one.
          */
-        private fun connect(range: String?, ifRange: String?): HttpURLConnection {
-            var u = URL(d.url)
+        private fun connect(range: String?, ifRange: String?, address: String = d.url): HttpURLConnection {
+            var u = URL(address)
             val first = WebRules.parse(d.url)
             var hops = 0
             while (true) {

@@ -383,3 +383,44 @@ fn pause_resume_cancel_retry() {
     assert!(out.join("p.bin").exists() && out.join("later.bin").exists());
     let _ = std::fs::remove_dir_all(&w);
 }
+
+/// Sites with one-time links: the webview's own request used the link up, so the engine gets a web page.
+/// It opens the page of the link again and then gets the file; a web page is never saved as the file.
+#[test]
+fn used_one_time_links() {
+    use ferrow_core::download::{Config, Manager, Request, Status};
+    unsafe { std::env::set_var("NO_PROXY", "*") };
+    // mode, with the page's address, finished?
+    for (mode, page, ok) in [("once", true, true), ("oncer", false, true), ("once", false, false), ("page", true, false), ("label", true, true)] {
+        let w = temp(&format!("once-{mode}-{page}"));
+        let (root, out, state) = (w.join("root"), w.join("out"), w.join("state"));
+        std::fs::create_dir_all(&root).unwrap();
+        let src = source(&root, "0a1b.torrent", 87_110);
+        let srv = server(&w, &root, mode, 4 * 1024 * 1024);
+        let base = format!("http://127.0.0.1:{}", srv.port);
+        let m = Manager::new(&state, Config { dir: out.clone(), connections: 4 });
+        let referer = if page { format!("{base}/page.html") } else { String::new() };
+        let id = m.add(Request { url: format!("{base}/0a1b.torrent"), referer, cookie: "sess=abc123".into(), name_hint: "Nice name.torrent".into(), ..Default::default() }).unwrap();
+        let t = Instant::now();
+        let it = loop {
+            let it = m.item(id).unwrap();
+            if matches!(it.status, Status::Done | Status::Failed) {
+                break it;
+            }
+            assert!(t.elapsed() < Duration::from_secs(20), "{mode}: no end");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(it.status == Status::Done, ok, "{mode} page {page}: {}", it.error);
+        if ok {
+            assert_eq!(sha256_file(&it.path).unwrap(), sha256_file(&src).unwrap(), "{mode}");
+        } else {
+            assert_eq!(it.error, "The site sent a web page instead of the file");
+            assert_eq!(std::fs::read_dir(&out).map(|d| d.count()).unwrap_or(0), 0, "{mode}: nothing saved");
+        }
+        if mode == "once" && page {
+            let visit = log_lines(&srv.log).into_iter().find(|e| e["path"] == "/page.html").unwrap();
+            assert_eq!(visit["cookie"], "sess=abc123", "the same session");
+        }
+        let _ = std::fs::remove_dir_all(&w);
+    }
+}

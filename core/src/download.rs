@@ -1005,9 +1005,18 @@ fn referer_for(referer: &str, url: &str) -> Option<String> {
 /// GET [`Meta::url`] with up to 8 redirects followed by hand (the cookie goes to the first host only).
 /// `stall` = how long the server may stay silent, before the answer and inside the body.
 fn request(inner: &Inner, e: &Entry, range: Option<&str>, if_range: Option<&str>, stall: Duration) -> Result<Resp, Step> {
-    let (url0, ua, cookie, referer) = {
+    let (url, referer) = {
         let m = e.meta.lock().unwrap();
-        (m.url.clone(), m.ua.clone(), m.cookie.clone(), m.referer.clone())
+        (m.url.clone(), m.referer.clone())
+    };
+    get(inner, e, url, &referer, range, if_range, stall)
+}
+
+/// [`request`] for any address; the cookie is the one of [`Meta::url`], so `url0` must be on its origin.
+fn get(inner: &Inner, e: &Entry, url0: String, referer: &str, range: Option<&str>, if_range: Option<&str>, stall: Duration) -> Result<Resp, Step> {
+    let (ua, cookie) = {
+        let m = e.meta.lock().unwrap();
+        (m.ua.clone(), m.cookie.clone())
     };
     let first_host = host_of(&url0).to_string();
     let first_https = url0.starts_with("https://");
@@ -1028,7 +1037,7 @@ fn request(inner: &Inner, e: &Entry, range: Option<&str>, if_range: Option<&str>
         if !cookie.is_empty() && host_of(&url) == first_host && (!first_https || url.starts_with("https://")) {
             rb = rb.header("Cookie", &cookie);
         }
-        if let Some(r) = referer_for(&referer, &url) {
+        if let Some(r) = referer_for(referer, &url) {
             rb = rb.header("Referer", r);
         }
         if let Some(r) = range {
@@ -1050,6 +1059,61 @@ fn request(inner: &Inner, e: &Entry, range: Option<&str>, if_range: Option<&str>
         return Ok(resp);
     }
     Err(Step::Fatal("Too many redirects".into()))
+}
+
+/// Does the file name belong to something that is not a web page? Endings of scripts tell nothing.
+fn names_a_file(name: &str) -> bool {
+    const PAGES: &[&str] = &["html", "htm", "xhtml", "xht", "shtml", "mht", "mhtml", "php", "asp", "aspx", "jsp", "jspx", "do", "cgi", "pl", "cfm"];
+    name.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty() && (1..=8).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric()) && !PAGES.contains(&ext.to_ascii_lowercase().as_str())
+    })
+}
+
+/// Do these first bytes of a body start a web page?
+fn starts_page(b: &[u8]) -> bool {
+    let b = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b).trim_ascii_start();
+    [&b"<!doctype html"[..], b"<html", b"<head", b"<body", b"<title", b"<meta", b"<script", b"<!--"].iter().any(|t| b.get(..t.len()).is_some_and(|h| h.eq_ignore_ascii_case(t)))
+}
+
+/// `None` = the server sent a web page where a file was expected (a used one-time link, an ended session).
+/// A file that is only labelled as a page passes: the first bytes decide, and they stay in the answer.
+fn not_a_page(e: &Entry, resp: Resp) -> Result<Option<Resp>, Step> {
+    let html = header(&resp, "Content-Type").is_some_and(|t| {
+        let t = t.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+        t == "text/html" || t == "application/xhtml+xml"
+    });
+    let named = header(&resp, "Content-Disposition").is_some_and(|d| disposition_name(&d).is_some());
+    let expected = {
+        let m = e.meta.lock().unwrap();
+        names_a_file(&m.name) || url_name(&m.url).is_some_and(|n| names_a_file(&n))
+    };
+    if resp.status().as_u16() != 200 || !html || named || !expected {
+        return Ok(Some(resp));
+    }
+    let (parts, body) = resp.into_parts();
+    let mut reader = body.into_reader();
+    let mut head = Vec::new();
+    Read::by_ref(&mut reader).take(1024).read_to_end(&mut head).map_err(|x| Step::Lost(format!("Network error: {x}")))?;
+    if starts_page(&head) {
+        return Ok(None);
+    }
+    Ok(Some(Resp::from_parts(parts, ureq::Body::builder().reader(std::io::Cursor::new(head).chain(reader)))))
+}
+
+/// Opens the page the download came from once more, as the browser does on a reload: sites with one-time
+/// links (the webview used the first one) then allow the file again. Errors do not matter here.
+fn open_page_again(inner: &Inner, e: &Entry) {
+    let (url, referer) = {
+        let m = e.meta.lock().unwrap();
+        (m.url.clone(), m.referer.clone())
+    };
+    if origin_of(&referer).is_none() || origin_of(&referer) != origin_of(&url) {
+        return;
+    }
+    if let Ok(r) = get(inner, e, referer, "", None, None, STALL_NO_RANGES) {
+        // To the end: some servers forget the visit when the connection closes early.
+        let _ = std::io::copy(&mut r.into_body().into_reader().take(2 << 20), &mut std::io::sink());
+    }
 }
 
 fn net_error(e: &ureq::Error) -> String {
@@ -1081,13 +1145,21 @@ fn backoff(attempt: u32) -> Duration {
 /// plans the segments and reserves the final name. Retries 408/429/5xx and network errors.
 fn probe(inner: &Inner, e: &Entry) -> Result<Resp, String> {
     let mut attempt = 0;
+    let mut reopened = false;
     let resp = loop {
-        let wait = match request(inner, e, Some("bytes=0-"), None, STALL_NO_RANGES) {
-            Ok(r) if is_retryable(r.status().as_u16()) => {
+        let answer = request(inner, e, Some("bytes=0-"), None, STALL_NO_RANGES).and_then(|r| not_a_page(e, r));
+        let wait = match answer {
+            Ok(None) if reopened => return Err("The site sent a web page instead of the file".into()),
+            Ok(None) => {
+                reopened = true;
+                open_page_again(inner, e);
+                continue;
+            }
+            Ok(Some(r)) if is_retryable(r.status().as_u16()) => {
                 let code = r.status().as_u16();
                 (format!("Server busy ({code})"), header(&r, "Retry-After").and_then(|h| retry_after(&h, SystemTime::now())))
             }
-            Ok(r) => break r,
+            Ok(Some(r)) => break r,
             Err(Step::Lost(msg)) => (msg, None),
             Err(Step::Fatal(m)) => return Err(m),
             Err(_) => return Err("Download failed".into()),
@@ -1187,7 +1259,7 @@ fn segment(inner: &Inner, e: &Entry, file: &File, s: &Seg, conn0: Option<Resp>, 
         let before = s.pos();
         let step = (|| -> Result<(), Step> {
             let checked = conn.is_some();
-            let resp = match conn.take() {
+            let mut resp = match conn.take() {
                 Some(r) => r,
                 None => {
                     let end = s.end();
@@ -1207,7 +1279,7 @@ fn segment(inner: &Inner, e: &Entry, file: &File, s: &Seg, conn0: Option<Resp>, 
                             _ => return Err(Step::Restart),
                         }
                     }
-                    200 if s.pos() == 0 && single => {}
+                    200 if s.pos() == 0 && single => resp = not_a_page(e, resp)?.ok_or(Step::Restart)?,
                     200 | 416 => return Err(Step::Restart),
                     403 if extra => return Err(Step::Fallback),
                     c if is_retryable(c) => {
