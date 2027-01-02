@@ -47,6 +47,8 @@ a{color:var(--accent)}
 .opt:first-of-type{border-top:0}
 h2[hidden]+.opt{padding-top:0}
 .opt:last-child{padding-bottom:2px}
+#ailist .opt:first-of-type{border-top:1px solid var(--line)}
+#aiterm code{overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .add button{margin:0}
 .opt>span{font-weight:500;flex:1 1 150px;min-width:0}
 .opt>span small{display:block;font-weight:400;color:var(--muted);font-size:13px}
@@ -237,7 +239,7 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
   <h2>AI agents</h2>
   <p>AI assistants can open tabs, read pages, click, type, choose files and take screenshots in Ferrow. They connect through MCP: no browser extension, nothing to pair. Ferrow starts by itself when an agent needs it, and an agent works in its own tab behind yours: your mouse and keyboard stay yours. Agents can read a PDF you have open. They never see incognito tabs or Ferrow's own pages and have no tool for saved passwords or the cookie store; they can read and use the pages you are signed in to. A mark in the toolbar shows when an agent is working.</p>
   <div class="opt"><span>Let AI agents use Ferrow<small>Off: every agent request is refused.</small></span><button id="aitoggle" class="ghost small">Turn off</button></div>
-  <div class="opt"><span>Connect all<small>Adds Ferrow to every assistant found on this computer. In a terminal: <code>ferrow --connect</code></small></span><button id="aiall" class="small">Connect all</button></div>
+  <div class="opt"><span>Connect all<small>Adds Ferrow to every assistant found on this computer. <span id="aiterm"></span></small></span><button id="aiall" class="small">Connect all</button></div>
   <div id="ailist"></div>
   <div class="opt"><span>Other assistants<small>MCP server entry for any client that reads <code>mcpServers</code>.</small></span><button class="ghost small" id="aicopy">Copy config</button></div>
   <pre id="aicfg"></pre>
@@ -744,7 +746,12 @@ window.F = {
       document.getElementById('defstate').textContent = s.isDefault ? 'Ferrow is your default browser.' : 'Links from other apps open in your default browser.';
       show(byId('makedef'), !s.isDefault);
     }
-    if (s.mcp) Motion.text(byId('aicfg'), JSON.stringify(s.mcp, null, 2));
+    if (s.mcp) {
+      Motion.text(byId('aicfg'), JSON.stringify(s.mcp, null, 2));
+      const m = Object.values(s.mcp.mcpServers)[0], q = m.command.includes('/') || m.command.includes('\\'); // a path, or the Store's `ferrow`
+      const line = (q ? (m.command.includes('\\') ? '& ' : '') + `"${m.command}"` : m.command) + ' ' + [...m.args.filter(a => a !== '--mcp'), '--connect'].join(' ');
+      byId('aiterm').innerHTML = `In ${m.command.includes('\\') ? 'PowerShell' : 'a terminal'}: <code>${esc(line)}</code>`;
+    }
     renderAdOff(s.adOff || []);
     if (s.agents) renderAgents(s.agents.list);
     if (s.agentStatus) document.getElementById('aistatus').textContent = s.agentStatus;

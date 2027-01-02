@@ -125,8 +125,8 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 - Bookmarks (star in the address bar) and history.
 - **AI agents (MCP)**: Claude Code, Claude Desktop, Codex, Cursor, VS Code (Copilot), Copilot CLI, Gemini
   CLI, Antigravity, Windsurf, Kiro, OpenCode and other MCP clients can use Ferrow as their own browser.
-  Connect them all with one click in Settings > AI agents, or with `ferrow --connect` in a terminal. No
-  browser extension and no pairing: the agent runs `ferrow --mcp`, which starts Ferrow when it is not running.
+  Connect them all with one click in Settings > AI agents, or in a terminal with the command
+  shown there (`ferrow --connect`). No browser extension and no pairing: the agent runs `ferrow --mcp`, which starts Ferrow when it is not running.
   - Pages come as short text in reading order with numbered buttons and fields; every click answers with
     what changed on the page. Whole forms or up to 30 steps go in one call.
   - Screenshots of the page or one element, phone sizes and dark mode, console, requests with their

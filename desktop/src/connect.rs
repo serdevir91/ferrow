@@ -285,6 +285,13 @@ pub fn connect_all(s: &Server) -> String {
     if have.is_empty() { "No AI assistant was found on this computer. Use \"Copy config\" for others.".into() } else { format!("Already connected: {}.", have.join(", ")) }
 }
 
+/// One line for the terminal. Windows shells do not wait for a window program and may have closed the
+/// output already; `println!` would panic then, in the middle of the work.
+fn say(text: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout(), "{text}");
+}
+
 /// `ferrow --connect [id | all | list]`: the same from a terminal, so an assistant can do it itself. Returns the exit code.
 pub fn command(what: &str, s: &Server) -> i32 {
     match what {
@@ -295,21 +302,21 @@ pub fn command(what: &str, s: &Server) -> i32 {
                     Some("off") => "not connected",
                     _ => "not found",
                 };
-                println!("{:<12} {:<18} {note}", a["id"].as_str().unwrap_or(""), a["name"].as_str().unwrap_or(""));
+                say(&format!("{:<12} {:<18} {note}", a["id"].as_str().unwrap_or(""), a["name"].as_str().unwrap_or("")));
             }
             0
         }
         "all" => {
-            println!("{}", connect_all(s));
+            say(&connect_all(s));
             0
         }
         id if AGENTS.iter().any(|a| a.0 == id) => {
-            println!("{}", connect(id, s));
+            say(&connect(id, s));
             i32::from(Places::here().connected(id, &s.name) != Some(true))
         }
         _ => {
             let ids: Vec<&str> = AGENTS.iter().map(|a| a.0).collect();
-            eprintln!("ferrow --connect all | list | {}", ids.join(" | "));
+            say(&format!("ferrow --connect all | list | {}", ids.join(" | ")));
             2
         }
     }
