@@ -118,9 +118,9 @@ var __match=function(sp){var rs,i,hits=[];
   if(sp.selector)hits=__sel([document],sp.selector);}catch(x){return{error:'Bad locator: '+x.message}}
  rs=__roots();if(!sp.selector&&sp.text){var t=String(sp.text).replace(/\s+/g,' ').trim().toLowerCase(),exact=[],part=[];
   for(i=0;i<rs.length;i++){var els=rs[i].querySelectorAll('a,button,input,textarea,select,summary,label,option,[role],[onclick],[tabindex],[contenteditable],[placeholder],[aria-label],li,span,div,p,h1,h2,h3,h4,h5,td,th,img[alt]');
-   for(var j=0;j<els.length;j++){var x=els[j],c=['aria-label','','placeholder','alt','title'].map(function(k){return k?x.getAttribute(k):x.innerText||x.value});
-    // A filled field keeps its placeholder as a name; every other element has one text, the first of these.
-    c=/^(INPUT|TEXTAREA|SELECT)$/.test(x.tagName)&&!__btn(x)?c.concat(__ids(x,'aria-labelledby')):[c.filter(Boolean)[0]];
+   for(var j=0;j<els.length;j++){var x=els[j],c=['aria-label','','value','placeholder','alt','title'].map(function(k){return k==='value'?x.value:k?x.getAttribute(k):x.innerText});
+    // One text per element, the first of these; who looks for a field (sp.form) finds a filled one by its placeholder too.
+    c=sp.form&&/^(INPUT|TEXTAREA|SELECT)$/.test(x.tagName)&&!__btn(x)?c.concat(__ids(x,'aria-labelledby')):[c.filter(Boolean)[0]];
     c=c.map(function(s){return String(s||'').replace(/\s+/g,' ').trim().toLowerCase()}).filter(Boolean);
     if(c.indexOf(t)>=0)exact.push(x);else if(c.some(function(s){return s.indexOf(t)>=0&&s.length<=t.length*3+40}))part.push(x);}}
   hits=exact.length?exact:part;hits=hits.filter(function(a){return !hits.some(function(b){return b!==a&&a.contains(b)})});}

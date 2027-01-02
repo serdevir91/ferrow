@@ -605,6 +605,9 @@ fn loc(a: &Value) -> Result<String, String> {
             o.insert(k.into(), a[from].clone());
         }
     }
+    if a["text"].is_string() && a["text"] == a["field"] {
+        o.insert("form".into(), true.into()); // a field is looked for: a filled one is found by its placeholder too
+    }
     if !["ref", "selector", "text", "role", "chain"].iter().any(|k| o.contains_key(*k)) {
         return Err("Give ref (from read_page), selector, role + name or text.".into());
     }
@@ -1536,7 +1539,7 @@ fn fill_form(p: &Page, a: &Value) -> Result<Value, String> {
     } else if a["submit"] == true && last_text.is_some_and(|l| l + 1 < fields.len()) {
         // The last field is a check box: Enter goes to the last text field.
         let f = &fields[last_text.unwrap_or(0)];
-        let mut b = json!({"key": "Enter", "wait": false, "ref": f["ref"], "selector": f["selector"], "role": f["role"], "name": f["name"], "text": f["field"]});
+        let mut b = json!({"key": "Enter", "wait": false, "ref": f["ref"], "selector": f["selector"], "role": f["role"], "name": f["name"], "text": f["field"], "field": f["field"]});
         b["nth"] = f["nth"].clone();
         run(p, "press_key", &b)?;
     }
