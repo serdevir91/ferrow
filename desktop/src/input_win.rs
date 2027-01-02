@@ -44,6 +44,23 @@ pub fn release(v: &WebView) {
     let _ = send(v, "Emulation.setFocusEmulationEnabled", json!({"enabled": false}));
 }
 
+/// The page is laid out for this size, whatever the window's.
+pub fn size(v: &WebView, s: Option<(u32, u32)>) {
+    let _ = match s {
+        Some((w, h)) => send(v, "Emulation.setDeviceMetricsOverride", json!({"width": w, "height": h, "deviceScaleFactor": 0, "mobile": false})),
+        None => send(v, "Emulation.clearDeviceMetricsOverride", json!({})),
+    };
+}
+
+/// The page sees dark (true) or light colours as the system's choice.
+pub fn scheme(v: &WebView, dark: Option<bool>) {
+    let features = match dark {
+        Some(d) => json!([{"name": "prefers-color-scheme", "value": if d { "dark" } else { "light" }}]),
+        None => json!([]),
+    };
+    let _ = send(v, "Emulation.setEmulatedMedia", json!({"features": features}));
+}
+
 pub fn release_all<'a>(_: impl Iterator<Item = &'a WebView>) {}
 
 /// Runs `f` as something the owner did (macOS: it may move the keyboard focus).

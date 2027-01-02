@@ -224,7 +224,7 @@ impl App {
         }
         let _ = self.ui.set_bounds(to_rect(l.chrome));
         if let Some(v) = self.active_view() {
-            let _ = v.set_bounds(to_rect(l.page));
+            let _ = v.set_bounds(to_rect(self.front_place(l.page)));
             #[cfg(target_os = "macos")]
             crate::mac::page_backdrop(v);
         }
@@ -332,8 +332,8 @@ impl App {
     }
 
     pub fn toggle_bookmark(&mut self) {
-        if let Some(t) = self.tabs.get(self.active).filter(|t| !t.private && !t.failed && !crate::is_internal(&t.url)) {
-            let (url, title) = (t.url.clone(), t.title.clone());
+        let web = |t: &crate::Tab| if crate::is_internal(&t.url) { crate::pdf::source(&t.url).filter(|u| u.starts_with("http")) } else { Some(t.url.clone()) };
+        if let Some((url, title)) = self.tabs.get(self.active).filter(|t| !t.private && !t.failed).and_then(|t| Some((web(t)?, t.title.clone()))) {
             self.stores.toggle_bookmark(&url, &title);
             self.render();
             self.render_panel();
@@ -476,6 +476,9 @@ impl App {
         if self.look.sidebar.is_none() {
             self.look.panel.clear();
         }
+        if self.look.panel.is_empty() {
+            self.refocus_page();
+        }
         self.views.query.clear();
         self.look.save(&self.data.join("ui.json"));
         self.relayout();
@@ -528,7 +531,8 @@ impl App {
 
     /// Closes every tab except `id` and locked tabs.
     pub fn close_others(&mut self, id: u32) {
-        if self.index_of(id).is_none() {
+        let gone: Vec<usize> = (0..self.tabs.len()).filter(|i| self.tabs[*i].id != id && !self.tabs[*i].locked).collect();
+        if self.index_of(id).is_none() || !self.pdf_leave(&gone) {
             return;
         }
         for t in self.tabs.iter().filter(|t| t.id != id) {
@@ -577,6 +581,10 @@ impl App {
     /// Closes the tabs after this one, except locked ones.
     fn close_after(&mut self, id: u32) {
         let Some(at) = self.index_of(id) else { return };
+        let gone: Vec<usize> = (at + 1..self.tabs.len()).filter(|i| !self.tabs[*i].locked).collect();
+        if !self.pdf_leave(&gone) {
+            return;
+        }
         for i in at + 1..self.tabs.len() {
             let t = &self.tabs[i];
             if !t.locked && !t.private && !self.sync_private_tab(t.id) {

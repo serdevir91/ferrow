@@ -10,8 +10,28 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 /// Assistants in the order of the buttons: (id, name).
-pub const AGENTS: [(&str, &str); 6] =
-    [("code", "Claude Code"), ("desktop", "Claude Desktop"), ("codex", "Codex CLI"), ("cursor", "Cursor"), ("gemini", "Gemini CLI"), ("opencode", "OpenCode")];
+pub const AGENTS: [(&str, &str); 11] = [
+    ("code", "Claude Code"),
+    ("desktop", "Claude Desktop"),
+    ("codex", "Codex"),
+    ("cursor", "Cursor"),
+    ("vscode", "VS Code (Copilot)"),
+    ("copilot", "Copilot CLI"),
+    ("gemini", "Gemini CLI"),
+    ("antigravity", "Antigravity"),
+    ("windsurf", "Windsurf"),
+    ("kiro", "Kiro"),
+    ("opencode", "OpenCode"),
+];
+
+/// Name of the server list in an assistant's config file.
+fn list_key(id: &str) -> &'static str {
+    match id {
+        "opencode" => "mcp",
+        "vscode" => "servers",
+        _ => "mcpServers",
+    }
+}
 
 /// The command an assistant starts: server name, program, arguments.
 #[derive(Debug, Clone)]
@@ -50,7 +70,16 @@ impl Places {
         match id {
             "codex" => one(self.codex.clone().unwrap_or_else(|| self.home.join(".codex")), "config.toml"),
             "cursor" => one(self.home.join(".cursor"), "mcp.json"),
-            "gemini" => one(self.home.join(".gemini"), "settings.json"),
+            // Antigravity has its folder inside Gemini's: that alone is no Gemini CLI.
+            "gemini" => one(self.home.join(".gemini"), "settings.json").into_iter().filter(|(d, f)| f.is_file() || !d.join("config").is_dir()).collect(),
+            "antigravity" => one(self.home.join(".gemini").join("config"), "mcp_config.json"),
+            "windsurf" => one(self.home.join(".codeium").join("windsurf"), "mcp_config.json"),
+            "copilot" => one(self.home.join(".copilot"), "mcp-config.json"),
+            "kiro" => one(self.home.join(".kiro").join("settings"), "mcp.json"),
+            "vscode" => {
+                let base = if cfg!(target_os = "macos") { Some(self.home.join("Library/Application Support")) } else { self.roaming.clone() };
+                base.map(|b| one(b.join("Code").join("User"), "mcp.json")).unwrap_or_default()
+            }
             "opencode" => {
                 let dir = self.xdg.clone().unwrap_or_else(|| self.home.join(".config")).join("opencode");
                 let file = ["opencode.json", "opencode.jsonc", "config.json"].into_iter().find(|f| dir.join(f).is_file()).unwrap_or("opencode.json");
@@ -86,7 +115,7 @@ impl Places {
         }
         Some(files.iter().any(|(_, f)| match id {
             "codex" => std::fs::read_to_string(f).ok().and_then(|s| s.parse::<toml_edit::DocumentMut>().ok()).is_some_and(|d| d.get("mcp_servers").and_then(|t| t.get(server)).is_some()),
-            _ => read_json(f).is_ok_and(|v| v[if id == "opencode" { "mcp" } else { "mcpServers" }][server].is_object()),
+            _ => read_json(f).is_ok_and(|v| v[list_key(id)][server].is_object()),
         }))
     }
 }
@@ -146,7 +175,7 @@ fn merged(id: &str, f: &Path, s: &Server) -> Result<String, String> {
         return Ok(doc.to_string());
     }
     let mut v = read_json(f)?;
-    let key = if id == "opencode" { "mcp" } else { "mcpServers" };
+    let key = list_key(id);
     if v[key].is_null() {
         v[key] = json!({});
     }
@@ -162,6 +191,16 @@ fn merged(id: &str, f: &Path, s: &Server) -> Result<String, String> {
         e["command"] = cmd.into();
         e["enabled"] = true.into();
     } else {
+        match id {
+            "vscode" => e["type"] = "stdio".into(),
+            "copilot" => {
+                e["type"] = "local".into();
+                if e["tools"].is_null() {
+                    e["tools"] = json!(["*"]);
+                }
+            }
+            _ => {}
+        }
         e["command"] = s.cmd.clone().into();
         e["args"] = s.args.clone().into();
     }
@@ -232,6 +271,47 @@ pub fn connect(id: &str, s: &Server) -> String {
     match AGENTS.iter().find(|a| a.0 == id) {
         Some((_, name)) => add_to_file(&Places::here(), id, name, s, crate::update::store_package()),
         None => "Unknown assistant.".into(),
+    }
+}
+
+/// Adds Ferrow to every assistant on this computer that does not have it. One line per assistant.
+pub fn connect_all(s: &Server) -> String {
+    let places = Places::here();
+    let lines: Vec<String> = AGENTS.iter().filter(|(id, _)| places.connected(id, &s.name) == Some(false)).map(|(id, _)| connect(id, s)).collect();
+    if !lines.is_empty() {
+        return lines.join("\n");
+    }
+    let have: Vec<&str> = AGENTS.iter().filter(|(id, _)| places.connected(id, &s.name) == Some(true)).map(|a| a.1).collect();
+    if have.is_empty() { "No AI assistant was found on this computer. Use \"Copy config\" for others.".into() } else { format!("Already connected: {}.", have.join(", ")) }
+}
+
+/// `ferrow --connect [id | all | list]`: the same from a terminal, so an assistant can do it itself. Returns the exit code.
+pub fn command(what: &str, s: &Server) -> i32 {
+    match what {
+        "list" => {
+            for a in states(&Places::here(), &s.name).as_array().into_iter().flatten() {
+                let note = match a["state"].as_str() {
+                    Some("on") => "connected",
+                    Some("off") => "not connected",
+                    _ => "not found",
+                };
+                println!("{:<12} {:<18} {note}", a["id"].as_str().unwrap_or(""), a["name"].as_str().unwrap_or(""));
+            }
+            0
+        }
+        "all" => {
+            println!("{}", connect_all(s));
+            0
+        }
+        id if AGENTS.iter().any(|a| a.0 == id) => {
+            println!("{}", connect(id, s));
+            i32::from(Places::here().connected(id, &s.name) != Some(true))
+        }
+        _ => {
+            let ids: Vec<&str> = AGENTS.iter().map(|a| a.0).collect();
+            eprintln!("ferrow --connect all | list | {}", ids.join(" | "));
+            2
+        }
     }
 }
 
@@ -316,6 +396,31 @@ mod tests {
             assert!(add(&p, id).contains("already"));
             let _ = std::fs::remove_dir_all(&p.home);
         }
+    }
+
+    #[test]
+    fn each_assistant_gets_its_own_form() {
+        let p = places("forms");
+        let roaming = p.roaming.clone().unwrap();
+        let code = if cfg!(target_os = "macos") { p.home.join("Library/Application Support/Code/User") } else { roaming.join("Code/User") };
+        for d in [code.clone(), p.home.join(".copilot"), p.home.join(".gemini/config"), p.home.join(".codeium/windsurf"), p.home.join(".kiro/settings")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        assert_eq!(p.connected("gemini", "ferrow"), None, "only Antigravity is here");
+        std::fs::write(p.home.join(".gemini/config/mcp_config.json"), "").unwrap(); // Antigravity's own first file
+        for (id, file, want) in [
+            ("vscode", code.join("mcp.json"), json!({"servers": {"ferrow": {"type": "stdio", "command": server().cmd, "args": ["--mcp"]}}})),
+            ("copilot", p.home.join(".copilot/mcp-config.json"), json!({"mcpServers": {"ferrow": {"type": "local", "tools": ["*"], "command": server().cmd, "args": ["--mcp"]}}})),
+            ("antigravity", p.home.join(".gemini/config/mcp_config.json"), json!({"mcpServers": {"ferrow": {"command": server().cmd, "args": ["--mcp"]}}})),
+            ("windsurf", p.home.join(".codeium/windsurf/mcp_config.json"), json!({"mcpServers": {"ferrow": {"command": server().cmd, "args": ["--mcp"]}}})),
+            ("kiro", p.home.join(".kiro/settings/mcp.json"), json!({"mcpServers": {"ferrow": {"command": server().cmd, "args": ["--mcp"]}}})),
+        ] {
+            assert_eq!(p.connected(id, "ferrow"), Some(false), "{id}");
+            assert!(add(&p, id).starts_with("Added"), "{id}");
+            assert_eq!(read_json(&file).unwrap(), want, "{id}");
+            assert_eq!(p.connected(id, "ferrow"), Some(true), "{id}");
+        }
+        let _ = std::fs::remove_dir_all(&p.home);
     }
 
     #[test]

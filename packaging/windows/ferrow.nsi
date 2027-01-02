@@ -98,10 +98,10 @@ Section "Ferrow" SecMain
     WriteRegStr HKCU "${CLIENT}\Capabilities\FileAssociations" "${EXT}" "${CLASS}"
     WriteRegStr HKCU "Software\Classes\${EXT}\OpenWithProgids" "${CLASS}" ""
   !macroend
-  !insertmacro FERROW_TYPE "FerrowPDF" "PDF document" 102
-  !insertmacro FERROW_TYPE "FerrowWeb" "HTML document" 103
-  !insertmacro FERROW_TYPE "FerrowSVG" "SVG image" 104
-  !insertmacro FERROW_TYPE "FerrowTorrent" "Torrent file" 105
+  !insertmacro FERROW_TYPE "FerrowPDF" "PDF document" 112
+  !insertmacro FERROW_TYPE "FerrowWeb" "HTML document" 113
+  !insertmacro FERROW_TYPE "FerrowSVG" "SVG image" 114
+  !insertmacro FERROW_TYPE "FerrowTorrent" "Torrent file" 115
   !insertmacro FERROW_EXT ".pdf" "FerrowPDF"
   !insertmacro FERROW_EXT ".htm" "FerrowWeb"
   !insertmacro FERROW_EXT ".html" "FerrowWeb"
@@ -112,12 +112,13 @@ Section "Ferrow" SecMain
   ; stays. It can have only one icon: the PDF one when PDFs point to it. Without a name Explorer goes by the ending.
   WriteRegStr HKCU "Software\Classes\FerrowHTML\shell\open\command" "" '"$INSTDIR\ferrow.exe" "%1"'
   DeleteRegValue HKCU "Software\Classes\FerrowHTML" ""
-  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoice" "ProgId"
-  ${If} $0 == ""
-  ${OrIf} $0 == "FerrowHTML"
-    WriteRegStr HKCU "Software\Classes\FerrowHTML\DefaultIcon" "" '"$INSTDIR\ferrow.exe",-102'
+  ; Asked from Windows (ASSOCSTR_PROGID = 20): the UserChoice key in the registry can be an outdated one.
+  StrCpy $0 ""
+  System::Call 'shlwapi::AssocQueryStringW(i 0, i 20, w ".pdf", p 0, w .r0, *i ${NSIS_MAX_STRLEN}) i'
+  ${If} $0 == "FerrowHTML"
+    WriteRegStr HKCU "Software\Classes\FerrowHTML\DefaultIcon" "" '"$INSTDIR\ferrow.exe",-112'
   ${Else}
-    WriteRegStr HKCU "Software\Classes\FerrowHTML\DefaultIcon" "" '"$INSTDIR\ferrow.exe",-103'
+    WriteRegStr HKCU "Software\Classes\FerrowHTML\DefaultIcon" "" '"$INSTDIR\ferrow.exe",-113'
   ${EndIf}
   WriteRegStr HKCU "Software\RegisteredApplications" "Ferrow" "${CLIENT}\Capabilities"
   WriteRegStr HKCU "Software\Classes\FerrowURL" "" "Ferrow URL"

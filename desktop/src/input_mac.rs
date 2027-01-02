@@ -10,6 +10,8 @@
 //! - Occlusion detection of the webview is off, so a covered window keeps rendering.
 //! - While one mouse move is delivered, the window's hit test finds the webview and its
 //!   `visibleRect` is the whole view; WebKit ignores moves outside of them (hover).
+//! - After an agent's mouse move the window answers "where is the mouse" with the agent's point, until the
+//!   owner moves the real one. WebKit asks right after the move and would take the hover back at once.
 //! - The webview does not become first responder by itself: a page that focuses a field would
 //!   otherwise take the keyboard from the address bar or from the tab the owner types in. A real
 //!   click or a tab switch by the owner still does it ([`by_owner`]).
@@ -38,6 +40,8 @@ thread_local! {
     static ACTIVE: Cell<*const AnyObject> = const { Cell::new(std::ptr::null()) };
     /// Key events made here (newest last); WebKit hands unused ones back to the app.
     static MADE: RefCell<Vec<Retained<NSEvent>>> = const { RefCell::new(Vec::new()) };
+    /// Where an agent moved the mouse last (as WebKit reads it) and where the real pointer was then (screen point).
+    static POINTER: Cell<Option<(NSPoint, NSPoint)>> = const { Cell::new(None) };
     /// The webview a mouse move is being delivered to.
     static HIT: Cell<*mut AnyObject> = const { Cell::new(std::ptr::null_mut()) };
     static HIT_TEST: Cell<Option<Imp>> = const { Cell::new(None) };
@@ -121,9 +125,19 @@ unsafe extern "C-unwind" fn is_key_window(this: *mut AnyObject, _: Sel) -> Bool 
     unsafe { msg_send![super(&*this, NSWindow::class()), isKeyWindow] }
 }
 
+type PointFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> NSPoint;
+
+unsafe extern "C-unwind" fn mouse_location(this: *mut AnyObject, _: Sel) -> NSPoint {
+    match POINTER.get().filter(|(_, real)| std::ptr::eq(ACTIVE.get(), this) && *real == NSEvent::mouseLocation()) {
+        Some((agent, _)) => agent,
+        // SAFETY: NSWindow's own implementation on a live window.
+        None => unsafe { msg_send![super(&*this, NSWindow::class()), mouseLocationOutsideOfEventStream] },
+    }
+}
+
 /// Puts the hooks in place (once): `NSApp sendEvent:`, `hitTest:` of the content view's class,
-/// and overrides of `visibleRect` (wry's webview class), `isKeyWindow` and `makeFirstResponder:`
-/// (tao's window class).
+/// and overrides of `visibleRect` (wry's webview class), `isKeyWindow`, `makeFirstResponder:` and
+/// `mouseLocationOutsideOfEventStream` (tao's window class).
 fn install(window: &NSWindow) {
     if SEND_EVENT.get().is_some() {
         return;
@@ -154,6 +168,7 @@ fn install(window: &NSWindow) {
         class_addMethod(wry::WryWebView::class() as *const _ as *mut _, sel!(visibleRect), std::mem::transmute::<RectFn, Imp>(visible_rect), c"{CGRect={CGPoint=dd}{CGSize=dd}}@:".as_ptr());
         let w: &AnyObject = window;
         class_addMethod(w.class() as *const _ as *mut _, sel!(makeFirstResponder:), std::mem::transmute::<FirstFn, Imp>(make_first), c"B@:@".as_ptr());
+        class_addMethod(w.class() as *const _ as *mut _, sel!(mouseLocationOutsideOfEventStream), std::mem::transmute::<PointFn, Imp>(mouse_location), c"{CGPoint=dd}@:".as_ptr());
         class_addMethod(w.class() as *const _ as *mut _, sel!(isKeyWindow), std::mem::transmute::<BoolFn, Imp>(is_key_window), c"B@:".as_ptr());
     }
 }
@@ -198,6 +213,19 @@ pub fn wake(v: &WebView) {
     }
 }
 
+/// The size is the webview's own (`App::front_place`, `App::parked`).
+pub fn size(_: &WebView, _: Option<(u32, u32)>) {}
+
+/// The page sees dark (true) or light colours as the system's choice.
+pub fn scheme(v: &WebView, dark: Option<bool>) {
+    use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
+    // SAFETY: AppKit's constant names.
+    let look = dark.and_then(|d| NSAppearance::appearanceNamed(unsafe { if d { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } }));
+    let wk = v.webview();
+    let view: &NSView = &wk;
+    view.setAppearance(look.as_deref());
+}
+
 /// No agent uses this webview any more.
 pub fn release(v: &WebView) {
     let wk = v.webview();
@@ -208,6 +236,7 @@ pub fn release(v: &WebView) {
 /// No agent works in the window any more; `views` re-read the window's real state.
 pub fn release_all<'a>(views: impl Iterator<Item = &'a WebView>) {
     ACTIVE.set(std::ptr::null());
+    POINTER.set(None);
     USED.with(|u| u.borrow_mut().clear());
     if let Some(t) = AWAKE.with(|a| a.borrow_mut().take()) {
         // SAFETY: the token `beginActivityWithOptions:reason:` returned.
@@ -247,6 +276,10 @@ pub fn mouse(v: &WebView, kind: Mouse, x: f64, y: f64, clicks: u32, held: &Key) 
             // Mouse moves reach newer WebKit through the owner of its tracking area (option bit 2 =
             // mouse moved), not through the view.
             Mouse::Move => {
+                // WebKit reads the answer as a point of the page, counted from the window's height (macOS 27).
+                let zoom: f64 = msg_send![&*wk, pageZoom];
+                let height = window.contentView().map_or(0.0, |c| c.frame().size.height);
+                POINTER.set(Some((NSPoint::new(x * zoom, height - y * zoom), NSEvent::mouseLocation())));
                 let areas: Retained<NSArray<AnyObject>> = msg_send![&*wk, trackingAreas];
                 let owner = areas.iter().find_map(|a| {
                     let (owner, opts): (*mut AnyObject, usize) = (msg_send![&*a, owner], msg_send![&*a, options]);

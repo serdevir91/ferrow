@@ -202,11 +202,17 @@ try:
                     ("element_rect", {"selector": "[name=pw]"}), ("press_key", {"key": "Meta+a"}), ("drag", {"selector": "[name=pw]", "to": {"x": 5, "y": 5}}), ("select_option", {"selector": "[name=pw]", "value": "x"}),
                     ("set_checkbox", {"selector": "[name=pw]", "checked": True}), ("evaluate", {"function": "() => document.querySelector('[name=pw]').value"}),
                     ("network_log", {}), ("console_logs", {}), ("wait_for", {"text": "Shop", "timeout": 1}), ("click", {"text": "Sign in"}),
-                    ("type", {"field": "Email", "text": "x"}), ("press_key", {"key": "Tab"}), ("hover", {"text": "Sign in"}), ("scroll", {"direction": "down"})):
+                    ("type", {"field": "Email", "text": "x"}), ("press_key", {"key": "Tab"}), ("hover", {"text": "Sign in"}), ("scroll", {"direction": "down"}),
+                    ("read_page", {"changes": True, "show": "elements"}), ("read_page", {"changes": True, "selector": "form"}), ("click", {"changes": True, "text": "Sign in"}),
+                    ("fill_form", {"fields": [{"field": "Email", "value": "x"}]}), ("run_steps", {"steps": [{"tool": "read_page"}]}), ("run_steps", {"steps": [{"tool": "screenshot"}]}),
+                    ("run_steps", {"steps": [{"tool": "evaluate", "script": "return document.querySelector('[name=pw]').value"}]}),
+                    ("screenshot", {"marks": True, "changes": True}), ("screenshot", {"selector": "[name=pw]", "changes": True}), ("page_look", {"scheme": "dark"}), ("network_log", {"id": 1})):
         r = f.tool(t, **args)
         check(r.startswith("error") and SECRET not in r, f"agent {t} is refused on a filled page")
     # Going back may bring the filled document back as it was.
-    f.tool("navigate", url=f"{BASE}/done")
+    # (By number: without one an agent's `navigate` opens a tab of its own.)
+    front = next(l for l in f.tool("list_tabs").splitlines() if l.startswith("* tab ")).split()[2].rstrip(":")
+    f.tool("navigate", url=f"{BASE}/done", tab=int(front))
     check("Signed in" in f.tool("read_page"), "the agent works on the next page")
     for step in ("go_back", "go_forward", "go_back"):
         f.tool(step)
@@ -224,6 +230,12 @@ try:
     f.lines.clear()
     f.tool("evaluate", script="setTimeout(()=>{document.querySelector('[name=email]').blur();document.querySelector('[name=email]').focus()},8000);return 1")
     check(f.said("fill touched", 20), "no fill into a document an agent touched")
+    # A password in the field (typed by the agent here) is in no answer.
+    typed = f.tool("type", selector="[name=pw]", text="typed-Secret-77", changes=True) + f.tool("fill_form", fields=[{"selector": "[name=pw]", "value": "typed-Secret-77"}], changes=True)
+    for args in ({}, {"changes": True}, {"changes": True, "show": "elements"}, {"changes": True, "selector": "form"}):
+        typed += f.tool("read_page", **args)
+    typed += f.tool("run_steps", steps=[{"tool": "click", "selector": "[name=email]"}, {"tool": "read_page"}], changes=True)
+    check("typed-Secret-77" not in typed and "Shop" in typed, "the text of a password field is in no answer")
     r = f.tool("open_tab", url="ferrow://passwords/")
     check(r.startswith("error"), "agent cannot open the Passwords page")
     # 3. Other host, frame of another site.
@@ -246,6 +258,7 @@ try:
     r = f.tool("read_page")
     check(r.startswith("error"), "agent cannot read the Passwords page")
     check(f.tool("evaluate", script="return 1").startswith("error") and f.tool("screenshot").startswith("error"), "agent cannot run code in it or picture it")
+    check(all(f.tool("run_steps", steps=[x]).startswith("error") for x in ({"tool": "read_page"}, {"tool": "screenshot"}, {"tool": "evaluate", "script": "return 1"}, {"tool": "open_tab", "url": "ferrow://passwords/"})), "nor through run_steps")
     f.stop()
     page = js("on('Passwords',()=>wait(()=>document.querySelector('[data-a=show]'),b=>{b.click();wait(()=>document.querySelector('.login code'),c=>{document.title='PW '+c.textContent;document.getElementById('exgo').click()})}))")
     f = Ferrow(f"{BASE}/login", FERROW_MENU="pw:page", FERROW_PAGE_JS=page, FERROW_AUTH="allow", FERROW_SAVE=str(tmp / "out.csv"))

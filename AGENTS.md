@@ -17,6 +17,7 @@ Rust-core browser on the system web engine: Android System WebView (Kotlin, no a
 - Mac site keys (`page_keys.rs`: own WebCrypto master key per profile, so macOS never asks for the "Ferrow WebCrypto Master Key"): `python3 scripts/site_keys_test.py <Ferrow.app>`.
 - Cards/addresses, sync of two Ferrows, torrents (made-up data, local servers): `python3 scripts/{forms_test,sync_test,torrent_test}.py <ferrow binary>`.
 - One-time download links (site sends the file once per page visit): `python3 scripts/onetime_test.py <ferrow binary>`.
+- PDF viewer: page `uv run --with playwright==1.64.1 --with pypdf --with reportlab scripts/pdf_page_test.py [folder for pictures]`; desktop app `uv run --with pypdf --with reportlab scripts/pdf_test.py <ferrow binary>`.
 - Ad blocker off for one site: `python3 scripts/adblock_site_test.py <ferrow binary>` (needs the internet).
 - Errors, dialogs, shortcuts, tabs after a kill: `FERROW_DATA=<tmp> python3 scripts/nav_test.py <ferrow binary>`. Android page checks need `-PtestDebuggable`.
 - Chrome Web Store install (Dark Reader from the real store, content script): `FERROW_DATA=<tmp> python3 scripts/ext_store_test.py <ferrow binary>` (exit 11 no Add to Ferrow button, 12 not installed, 13 content script did not run, 14 no start); a `windows-smoke` step too (input `webstore`, off for releases up to 0.0.20-beta). Extensions file map: docs/ARCHITECTURE.md "Chrome extensions".

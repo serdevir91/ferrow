@@ -1,6 +1,10 @@
 //! Windows: puts the icons and the version into ferrow.exe. Without them Explorer, the taskbar and "Open with" show a
 //! blank program icon for Ferrow and for every file it opens. Icon numbers: `system.rs` (`TYPES`), `packaging/windows/ferrow.nsi`.
-use std::{env, fs, path::PathBuf, process::Command};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 /// The pages (`src/*.html`) as this build ships them, in `OUT_DIR/pages`. The Mac App Store build leaves out what it
 /// does not offer: text between `nomas` marks (`<!--nomas-->`..`<!--/nomas-->`, `/*nomas*/`..`/*/nomas*/`) goes away,
@@ -40,9 +44,32 @@ fn pages() {
     }
 }
 
+/// The PDF viewer (`src/pdf.rs`) is the one of the Android app: its files as a table, `OUT_DIR/pdf_files.rs`.
+fn pdf_viewer() {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, PathBuf)>) {
+        for e in fs::read_dir(dir).expect("pdf viewer").flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, root, out);
+            } else if !e.file_name().to_string_lossy().starts_with('.') {
+                out.push((p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), p));
+            }
+        }
+    }
+    let root = fs::canonicalize("../android/app/src/main/assets/pdf").expect("pdf viewer");
+    println!("cargo:rerun-if-changed=../android/app/src/main/assets/pdf");
+    let mut files = Vec::new();
+    walk(&root, &root, &mut files);
+    files.sort();
+    let list: String = files.iter().map(|(name, path)| format!("({name:?}, include_bytes!({path:?})),\n")).collect();
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("pdf_files.rs");
+    fs::write(out, format!("pub static FILES: &[(&str, &[u8])] = &[\n{list}];\n")).expect("pdf_files.rs");
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     pages();
+    pdf_viewer();
     println!("cargo:rerun-if-changed=../assets/ferrow.ico");
     println!("cargo:rerun-if-changed=../assets/filetypes");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -57,7 +84,7 @@ fn main() {
     let v = env::var("CARGO_PKG_VERSION").unwrap();
     let nums = v.split(['.', '-']).take(3).collect::<Vec<_>>().join(",");
     let rc = format!(
-        "1 ICON \"{}\"\n102 ICON \"{}\"\n103 ICON \"{}\"\n104 ICON \"{}\"\n105 ICON \"{}\"\n\
+        "1 ICON \"{}\"\n112 ICON \"{}\"\n113 ICON \"{}\"\n114 ICON \"{}\"\n115 ICON \"{}\"\n\
          1 VERSIONINFO\nFILEVERSION {nums},0\nPRODUCTVERSION {nums},0\nFILEOS 0x40004\nFILETYPE 1\nBEGIN\n\
          BLOCK \"StringFileInfo\"\nBEGIN\nBLOCK \"040904b0\"\nBEGIN\n\
          VALUE \"CompanyName\", \"Erdevir Labs\"\nVALUE \"FileDescription\", \"Ferrow\"\nVALUE \"FileVersion\", \"{v}\"\n\

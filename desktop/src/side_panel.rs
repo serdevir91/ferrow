@@ -292,7 +292,21 @@ impl App {
             }
             *l = Some((kind, std::time::Instant::now()));
         }
-        if self.side_open() == Some(kind) { self.close_side() } else { self.open_side(kind) }
+        if self.side_open() != Some(kind) {
+            self.open_side(kind);
+        } else {
+            self.refocus_page();
+            self.close_side();
+        }
+    }
+
+    /// The closing panel gives the keyboard to the page, or to the address bar on a new tab.
+    pub fn refocus_page(&mut self) {
+        if self.tabs.get(self.active).is_some_and(|t| t.url.starts_with(crate::HOME)) {
+            self.focus_address("");
+        } else {
+            self.views.slot.refocus = true;
+        }
     }
 
     pub fn open_side(&mut self, kind: Kind) {
@@ -327,7 +341,8 @@ impl App {
         self.render();
     }
 
-    /// Close button or Esc inside the panel.
+    /// Closed by the user (toolbar button, shortcut, close button or Esc in the panel): the page
+    /// gets the keyboard back.
     pub fn close_side_from_page(&mut self) {
         self.views.slot.refocus = true;
         self.close_side();
@@ -885,6 +900,7 @@ impl App {
         let view = builder
             .with_bounds(bounds)
             .with_visible(false)
+            .with_focused(!cfg!(windows)) // Windows: a hidden panel must not take the keyboard from the page
             .with_custom_protocol("ferrow".into(), crate::serve)
             .with_initialization_script(&crate::shell::grip_script(edge))
             .with_initialization_script(PANEL_JS)
@@ -917,6 +933,7 @@ impl App {
         let view = crate::shell::first_paint(builder, dark)
             .with_bounds(bounds)
             .with_visible(false)
+            .with_focused(!cfg!(windows)) // Windows: a hidden panel must not take the keyboard from the page
             .with_permission_handler(|_| wry::PermissionResponse::Default)
             .with_initialization_script(&crate::shell::grip_script(edge))
             .with_ipc_handler(move |req: Request<String>| {

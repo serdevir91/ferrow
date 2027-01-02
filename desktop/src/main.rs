@@ -3,6 +3,7 @@
 //! webview below it. Inactive tabs drop to WebView2's low-memory mode; beyond `App::max_live` they are
 //! closed and reloaded on demand.
 
+#![recursion_limit = "256"] // the tool list of agent.rs is one json!
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 /// A page of `src/` as this build ships it (`build.rs`: the Mac App Store build leaves some parts out).
@@ -35,6 +36,7 @@ mod nav;
 mod nav_mac;
 #[cfg(all(target_os = "macos", not(feature = "mas")))]
 mod page_keys;
+mod pdf;
 mod photo;
 mod popup;
 mod profiles;
@@ -102,7 +104,7 @@ use wry::http::{Request, Response};
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 #[cfg(not(feature = "mas"))]
-const VERSION: &str = "0.0.40-beta";
+const VERSION: &str = "0.0.41-beta";
 /// The App Store has its own version numbers (no "beta"): scripts/build_mas.sh sets it.
 #[cfg(feature = "mas")]
 const VERSION: &str = env!("FERROW_MAS_VERSION");
@@ -256,6 +258,8 @@ struct Tab {
     typed: Option<String>,
     /// Crashes of the page's process in a row, and the last one.
     crashes: (u32, Instant),
+    /// The PDF that loads here was just left in Ferrow's viewer (`pdf.rs`).
+    pdf_passed: bool,
     /// Site icon: its number (0 = none) and the site it belongs to (`favicon.rs`).
     icon: (u32, String),
 }
@@ -277,6 +281,7 @@ impl Tab {
             failed: false,
             typed: None,
             crashes: (0, Instant::now()),
+            pdf_passed: false,
             icon: (0, String::new()),
         }
     }
@@ -404,7 +409,7 @@ fn broken_addresses_do_not_crash() {
 }
 
 /// Ferrow's own pages (`ferrow://<page>/`, on Windows `http://ferrow.<page>/`).
-pub const PAGES: [&str; 11] = ["home", "settings", "stats", "extensions", "downloads", "panel", "file", "profiles", "passwords", "import", "error"];
+pub const PAGES: [&str; 12] = ["pdf", "home", "settings", "stats", "extensions", "downloads", "panel", "file", "profiles", "passwords", "import", "error"];
 
 /// Messages a page of Ferrow may send. A script that gets into one page (an opened file, a title on the
 /// downloads page) must not reach what belongs to the others.
@@ -423,6 +428,7 @@ fn page_may(uri: &str, t: &str) -> bool {
         "home" => t == "home",
         "profiles" => matches!(t, "profile" | "profiles" | "sync"),
         "passwords" => t == "pwPage",
+        "pdf" => t == "pdf",
         "import" => t == "import",
         // `ui_script.rs`, only with FERROW_DATA and FERROW_UI_TEST.
         "ui-test" => ui_script::on(),
@@ -469,6 +475,9 @@ fn serve_page(_: wry::WebViewId, req: Request<Vec<u8>>) -> Response<Cow<'static,
     let uri = req.uri().to_string();
     if logical_url(&uri).starts_with(HOME) {
         return home::serve(&uri);
+    }
+    if logical_url(&uri).starts_with("ferrow://pdf/") {
+        return pdf::serve(req);
     }
     if uri.starts_with("ferrow://file/") || uri.starts_with("http://ferrow.file/") {
         return match system::serve_file(&uri) {
@@ -640,7 +649,7 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         let url = if private && url == HOME { HOME_PRIVATE } else { url };
-        self.tabs.push(Tab::new(id, url, private));
+        self.tabs.push(Tab::new(id, &pdf::adopt(url, private), private));
         self.switch_to(self.tabs.len() - 1);
     }
 
@@ -761,15 +770,17 @@ impl App {
     }
 
     fn close_tab(&mut self, idx: usize) {
-        if idx >= self.tabs.len() || self.tabs[idx].locked {
+        if idx >= self.tabs.len() || self.tabs[idx].locked || !self.pdf_leave(&[idx]) {
             return;
         }
         if !self.tabs[idx].private && !self.sync_private_tab(self.tabs[idx].id) {
-            self.home.remember_closed(&self.tabs[idx].url, &self.tabs[idx].title);
+            let url = pdf::source(&self.tabs[idx].url).unwrap_or_else(|| self.tabs[idx].url.clone());
+            self.home.remember_closed(&url, &self.tabs[idx].title);
         }
         if self.tabs.remove(idx).private && !self.tabs.iter().any(|t| t.private) {
             blocking::forget_private();
         }
+        self.pdf_forget();
         if self.tabs.is_empty() {
             self.active = 0;
             self.new_tab(HOME);
@@ -813,7 +824,7 @@ impl App {
         let (url, blocked) = self
             .tabs
             .get(self.active)
-            .map(|t| (if is_internal(&t.url) { String::new() } else { t.url.clone() }, t.blocked.load(Ordering::Relaxed)))
+            .map(|t| (if is_internal(&t.url) { pdf::source(&t.url).unwrap_or_default() } else { t.url.clone() }, t.blocked.load(Ordering::Relaxed)))
             .unwrap_or_default();
         // The store page has its own "Add to Ferrow" button; the toolbar chip stays as a fallback.
         let store = ext::store_page_id(&url).is_some();
@@ -990,6 +1001,10 @@ impl App {
             self.eval_active(&format!("location.href={}", serde_json::Value::from(url)));
             return;
         }
+        if !self.pdf_leave(&[a]) {
+            return self.render(); // the bar shows the old address again
+        }
+        let url = &pdf::adopt(url, self.tabs[a].private);
         self.tabs[a].url = url.to_string();
         self.tabs[a].failed = false;
         if loading::own_page(url) && !self.tabs[a].themed {
@@ -1035,6 +1050,9 @@ impl App {
                 self.show_window();
                 if self.tabs.get(self.active).is_some_and(|t| t.url.starts_with(HOME)) {
                     self.focus_address("");
+                } else if let Some(v) = self.active_view().filter(|_| self.smoke.is_none() && !agent::AUTOMATION.load(Ordering::Relaxed)) {
+                    // Started with a file or an address: on Windows the webview made last had the keyboard.
+                    agent::by_owner(|| drop(v.focus()));
                 }
                 self.popup_prewarm();
             }
@@ -1160,6 +1178,7 @@ impl App {
             "sync" => self.on_sync_msg(&m),
             "dl" => self.on_dl_msg(&m),
             "home" => self.on_home_msg(tab, &m, uri),
+            "pdf" => self.on_pdf_msg(tab, &m, uri),
             "adblock" => self.toggle_adblock(),
             "adblockSite" => {
                 blocking::set_site(&m.k, false, false);
@@ -1176,7 +1195,8 @@ impl App {
                 let p = self.proxy.clone();
                 let id = m.k.clone();
                 std::thread::spawn(move || {
-                    let _ = p.send_event(Ev::AgentStatus(connect::connect(&id, &agent::server())));
+                    let s = agent::server();
+                    let _ = p.send_event(Ev::AgentStatus(if id == "all" { connect::connect_all(&s) } else { connect::connect(&id, &s) }));
                 });
             }
             "updateLists" => {
@@ -1221,9 +1241,11 @@ impl App {
             return;
         }
         // Incognito tabs are never saved, nor files opened on macOS (their token ends with this run).
-        let normal: Vec<&Tab> = self.tabs.iter().filter(|t| !t.private && !t.url.starts_with("ferrow://file/")).collect();
+        // An open PDF is kept as the address it came from.
+        let keep = |t: &Tab| if pdf::is_viewer(&t.url) { pdf::lasting(&t.url) } else { (!t.url.starts_with("ferrow://file/")).then(|| t.url.clone()) };
+        let (normal, urls): (Vec<&Tab>, Vec<String>) = self.tabs.iter().filter(|t| !t.private).filter_map(|t| Some((t, keep(t)?))).unzip();
         let active = self.tabs.get(self.active).and_then(|a| normal.iter().position(|t| t.id == a.id)).unwrap_or(0);
-        let s = Session { tabs: normal.iter().map(|t| t.url.clone()).collect(), active, titles: normal.iter().map(|t| t.title.clone()).collect(), locked: normal.iter().map(|t| t.locked).collect() };
+        let s = Session { tabs: urls, active, titles: normal.iter().map(|t| t.title.clone()).collect(), locked: normal.iter().map(|t| t.locked).collect() };
         if let Ok(json) = serde_json::to_string(&s) {
             let path = self.data.join("session.json");
             // Also saved every second (`Ev::Tick`): only when it changed.
@@ -1359,6 +1381,12 @@ fn main() {
     };
     if args.iter().any(|a| a == "--mcp") {
         std::process::exit(agent::stdio(&data));
+    }
+    // `--connect [all | list | <assistant>]`: adds Ferrow to the AI assistants on this computer (`connect.rs`).
+    if let Some(i) = args.iter().position(|a| a == "--connect") {
+        #[cfg(windows)]
+        win::console();
+        std::process::exit(connect::command(args.get(i + 1).map_or("all", |a| a), &agent::server()));
     }
     if args.iter().any(|a| a == "--quit") {
         std::process::exit(agent::quit(&data));
@@ -1571,7 +1599,7 @@ fn main() {
         // Older versions kept settings in a tab: those open nothing.
         let (saved, active) = settings_win::session_tabs(&session);
         for (url, title, locked) in &saved {
-            let mut t = Tab::new(app.next_id, url, false);
+            let mut t = Tab::new(app.next_id, &pdf::adopt(url, false), false);
             t.title = title.clone();
             t.locked = *locked;
             app.next_id += 1;
@@ -1680,6 +1708,9 @@ fn main() {
             // Nor the menu popup and the settings window; some main window events close an open menu.
             Event::WindowEvent { window_id, ref event, .. } if app.popup_window_event(window_id, event) || app.settings_window_event(window_id, event) => {}
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Ev::Quit) => {
+                if !app.pdf_leave_all() {
+                    return;
+                }
                 app.save_session();
                 stats::save();
                 app.stores.flush(true);
@@ -1719,8 +1750,12 @@ fn main() {
                 }
                 Ev::Load(id, finished, url) => {
                     if let Some(i) = app.index_of(id) {
-                        let failed;
-                        (app.tabs[i].url, failed) = nav::shown(&url);
+                        let (now, failed) = nav::shown(&url);
+                        if !finished {
+                            // "Back" from Ferrow's PDF viewer leads to the PDF itself: it is not shown a second time.
+                            app.tabs[i].pdf_passed = pdf::source(&app.tabs[i].url).is_some_and(|u| u == now);
+                        }
+                        app.tabs[i].url = now;
                         app.tabs[i].failed = failed;
                         // Windows says "finished" for pages that failed too: there `NavEv::Loaded` ends it.
                         https_first::arrived(id, finished && !cfg!(windows));

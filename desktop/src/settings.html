@@ -73,7 +73,7 @@ input[type=color]::-webkit-color-swatch{border:0;border-radius:5px}
 .add input:not([type=checkbox]){flex:1;height:36px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);padding:0 12px;font:inherit;outline:none}
 .add input:not([type=checkbox]):focus{border-color:var(--accent)}
 #aicfg{background:var(--line);border-radius:8px;padding:10px 12px;font-size:12px;overflow:auto;white-space:pre;margin:8px 0 0}
-#aistatus{margin-top:8px;color:var(--muted);font-size:13px}
+#aistatus{white-space:pre-line;margin-top:8px;color:var(--muted);font-size:13px}
 button.small{padding:5px 11px;font-size:13px;font-weight:500;margin:0}
 button:disabled{opacity:.45;cursor:default}
 .pr{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line);flex-wrap:wrap}
@@ -229,10 +229,15 @@ select{font:inherit;height:34px;border-radius:8px;border:1px solid var(--line);b
   <p id="defstate">Links from other apps open in your default browser.</p>
   <button id="makedef" onclick="send('makeDefault')">Make Ferrow the default browser</button>
 </section>
+<section data-page="general">
+  <h2>PDF files</h2>
+  <div class="opt"><span>Ferrow's PDF viewer<small>Read, mark, write on, sign, fill in and sort pages. Off: the web engine's own viewer, from the next PDF you open.</small></span><div class="seg" data-key="pdfViewer"><button data-v="false">Off</button><button data-v="true">On</button></div></div>
+</section>
 <section>
   <h2>AI agents</h2>
-  <p>AI assistants can open tabs, read pages, click, type, choose files and take screenshots in Ferrow. They connect through MCP: no browser extension, nothing to pair. Ferrow starts by itself when an agent needs it, and an agent works in its own tab behind yours: your mouse and keyboard stay yours. Agents never see incognito tabs or Ferrow's own pages and have no tool for saved passwords or the cookie store; they can read and use the pages you are signed in to. A mark in the toolbar shows when an agent is working.</p>
+  <p>AI assistants can open tabs, read pages, click, type, choose files and take screenshots in Ferrow. They connect through MCP: no browser extension, nothing to pair. Ferrow starts by itself when an agent needs it, and an agent works in its own tab behind yours: your mouse and keyboard stay yours. Agents can read a PDF you have open. They never see incognito tabs or Ferrow's own pages and have no tool for saved passwords or the cookie store; they can read and use the pages you are signed in to. A mark in the toolbar shows when an agent is working.</p>
   <div class="opt"><span>Let AI agents use Ferrow<small>Off: every agent request is refused.</small></span><button id="aitoggle" class="ghost small">Turn off</button></div>
+  <div class="opt"><span>Connect all<small>Adds Ferrow to every assistant found on this computer. In a terminal: <code>ferrow --connect</code></small></span><button id="aiall" class="small">Connect all</button></div>
   <div id="ailist"></div>
   <div class="opt"><span>Other assistants<small>MCP server entry for any client that reads <code>mcpServers</code>.</small></span><button class="ghost small" id="aicopy">Copy config</button></div>
   <pre id="aicfg"></pre>
@@ -423,7 +428,7 @@ document.getElementById('wpadd').onclick = addPanel;
 document.getElementById('wpurl').addEventListener('keydown', e => { if (e.key === 'Enter') addPanel(); });
 document.getElementById('webpanels').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) send('webPanelRemove', {id: +b.dataset.rm}); });
 function renderLook(l) {
-  const val = {tabs: l.tabs, sidebar: l.sidebar || 'off', theme: l.theme, glass: String(l.glass !== false), askAi: l.askAi, devTools: String(!!l.devTools)};
+  const val = {tabs: l.tabs, sidebar: l.sidebar || 'off', theme: l.theme, glass: String(l.glass !== false), askAi: l.askAi, devTools: String(!!l.devTools), pdfViewer: String(l.pdfViewer !== false)};
   renderEngine(l);
   document.querySelectorAll('.seg').forEach(seg => { if (seg.dataset.key in val) seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === val[seg.dataset.key])); });
   placeThumbs();
@@ -485,7 +490,9 @@ function renderAdOff(list) {
   Motion.keyed(byId('adoff'), list.map(h => [h, `<div class="opt"><span>${esc(h)}</span><button class="ghost small" data-adsite="${esc(h)}">Turn on</button></div>`]));
 }
 document.getElementById('adoff').addEventListener('click', e => { const b = e.target.closest('[data-adsite]'); if (b) send('adblockSite', {k: b.dataset.adsite}); });
+document.getElementById('aiall').onclick = () => send('aiConnect', {k: 'all'});
 function renderAgents(list) {
+  byId('aiall').className = list.some(a => a.state === 'off') ? 'small' : 'ghost small';
   const note = {on: 'Connected', off: 'Not connected', none: 'Not found on this computer'};
   Motion.keyed(byId('ailist'), list.map(a => [a.id, `<div class="opt"><span>${esc(a.name)}<small>${note[a.state]}</small></span><button class="${a.state === 'off' ? '' : 'ghost '}small" data-ai="${a.id}"${a.state === 'none' && a.id !== 'code' ? ' disabled' : ''}>${a.state === 'on' ? 'Add again' : 'Add'}</button></div>`]));
 }

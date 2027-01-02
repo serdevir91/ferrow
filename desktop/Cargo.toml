@@ -1,6 +1,6 @@
 [package]
 name = "ferrow-desktop"
-version = "0.0.40"
+version = "0.0.41"
 edition = "2024"
 license = "MIT"
 description = "Ferrow browser for Windows (WebView2) and macOS (WKWebView) with a Rust core"
@@ -29,6 +29,8 @@ toml_edit = "0.25"
 ureq = "3"
 sha2 = "0.10"
 base64 = "0.22"
+# Screenshots for AI agents: cut and scaled (agent.rs)
+png = "0.18"
 # System Downloads folder (default download location)
 dirs = "7"
 # Password store and browser import (vault.rs, import.rs). SQLite is built in: nothing else reads
@@ -50,7 +52,7 @@ muda = { version = "0.22", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_Security", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_Graphics_Gdi", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Controls_Dialogs", "Win32_Security_Cryptography", "Win32_Security_Credentials", "Win32_System_WinRT", "Security_Credentials_UI", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Console", "Win32_System_Registry", "Win32_Security", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_Graphics_Gdi", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Controls_Dialogs", "Win32_Security_Cryptography", "Win32_Security_Credentials", "Win32_System_WinRT", "Security_Credentials_UI", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
 windows-core = "0.62"
 windows-future = "0.3"
 

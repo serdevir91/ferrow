@@ -4,7 +4,7 @@
 //! `ui <JSON>` (toolbar message), `bar-js <JS>` / `menu <JS>` / `settings-js <JS>` (run in that page),
 //! `settings [section]`, `pointer x,y` (right-click menus open there, CSS px in the toolbar view),
 //! `dl-js <JS>` (downloads panel and page), `get bar|panel|tab|settings <JS>` (its value as JSON in `<data>/ui-out`),
-//! `key <command>` (`nav.rs`), `hold` (menus stay open while the window is not active), `size w,h` (main window).
+//! `key <command>` (`nav.rs`), `press <letter>` (macOS: Cmd + it, a capital with Shift, as if typed: menu bar first), `hold` (menus stay open while the window is not active), `size w,h` (main window).
 
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
@@ -70,6 +70,8 @@ impl App {
                     }
                 }
                 "key" => self.key(Box::leak(arg.to_string().into_boxed_str())),
+                #[cfg(target_os = "macos")]
+                "press" => crate::mac::press(&self.window, arg),
                 "hold" => crate::popup::HOLD.store(true, Ordering::Relaxed),
                 _ => {}
             }

@@ -10,6 +10,7 @@ pub const ERROR: &str = "ferrow://error/";
 
 /// True unless the page plays something or has a form the user began to fill.
 pub const IDLE_JS: &str = r#"(function(){try{
+if(window.ferrowPdf)return !ferrowPdf.state().changed;
 for(var m of document.querySelectorAll('video,audio'))if(!m.paused&&!m.ended&&m.readyState>2)return false;
 for(var f of document.querySelectorAll('textarea,input:not([type=hidden]):not([type=search]):not([type=submit]):not([type=button])')){
 var on=f.type==='checkbox'||f.type==='radio';if((on?f.checked!==f.defaultChecked:f.value!==f.defaultValue)&&f.offsetParent)return false}
@@ -44,6 +45,8 @@ pub enum NavEv {
     Run(std::path::PathBuf),
     /// A background tab has nothing to lose when it goes to sleep.
     Idle(u32),
+    /// A tab shows a PDF from the web: its address, then the document itself (`pdf.rs`).
+    Pdf(u32, String, Option<Vec<u8>>),
     /// A shortcut (`keys.rs`).
     #[cfg_attr(not(windows), allow(dead_code))]
     Key(&'static str),
@@ -201,6 +204,7 @@ impl App {
                 }
             }
             NavEv::Key(k) => self.key(k),
+            NavEv::Pdf(id, url, bytes) => self.pdf_arrived(id, url, bytes),
             NavEv::PageFull(id, on) => {
                 if on && self.tabs.get(self.active).is_some_and(|t| t.id == id) {
                     self.set_full(Full::Page(id));
@@ -284,7 +288,7 @@ impl App {
     /// Starts a new Ferrow with this profile that waits until this one has ended. False = it did not start
     /// (or one waits already).
     pub fn start_again(&mut self) -> bool {
-        if self.nav.restarting {
+        if self.nav.restarting || !self.pdf_leave_all() {
             return false;
         }
         self.save_session();
@@ -317,7 +321,7 @@ impl App {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab::new(id, url, private));
+        self.tabs.push(Tab::new(id, &crate::pdf::adopt(url, private), private));
         let i = self.tabs.len() - 1;
         match self.build_view(i) {
             Ok(v) => self.tabs[i].view = Some(v),
@@ -510,6 +514,13 @@ impl App {
             let i = if n == 9 { self.tabs.len().saturating_sub(1) } else { n.saturating_sub(1) };
             return self.switch_to(i);
         }
+        // These leave the page in front.
+        if matches!(k, "r" | "back" | "fwd" | "home") && !self.pdf_leave_active() {
+            return;
+        }
+        if self.pdf_command(k) {
+            return;
+        }
         let n = self.tabs.len();
         match k {
             "t" => self.open_tab(HOME, self.active_private()),
@@ -557,6 +568,11 @@ impl App {
         if !loading::own_page(&self.tabs[i].url) {
             self.record_visit(i);
             self.icon_find(i);
+            if !self.tabs[i].pdf_passed {
+                self.pdf_check(i);
+            } else if let Some(v) = &self.tabs[i].view {
+                let _ = v.evaluate_script("history.back()");
+            }
         }
     }
 }

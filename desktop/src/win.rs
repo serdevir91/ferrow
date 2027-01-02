@@ -14,6 +14,18 @@ use webview2_com::{
 use windows::core::{w, Interface, BOOL, HSTRING, PWSTR};
 use wry::WebViewExtWindows;
 
+/// Ferrow is a window program: `println!` reaches the terminal it was started from only after this.
+/// Output that goes to a file or a pipe stays as it is.
+pub fn console() {
+    use windows::Win32::System::Console::{AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE};
+    // SAFETY: plain calls without pointers.
+    unsafe {
+        if GetStdHandle(STD_OUTPUT_HANDLE).map_or(true, |h| h.is_invalid() || h.0.is_null()) {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 /// Stats kind index (see `stats::KINDS`) of a request context.
 fn stat_kind(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> usize {
     if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT {

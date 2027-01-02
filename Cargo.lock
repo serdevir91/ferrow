@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "ferrow-android"
-version = "0.0.40"
+version = "0.0.41"
 dependencies = [
  "ferrow-core",
  "jni 0.21.1",
@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "ferrow-core"
-version = "0.0.40"
+version = "0.0.41"
 dependencies = [
  "adblock",
  "aes-gcm 0.10.3",
@@ -1462,7 +1462,7 @@ dependencies = [
 
 [[package]]
 name = "ferrow-desktop"
-version = "0.0.40"
+version = "0.0.41"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -1484,6 +1484,7 @@ dependencies = [
  "objc2-web-kit",
  "p256 0.13.2",
  "pbkdf2",
+ "png",
  "qrcode",
  "rusqlite",
  "serde",

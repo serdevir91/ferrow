@@ -28,6 +28,8 @@ pub fn make_default() {
 
 #[cfg(windows)]
 pub use win::confirm;
+#[cfg(target_os = "macos")]
+pub use crate::mac::confirm;
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn confirm(_: &tao::window::Window, _: &str, _: &str) -> bool {
@@ -94,7 +96,7 @@ fn file_url_path(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(decoded))
 }
 
-fn percent_decode(s: &str) -> String {
+pub fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -112,7 +114,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn percent_encode_path(s: &str) -> String {
+pub fn percent_encode_path(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => (b as char).to_string(),
@@ -123,9 +125,22 @@ fn percent_encode_path(s: &str) -> String {
 
 #[cfg(windows)]
 fn file_url(path: &Path) -> String {
+    path_url(path)
+}
+
+/// `file:///...` of a file.
+pub fn path_url(path: &Path) -> String {
     let p = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let s = p.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/");
-    format!("file:///{}", percent_encode_path(&s))
+    let s = p.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    let s = s.trim_start_matches(r"\\?\").replace('\\', "/");
+    format!("file:///{}", percent_encode_path(s.trim_start_matches('/')))
+}
+
+/// The file behind `ferrow://file/<token>/<name>`.
+pub fn opened_file(url: &str) -> Option<PathBuf> {
+    let token = url.strip_prefix("ferrow://file/")?.split('/').next()?;
+    FILES.lock().ok()?.as_ref()?.get(token).cloned()
 }
 
 #[cfg(target_os = "macos")]
@@ -190,17 +205,18 @@ mod win {
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ};
-    use windows::Win32::UI::Shell::{AssocQueryStringW, SHChangeNotify, ShellExecuteW, ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+    use windows::Win32::UI::Shell::{AssocQueryStringW, SHChangeNotify, ShellExecuteW, ASSOCF_IS_PROTOCOL, ASSOCF_NONE, ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO, SW_SHOWNORMAL};
 
     const CLIENT: &str = r"Software\Clients\StartMenuInternet\Ferrow";
     /// File types Ferrow opens: class, name in Explorer, number of the icon in ferrow.exe (`build.rs`), endings.
     /// Each has its own class, because the class decides how the file looks. `packaging/windows/ferrow.nsi` writes the same.
+    /// Explorer remembers an icon under its file and number: a changed picture needs a new number (102 to 105 up to 0.0.40).
     const TYPES: [(&str, &str, u32, &[&str]); 4] = [
-        ("FerrowPDF", "PDF document", 102, &[".pdf"]),
-        ("FerrowWeb", "HTML document", 103, &[".htm", ".html", ".xhtml"]),
-        ("FerrowSVG", "SVG image", 104, &[".svg"]),
-        ("FerrowTorrent", "Torrent file", 105, &[".torrent"]),
+        ("FerrowPDF", "PDF document", 112, &[".pdf"]),
+        ("FerrowWeb", "HTML document", 113, &[".htm", ".html", ".xhtml"]),
+        ("FerrowSVG", "SVG image", 114, &[".svg"]),
+        ("FerrowTorrent", "Torrent file", 115, &[".torrent"]),
     ];
     /// The one class of all types up to 0.0.35. A file type the user gave to Ferrow then still points to it (Windows
     /// lets no app change that), so it stays. It can have only one icon: the PDF one when PDFs point to it.
@@ -272,14 +288,29 @@ mod win {
         }
         set(&format!(r"{OLD}\shell\open\command"), None, &open);
         unset(OLD, None); // Explorer says "PDF File", "HTML File" by the ending
-        let pdf = get_value(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoice", Some("ProgId"));
-        set(&format!(r"{OLD}\DefaultIcon"), None, &format!("\"{exe}\",-{}", if pdf.is_none_or(|p| p == "FerrowHTML") { 102 } else { 103 }));
+        set(&format!(r"{OLD}\DefaultIcon"), None, &old_icon(&exe));
         set(r"Software\RegisteredApplications", Some("Ferrow"), &cap);
         set(r"Software\Classes\FerrowURL", None, "Ferrow URL");
         set(r"Software\Classes\FerrowURL", Some("URL Protocol"), "");
         set(r"Software\Classes\FerrowURL\DefaultIcon", None, &icon);
         set(r"Software\Classes\FerrowURL\shell\open\command", None, &open);
         unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    }
+
+    /// The class Windows uses for an ending. Asked from Windows, not read from `FileExts\<ending>\UserChoice`: newer
+    /// versions keep the choice in `UserChoiceLatest` and leave an outdated one behind.
+    fn class_of(ending: &str) -> Option<String> {
+        unsafe {
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_PROGID, &HSTRING::from(ending), PCWSTR::null(), Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len).ok().ok()?;
+            Some(String::from_utf16_lossy(&buf[..len.saturating_sub(1) as usize]))
+        }
+    }
+
+    /// The icon of [`OLD`]: PDF while PDFs point to it, else HTML.
+    fn old_icon(exe: &str) -> String {
+        format!("\"{exe}\",-{}", if class_of(".pdf").as_deref() == Some("FerrowHTML") { 112 } else { 113 })
     }
 
     /// A key's default string value (None = missing).
@@ -297,14 +328,19 @@ mod win {
         }
     }
 
-    /// Re-registers only when Ferrow moved (another install folder) or the file types are from an old version: `SHChangeNotify` makes Explorer
-    /// rebuild its association caches, so it never runs on a plain start.
+    /// Re-registers only when Ferrow moved (another install folder), the file types or icons are from an old version, or PDFs got
+    /// another class: `SHChangeNotify` makes Explorer rebuild its association caches, so it never runs on a plain start.
     pub fn refresh() {
-        if crate::update::store_package() || !exists(CLIENT) {
+        // A test copy must not become the program Windows opens files with.
+        if crate::update::store_package() || crate::secure::testing() || !exists(CLIENT) {
             return;
         }
-        let want = format!("\"{}\" \"%1\"", exe());
-        if get(r"Software\Classes\FerrowURL\shell\open\command").as_deref() != Some(want.as_str()) || !exists(r"Software\Classes\FerrowPDF") {
+        let exe = exe();
+        let is = |key: &str, want: String| get(key).as_deref() == Some(want.as_str());
+        if !is(r"Software\Classes\FerrowURL\shell\open\command", format!("\"{exe}\" \"%1\""))
+            || !is(r"Software\Classes\FerrowPDF\DefaultIcon", format!("\"{exe}\",-{}", TYPES[0].2))
+            || !is(&format!(r"{OLD}\DefaultIcon"), old_icon(&exe))
+        {
             register();
         }
     }
@@ -357,6 +393,10 @@ mod win {
 
     /// A question with Yes and No; No is preset.
     pub fn confirm(window: &tao::window::Window, title: &str, text: &str) -> bool {
+        // No dialogs in tests.
+        if crate::secure::testing() {
+            return std::env::var_os("FERROW_CONFIRM").is_some();
+        }
         use tao::platform::windows::WindowExtWindows;
         use windows::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_ICONWARNING};
         // SAFETY: live window handle; the strings live until the call returns.

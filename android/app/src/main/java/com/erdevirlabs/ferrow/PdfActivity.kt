@@ -6,22 +6,35 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
 import android.provider.OpenableColumns
+import android.util.Base64
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 
 /**
- * PDF viewer: WebView page `assets/pdf/viewer.html` (pdf.js, Apache-2.0) on the fake origin https://ferrow.pdf/.
- * The document is streamed from the web (with the tab's cookies, user agent and referrer) or from a content://
- * file another app shares; nothing is written to disk. Same task as the browser; links go back to a tab
- * through [openUrl].
+ * PDF viewer and editor: WebView page `assets/pdf/viewer.html` (pdf.js, Apache-2.0; the desktop app shows the same one)
+ * on the fake origin https://ferrow.pdf/. The document is streamed from the web (with the tab's cookies, user agent and
+ * referrer) or from a content:// file another app shares. Only saving writes: into the file itself when the other app
+ * allows it, else where the user says. Same task as the browser; links go back to a tab through [openUrl].
  */
 open class PdfActivity : Activity() {
     private lateinit var web: WebView
@@ -29,6 +42,12 @@ open class PdfActivity : Activity() {
     private var ua = ""
     private var referer = ""
     private var disposition: String? = null
+    /** What the page sent to be saved or printed, in parts ([Bridge.part]). */
+    private var parts = ByteArrayOutputStream()
+    private var pending: ByteArray? = null
+    private var pendingExport = false
+    private lateinit var picker: FilePicker
+    private lateinit var asks: RuntimeAsk
 
     private val incognito get() = this is IncognitoPdfActivity
     private val fromWeb get() = src.scheme == "http" || src.scheme == "https"
@@ -44,9 +63,12 @@ open class PdfActivity : Activity() {
         referer = intent.getStringExtra("referer").orEmpty()
         disposition = intent.getStringExtra("disposition")
         val ui = Ui(this, pal)
+        asks = RuntimeAsk(this)
+        picker = FilePicker(this, ui, asks, PICK) { Toast.makeText(this, it, Toast.LENGTH_SHORT).show() }
         web = WebView(this).apply {
             setBackgroundColor(pal.bg)
             settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true // signatures, the last page of a document
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.setSupportZoom(false)
@@ -55,6 +77,11 @@ open class PdfActivity : Activity() {
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? = serve(req)
                 override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest) = true
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(view: WebView, done: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                    return picker.open(done, params)
+                }
             }
         }
         val root = FrameLayout(this).apply {
@@ -70,6 +97,9 @@ open class PdfActivity : Activity() {
             .appendQueryParameter("accent", hex(pal.accent))
             .appendQueryParameter("bar", hex(pal.bar))
             .appendQueryParameter("bg", hex(pal.bg))
+            .appendQueryParameter("on", hex(pal.onAccent))
+            .appendQueryParameter("file", if (fromWeb) "0" else "1")
+            .appendQueryParameter("private", if (incognito) "1" else "0")
             .build().encodedQuery
         web.loadUrl("https://$HOST/viewer.html?$q")
     }
@@ -102,9 +132,9 @@ open class PdfActivity : Activity() {
         val path = u.path ?: "/"
         return when {
             path == "/viewer.html" -> asset("pdf/viewer.html")
-            path == "/viewer.js" -> asset("pdf/viewer.js")
+            path == "/viewer.js" || path == "/viewer.css" -> asset("pdf$path")
             path == "/doc" -> doc()
-            path.startsWith("/pdfjs/") && ".." !in path -> asset("pdf" + path)
+            (path.startsWith("/pdfjs/") || path.startsWith("/fonts/")) && ".." !in path -> asset("pdf" + path)
             else -> refuse()
         }
     }
@@ -117,6 +147,7 @@ open class PdfActivity : Activity() {
         "svg" -> "image/svg+xml"
         "png" -> "image/png"
         "gif" -> "image/gif"
+        "ttf" -> "font/ttf"
         else -> "application/octet-stream"
     }
 
@@ -156,7 +187,89 @@ open class PdfActivity : Activity() {
         }
     }
 
+    // ---- saving
+
+    /** Tells the page how saving ended. An empty error = the user changed their mind. */
+    private fun answer(ok: Boolean, name: String = "", error: String = "") = runOnUiThread {
+        val r = JSONObject().put("ok", ok).put("name", name).put("where", name).put("error", error)
+        if (!isDestroyed) web.evaluateJavascript("window.ferrowPdfDone&&ferrowPdfDone($r)", null)
+    }
+
+    private fun write(to: Uri, bytes: ByteArray): Boolean {
+        // "wt": a shorter document must not keep the old one's end. Some providers only know "rwt".
+        for (mode in arrayOf("wt", "rwt")) try {
+            contentResolver.openOutputStream(to, mode)?.use { it.write(bytes); return true }
+        } catch (e: Exception) {}
+        return false
+    }
+
+    private fun save(how: String, name: String, bytes: ByteArray) {
+        if (how == "save" && src.scheme == "content") {
+            if (write(src, bytes)) return answer(true)
+            // The other app gave the file for reading only.
+        }
+        runOnUiThread {
+            pending = bytes
+            pendingExport = how == "export"
+            try {
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf")
+                    .putExtra(Intent.EXTRA_TITLE, name), SAVE)
+            } catch (e: Exception) { pending = null; answer(false, error = "This device has no place to save files.") }
+        }
+    }
+
+    override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) {
+        if (!asks.result(code)) super.onRequestPermissionsResult(code, names, results)
+    }
+
+    @Deprecated("Activity result API would need androidx")
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        super.onActivityResult(code, result, data)
+        if (code == PICK) picker.result(result == RESULT_OK, data)
+        else if (code == SAVE) {
+            val bytes = pending ?: return
+            pending = null
+            val to = data?.data?.takeIf { result == RESULT_OK } ?: return answer(false)
+            val export = pendingExport
+            Thread {
+                if (!write(to, bytes)) return@Thread answer(false, error = "The file could not be saved there.")
+                val old = src
+                src = to
+                val name = fileName()
+                if (export) src = old
+                answer(true, name)
+            }.start()
+        }
+    }
+
+    /** Hands the saved document itself to Android's print screen. */
+    private class Paper(private val name: String, private val bytes: ByteArray) : PrintDocumentAdapter() {
+        override fun onLayout(old: PrintAttributes?, new: PrintAttributes?, stop: CancellationSignal?, done: LayoutResultCallback, extras: Bundle?) =
+            done.onLayoutFinished(PrintDocumentInfo.Builder(name).setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(), true)
+
+        override fun onWrite(pages: Array<out PageRange>?, to: ParcelFileDescriptor, stop: CancellationSignal?, done: WriteResultCallback) = try {
+            ParcelFileDescriptor.AutoCloseOutputStream(to).use { it.write(bytes) }
+            done.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+        } catch (e: Exception) { done.onWriteFailed(null) }
+    }
+
     private inner class Bridge {
+        @JavascriptInterface fun begin() { parts = ByteArrayOutputStream() }
+
+        @JavascriptInterface fun part(b64: String) = parts.write(Base64.decode(b64, Base64.DEFAULT))
+
+        private fun taken(): ByteArray = parts.toByteArray().also { parts = ByteArrayOutputStream() }
+
+        @JavascriptInterface fun save(how: String, name: String) {
+            val bytes = taken()
+            Thread { this@PdfActivity.save(how, name, bytes) }.start()
+        }
+
+        @JavascriptInterface fun print(name: String) {
+            val bytes = taken()
+            runOnUiThread { (getSystemService(PRINT_SERVICE) as PrintManager).print(name, Paper(name, bytes), PrintAttributes.Builder().build()) }
+        }
+
         @JavascriptInterface fun canDownload(): Boolean = fromWeb
 
         @JavascriptInterface fun download() = runOnUiThread {
@@ -179,6 +292,8 @@ open class PdfActivity : Activity() {
 
     companion object {
         const val HOST = "ferrow.pdf"
+        private const val PICK = 1
+        private const val SAVE = 2
 
         /** Set by the browser window that opened the viewer: opens a link from the PDF in a new tab. */
         @Volatile var openUrl: ((String) -> Unit)? = null

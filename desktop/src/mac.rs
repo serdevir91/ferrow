@@ -556,6 +556,7 @@ fn item(id: &str, text: &str, accel: Option<&str>) -> MenuItem {
 
 /// Builds the menu bar. Must run after NSApp is set up (tao's `StartCause::Init`).
 pub fn build_menu() {
+    pdf_undo_keys();
     let about = AboutMetadata {
         name: Some("Ferrow".into()),
         version: Some(VERSION.into()),
@@ -846,8 +847,14 @@ impl App {
                 _ => {}
             }
         }
+        if self.pdf_command(id) {
+            return None;
+        }
         match id {
             "quit" | "close_window" => {
+                if !self.pdf_leave_all() {
+                    return None;
+                }
                 self.save_session();
                 self.save_settings_frame();
                 stats::save();
@@ -1111,6 +1118,72 @@ pub fn ask_default_browser() -> bool {
     alert.addButtonWithTitle(&NSString::from_str("Make default"));
     alert.addButtonWithTitle(&NSString::from_str("Not now"));
     alert.runModal() == NSAlertFirstButtonReturn
+}
+
+/// Cmd+Z and Shift+Cmd+Z in the PDF viewer. The Edit menu takes them before the page sees them, and WebKit's own undo
+/// knows nothing of the viewer's.
+fn pdf_undo_keys() {
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags};
+    use objc2_web_kit::WKWebView;
+    let block = block2::RcBlock::new(|ev: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit passes a live event on the main thread.
+        let e = unsafe { ev.as_ref() };
+        let flags = e.modifierFlags();
+        let only = |f: NSEventModifierFlags| !flags.contains(f);
+        let z = flags.contains(NSEventModifierFlags::Command) && only(NSEventModifierFlags::Control) && only(NSEventModifierFlags::Option) && e.charactersIgnoringModifiers().is_some_and(|c| c.to_string().eq_ignore_ascii_case("z"));
+        if z && let Some(r) = MainThreadMarker::new().and_then(|m| e.window(m)).and_then(|w| w.firstResponder())
+            && let Ok(v) = r.downcast::<WKWebView>()
+            && unsafe { v.URL() }.and_then(|u| u.absoluteString()).is_some_and(|u| crate::pdf::is_viewer(&u.to_string()))
+        {
+            let js = if flags.contains(NSEventModifierFlags::Shift) { "window.ferrowPdf&&ferrowPdf.redo()" } else { "window.ferrowPdf&&ferrowPdf.undo()" };
+            unsafe { v.evaluateJavaScript_completionHandler(&NSString::from_str(js), None) };
+            return std::ptr::null_mut();
+        }
+        ev.as_ptr()
+    });
+    // SAFETY: the block returns the event or null.
+    if let Some(m) = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) } {
+        std::mem::forget(m); // as long as Ferrow runs
+    }
+}
+
+/// Cmd and a letter as if typed in the main window (`ui_test.rs`).
+pub fn press(window: &tao::window::Window, key: &str) {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSWindow};
+    use tao::platform::macos::WindowExtMacOS;
+    const CODES: [(char, u16); 8] = [('a', 0), ('s', 1), ('f', 3), ('g', 5), ('z', 6), ('c', 8), ('v', 9), ('p', 35)];
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(c) = key.chars().next() else { return };
+    let Some(code) = CODES.iter().find(|k| k.0 == c.to_ascii_lowercase()).map(|k| k.1) else { return };
+    let flags = NSEventModifierFlags::Command | if c.is_uppercase() { NSEventModifierFlags::Shift } else { NSEventModifierFlags::empty() };
+    // SAFETY: the live main window; documented NSEvent factory.
+    let (app, number) = unsafe { (NSApplication::sharedApplication(mtm), (*window.ns_window().cast::<NSWindow>()).windowNumber()) };
+    let text = NSString::from_str(key);
+    for t in [NSEventType::KeyDown, NSEventType::KeyUp] {
+        let ev: Option<objc2::rc::Retained<NSEvent>> = unsafe {
+            objc2::msg_send![objc2::class!(NSEvent), keyEventWithType: t, location: objc2_foundation::NSPoint::new(0.0, 0.0), modifierFlags: flags, timestamp: 0.0f64, windowNumber: number,
+                context: std::ptr::null::<objc2::runtime::AnyObject>(), characters: &*text, charactersIgnoringModifiers: &*text, isARepeat: false, keyCode: code]
+        };
+        if let Some(ev) = ev {
+            app.sendEvent(&ev);
+        }
+    }
+}
+
+/// A question with Yes and No; No is preset (Return).
+pub fn confirm(_: &tao::window::Window, title: &str, text: &str) -> bool {
+    use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn};
+    // No dialogs in tests.
+    if crate::secure::testing() {
+        return std::env::var_os("FERROW_CONFIRM").is_some();
+    }
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(text));
+    alert.addButtonWithTitle(&NSString::from_str("No"));
+    alert.addButtonWithTitle(&NSString::from_str("Yes"));
+    alert.runModal() == NSAlertSecondButtonReturn
 }
 
 /// CoreGraphics colour, only passed from one AppKit call to the next.

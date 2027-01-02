@@ -112,6 +112,10 @@ pub fn set_user_agent(ua: &str) {
     }
 }
 
+pub fn user_agent() -> String {
+    UA.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
 /// Stops the workers at app exit (they continue at the next start).
 pub fn shutdown() {
     if let Some(m) = mgr() {
@@ -197,7 +201,7 @@ pub fn download(view: Option<&wry::WebView>, url: &str, referer: &str, hint: &st
 
 /// `Cookie:` header for `url` from the tab's cookie store; `done` runs on the UI thread.
 #[cfg(not(windows))]
-fn cookies(view: &wry::WebView, url: &str, done: impl FnOnce(String) + 'static) {
+pub fn cookies(view: &wry::WebView, url: &str, done: impl FnOnce(String) + 'static) {
     let list = view.cookies().unwrap_or_default();
     let infos: Vec<ferrow_core::download::CookieInfo> = list
         .iter()
@@ -214,7 +218,7 @@ fn cookies(view: &wry::WebView, url: &str, done: impl FnOnce(String) + 'static) 
 
 /// WebView2 matches the cookies for the URL itself (asynchronous, answer on the UI thread).
 #[cfg(windows)]
-fn cookies(view: &wry::WebView, url: &str, done: impl FnOnce(String) + 'static) {
+pub fn cookies(view: &wry::WebView, url: &str, done: impl FnOnce(String) + 'static) {
     use std::cell::RefCell;
     use std::rc::Rc;
     use webview2_com::GetCookiesCompletedHandler;

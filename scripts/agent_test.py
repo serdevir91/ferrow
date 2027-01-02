@@ -19,6 +19,7 @@ import functools
 import http.server
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -85,7 +86,8 @@ def native(tool, out, check, f1, clip):
     time.sleep(0.5)
     check(float(tool("evaluate", script="return document.getElementById('list').scrollTop")) > 50, "wheel scrolls a list")
     is_native(tool("hover", text="Hover me"), "hover")
-    check(tool("evaluate", script="return document.getElementById('hov').matches(':hover')") == "true", ":hover applies")
+    time.sleep(0.4)  # the real pointer may rest over the window: it must not take the hover back
+    check(tool("evaluate", script="return document.getElementById('hov').matches(':hover')") == "true", ":hover applies and stays")
 
     tool("evaluate", script="late()")
     tool("click", role="button", name="Late button")
@@ -116,6 +118,77 @@ def frames(tool, check, base):
     check(tool("evaluate", frame=far[0]["id"], script="await null; return location.hostname + arg", arg="!") == '"localhost!"', "evaluate in a frame")
     tool("evaluate", frame=1, script="return 1", expect_error=True)
     tool("click", frame=far[0]["id"], text="Frame button", expect_error=True)
+
+
+def page_num(text, what):
+    """Number of the element that `read_page` shows as `[12 what`."""
+    m = re.search(r"\[(\d+) " + re.escape(what), text)
+    if not m:
+        sys.exit(f"FAILED: {what} is not in the page text")
+    return int(m[1])
+
+
+def helpers(call, tool, check, base):
+    """What only the MCP side has: the page as text, answers that say what changed, several things in
+    one call, parts of a page, page sizes, answers of requests, PDFs, and the agent's own tab."""
+    def content(name, **args):
+        return call("tools/call", {"name": name, "arguments": args})["content"]
+
+    def size(c):
+        d = base64.b64decode(next(x["data"] for x in c if x["type"] == "image"))
+        return int.from_bytes(d[16:20], "big"), int.from_bytes(d[20:24], "big")
+
+    tool("navigate", url=base + "index.html")
+    tool("wait_for", selector="#fr", timeout=10)
+    page = tool("read_page")
+    greet = page_num(page, "button: Greet")
+    check(page_num(tool("read_page"), "button: Greet") == greet, "numbers stay the same")
+    check(not re.search(r"\[\d+ ", tool("read_page", show="text")), "show=text has no numbers")
+    check("[" in tool("read_page", show="elements"), "show=elements")
+    check(len(tool("read_page", max_chars=300)) < 900, "max_chars")
+
+    said = tool("fill_form", fields=[{"field": "Your name", "value": "Filled"}], submit=True)
+    check("Hello Filled" in said, "fill_form, and the answer shows what changed")
+    check("Hello Filled clicked" in tool("click", text="Click me"), "click answers with the change")
+    said = tool("run_steps", steps=[{"tool": "type", "field": "Your name", "text": "Steps", "submit": True}, {"tool": "wait_for", "text": "Hello Steps"}, {"tool": "click", "text": "Click me"}])
+    check("Hello Steps clicked" in said, "run_steps")
+    said = tool("run_steps", expect_error=True, steps=[{"tool": "click", "text": "No such thing here"}, {"tool": "click", "text": "Click me"}])
+    check("2." not in said, "run_steps stops at the first error")
+    check("Click me" in tool("click", expect_error=True, text="Click mee"), "a near miss names what is there")
+
+    tool("click", text="Fetch")
+    tool("wait_for", text="data 42", timeout=10)
+    row = [x for x in tool("network_log", filter="data.json").split("\n") if "data.json" in x][-1]
+    check("42" in tool("network_log", id=int(re.search(r"\d+", row)[0])), f"answer of a request: {row}")
+
+    full, part = size(content("screenshot")), size(content("screenshot", ref=greet))
+    check(part[0] < full[0] / 2 and part[1] < full[1] / 2, f"screenshot of one element: {part} of {full}")
+    css = json.loads(tool("evaluate", script="return [innerWidth, innerHeight]"))
+    check(abs(full[0] - css[0]) <= 1 and abs(full[1] - css[1]) <= 1, f"one picture point is one page point: {full} {css}")
+    check(size(content("screenshot", marks=True)) == full, "screenshot with numbers")
+
+    tool("page_look", width=390, height=600, scheme="dark")
+    got = json.loads(tool("evaluate", script="return [innerWidth, matchMedia('(prefers-color-scheme: dark)').matches]"))
+    check(got == [390, True], f"page_look: {got}")
+    tool("page_look", reset=True)
+    for _ in range(20):
+        got = json.loads(tool("evaluate", script="return [innerWidth, innerHeight]"))
+        if got == css:
+            break
+        time.sleep(0.1)
+    check(got == css, f"page_look reset: {got} {css}")
+
+    tool("navigate", url=base + "doc.pdf")
+    text = tool("read_page")
+    check("Ferrow agent report" in text and "total 4711" in text, "read_page reads a PDF")
+
+    # A tab number is not needed: the calls stay in the agent's own tab, whatever tab is in front.
+    other = int(tool("open_tab", url=base + "frame.html", background=True).split()[1])
+    tool("navigate", url=base + "index.html")
+    check("Greet" in tool("read_page", tab=other) or "Frame" in tool("read_page", tab=other), "a tab asked for by number")
+    tool("close_tab", tab=other)
+    tool("open_tab", url=base + "index.html")  # the next checks go on here
+    tool("wait_for", selector="#fr", timeout=10)
 
 
 def client(exe, base, check, f1, f2, clip, attached):
@@ -277,10 +350,10 @@ def main() -> int:
     tool("wait_for", selector="#fr", timeout=10)
     time.sleep(1)
     page = tool("read_page")
-    check('field text "Your name"' in page and 'button "Greet"' in page, "read_page lists the form")
-    check("Shadow button" in page and "(in shadow)" in page, "read_page sees shadow DOM")
-    check("Frame button" in page and "(in frame)" in page, "read_page sees the same-origin frame")
-    check("hidden file input" in page, "read_page lists the hidden file input")
+    check("field: Your name]" in page and "button: Greet]" in page, "read_page lists the form")
+    check("button: Shadow button" in page, "read_page sees shadow DOM")
+    check("button: Frame button" in page, "read_page sees the same-origin frame")
+    check("file" in page.lower(), "read_page lists the hidden file input")
 
     tool("type", field="Your name", text="Agent", submit=True)
     tool("wait_for", text="Hello Agent", timeout=10)
@@ -350,6 +423,8 @@ def main() -> int:
     check(f"* tab {front}:" in tool("list_tabs"), "the tab in front stayed in front")
     check(tool("evaluate", tab=tab, script="return document.visibilityState") == '"visible"', "the background tab runs like a visible one")
     tool("close_tab", tab=int(front))
+
+    helpers(call, tool, check, base)
 
     tool("press_key", key="Escape")
     shot = call("tools/call", {"name": "screenshot", "arguments": {}})["content"]

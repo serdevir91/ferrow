@@ -57,6 +57,8 @@ pub struct Prefs {
     pub custom_search: String,
     /// "Inspect Element" and the engine's developer tools in tabs.
     pub dev_tools: bool,
+    /// PDFs open in Ferrow's own viewer (`pdf.rs`), else in the engine's.
+    pub pdf_viewer: bool,
     /// The default-browser question was shown once.
     pub default_asked: bool,
     /// Translucent window (macOS vibrancy, Windows 11 Mica) behind the chrome. Read at start.
@@ -81,6 +83,7 @@ impl Default for Prefs {
             search_engine: "google".into(),
             custom_search: String::new(),
             dev_tools: false,
+            pdf_viewer: true,
             default_asked: false,
             glass: true,
         }
@@ -142,6 +145,7 @@ impl Prefs {
             "askAi" => self.ask_ai = value.into(),
             "glass" => self.glass = value == "true",
             "devTools" => self.dev_tools = value == "true",
+            "pdfViewer" => self.pdf_viewer = value == "true",
             "searchEngine" => self.search_engine = value.into(),
             // A valid own address is also the one that gets used.
             "customSearch" => {
@@ -167,7 +171,7 @@ impl Prefs {
             "tabs": self.tabs, "sidebar": self.sidebar, "panel": self.panel, "theme": self.theme,
             "accent": self.accent, "onAccent": on_accent(&self.accent), "chromeBg": self.chrome_bg,
             "chromeFg": if self.chrome_bg.is_empty() { "" } else { on_background(&self.chrome_bg) },
-            "webPanels": self.web_panels, "aiAgents": self.ai_agents, "askAi": self.ask_ai, "searchEngine": self.search_engine, "customSearch": self.custom_search, "devTools": self.dev_tools,
+            "webPanels": self.web_panels, "aiAgents": self.ai_agents, "askAi": self.ask_ai, "searchEngine": self.search_engine, "customSearch": self.custom_search, "devTools": self.dev_tools, "pdfViewer": self.pdf_viewer,
             "engines": crate::address::ENGINES.iter().map(|(id, name, _)| serde_json::json!({"id": id, "name": name})).collect::<Vec<_>>(), "glass": self.glass, "glassMode": glass_mode(), "presets": PRESETS.iter().map(|(n, c)| serde_json::json!({"name": n, "color": c})).collect::<Vec<_>>(),
         })
     }
@@ -261,6 +265,7 @@ pub fn set_current(p: &Prefs) {
     if GLASS.load(Ordering::Relaxed) == 0 {
         GLASS_WANTED.store(p.glass, Ordering::Relaxed);
     }
+    crate::pdf::set_on(p.pdf_viewer);
     if let Ok(mut t) = THEME.write() {
         *t = p.theme.clone();
     }
@@ -342,7 +347,8 @@ mod tests {
     fn desktop_pages_keep_radius_at_most_10px() {
         // Owner rule: every corner radius <= 10 px (circles in % are fine).
         let pages = [("ui.html", include_str!("ui.html")), ("settings.html", include_str!("settings.html")), ("menu.html", include_str!("menu.html")), ("stats.html", include_str!("stats.html")),
-            ("extensions.html", include_str!("extensions.html")), ("downloads.html", include_str!("downloads.html")), ("panel.html", include_str!("panel.html")), ("profiles.html", include_str!("profiles.html")), ("passwords.html", include_str!("passwords.html")), ("import.html", include_str!("import.html")), ("error.html", include_str!("error.html")), ("motion.css", MOTION_CSS)];
+            ("extensions.html", include_str!("extensions.html")), ("downloads.html", include_str!("downloads.html")), ("panel.html", include_str!("panel.html")), ("profiles.html", include_str!("profiles.html")), ("passwords.html", include_str!("passwords.html")), ("import.html", include_str!("import.html")), ("error.html", include_str!("error.html")), ("motion.css", MOTION_CSS),
+            ("viewer.html", include_str!("../../android/app/src/main/assets/pdf/viewer.html")), ("viewer.css", include_str!("../../android/app/src/main/assets/pdf/viewer.css"))];
         for (name, text) in pages {
             for part in text.split("border-radius:").skip(1) {
                 let value: String = part.chars().take_while(|c| *c != ';' && *c != '}' && *c != '"' && *c != '\'').collect();

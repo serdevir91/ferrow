@@ -2,7 +2,7 @@
 
 A fast, light browser with a Rust core and built-in ad and tracker blocking.
 
-> **Status: 0.0.40 beta.** Ferrow is early software. Expect bugs and missing features.
+> **Status: 0.0.41 beta.** Ferrow is early software. Expect bugs and missing features.
 > Download from [Releases](https://github.com/serdevir91/ferrow/releases).
 
 Ferrow uses the engine that is already on your device: Android System WebView on Android,
@@ -32,9 +32,9 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 - Tabs that sleep in the background to save memory; the session is restored on restart.
 - **Default browser**: Ferrow asks once whether it should be your default browser and opens the
   system screen for it; Settings has the same button.
-- **PDF**: PDFs open inside Ferrow, sharp and searchable (Android: pdf.js viewer with search, zoom,
-  page jump and download; desktop: the system web engine's own PDF viewer). Files open from the
-  Files app / Finder / Explorer too.
+- **PDF**: PDFs open inside Ferrow, sharp and searchable, in the same viewer on every platform.
+  Add text, highlights, drawings, pictures and your signature, fill in forms, turn, move, delete, extract and
+  add pages, then save or print. Files open from the Files app / Finder / Explorer too.
 - **In-app updates**: Ferrow checks GitHub releases at start and every 12 hours. One tap
   downloads the new version, checks its signature and `SHA256SUMS.txt`, and installs it; your tabs are kept.
   On Windows this works for the installed version (the portable zip opens the download page).
@@ -123,15 +123,20 @@ ad blocker are Ferrow's own code; the blocking engine and list handling run in R
 - **Type right away**: on a new tab the first key you press goes into the address bar.
 - **Lock tabs**: right-click a tab, Lock tab. Locked tabs skip `Ctrl+W`, close others and close all.
 - Bookmarks (star in the address bar) and history.
-- **AI agents (MCP)**: Claude Code, Claude Desktop, Codex CLI, Cursor, Gemini CLI, OpenCode and other
-  MCP clients can use Ferrow: open tabs, read pages, click, type, drag, choose files, take screenshots.
-  No browser extension and no pairing: the agent runs `ferrow --mcp`, which starts Ferrow when it is not
-  running. Settings > AI agents adds Ferrow to each of them with one click, shows which ones have it, and
-  has the config for other clients and an off switch. Clicks and keys are real browser input, so sites
-  that ignore script events work; agents work in their own tab, also in the background, and never move
-  your mouse or take your keyboard. They never see incognito tabs or Ferrow's own pages and have no tool
-  for saved passwords or the cookie store, but they can read and use pages you are signed in to. An
-  "AI agent" mark shows while one works.
+- **AI agents (MCP)**: Claude Code, Claude Desktop, Codex, Cursor, VS Code (Copilot), Copilot CLI, Gemini
+  CLI, Antigravity, Windsurf, Kiro, OpenCode and other MCP clients can use Ferrow as their own browser.
+  Connect them all with one click in Settings > AI agents, or with `ferrow --connect` in a terminal. No
+  browser extension and no pairing: the agent runs `ferrow --mcp`, which starts Ferrow when it is not running.
+  - Pages come as short text in reading order with numbered buttons and fields; every click answers with
+    what changed on the page. Whole forms or up to 30 steps go in one call.
+  - Screenshots of the page or one element, phone sizes and dark mode, console, requests with their
+    answers, downloads, file dialogs, and the text of PDFs.
+  - Clicks and keys are real browser input, so sites that ignore script events work. Agents work in their
+    own tab, also in the background, and never move your mouse or take your keyboard.
+  - They never see incognito tabs or Ferrow's own pages and have no tool for saved passwords or the cookie
+    store, but they can read and use pages you are signed in to. An "AI agent" mark shows while one works,
+    and a switch turns it all off.
+
   Manual setup: `claude mcp add --scope user ferrow -- /Applications/Ferrow.app/Contents/MacOS/ferrow --mcp`
   (Windows: `"%LOCALAPPDATA%\Programs\Ferrow\ferrow.exe"`, Store version: `ferrow`).
 - **Ask AI about this page** (main menu): copies the title, address and selected or main text and opens

@@ -328,6 +328,12 @@ mod mac {
     pub fn pick_save(_window: &tao::window::Window, name: &str) -> Option<PathBuf> {
         let p = NSSavePanel::savePanel(MainThreadMarker::new()?);
         p.setNameFieldStringValue(&NSString::from_str(name));
+        if name.to_ascii_lowercase().ends_with(".pdf") {
+            // The panel adds the ending itself and asks before it replaces that file.
+            let types = objc2_foundation::NSArray::from_retained_slice(&[NSString::from_str("pdf")]);
+            // SAFETY: NSSavePanel takes an array of strings.
+            let _: () = unsafe { objc2::msg_send![&p, setAllowedFileTypes: &*types] };
+        }
         if p.runModal() != NSModalResponseOK {
             return None;
         }
@@ -586,8 +592,9 @@ mod win {
         };
         let ok = unsafe {
             if save.is_some() {
-                o.lpstrFilter = w!("CSV file\0*.csv\0");
-                o.lpstrDefExt = w!("csv");
+                let pdf = save.is_some_and(|n| n.to_ascii_lowercase().ends_with(".pdf"));
+                o.lpstrFilter = if pdf { w!("PDF document\0*.pdf\0") } else { w!("CSV file\0*.csv\0") };
+                o.lpstrDefExt = if pdf { w!("pdf") } else { w!("csv") };
                 o.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_OVERWRITEPROMPT;
                 GetSaveFileNameW(&mut o)
             } else {
